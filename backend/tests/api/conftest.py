@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -114,6 +115,19 @@ def member(client: TestClient, db: Session, workspace: Workspace) -> Signed:
     관리자만으로 도는 시험은 무엇도 막지 못한다."""
     user = _make_user(db, workspace, label="member", is_system_admin=False, role="member")
     return Signed(email=user.email, token=_login(client, user.email), workspace=workspace.slug)
+
+
+def only_mine_queued(db: Session) -> None:
+    """**집는 차례를 보는 시험은 대기열을 비우고 시작한다.** 시험 DB 는 스위트가 함께 쓰고
+    `claim_next` 는 DB 전체에서 집는다(사람마다 번갈아) — 앞 시험이 남긴 대기 작업이 있으면
+    그것을 집는다. 한 줄로 돌 때는 차례가 늘 같아 안 드러났고, 작업자 여럿(xdist)이 시험을
+    그때그때 나눠 갖자 드러났다(2026-11-29, 4 코어에 작업자 8)."""
+    from app.modules.simulations.models import Simulation
+
+    db.execute(
+        update(Simulation).where(Simulation.status == "queued").values(status="canceled")
+    )
+    db.commit()
 
 
 def maintenance_counts(client: TestClient, who: Signed) -> dict[str, int]:

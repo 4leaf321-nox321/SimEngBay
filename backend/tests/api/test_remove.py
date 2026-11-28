@@ -24,7 +24,7 @@ from app.modules.audit.models import AuditEntry
 from app.modules.simulations import services
 from app.modules.simulations.models import Simulation, SimulationMeasurement
 from app.modules.workspaces.models import Workspace
-from tests.api.conftest import Signed, _login, _make_user
+from tests.api.conftest import Signed, _login, _make_user, only_mine_queued
 
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 MODAL: dict[str, Any] = {
@@ -164,6 +164,7 @@ def test_도는_작업은_지우지_않고_대기_중이면_취소로_닫고_지
     client: TestClient, db: Session, member: Signed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "jobs_inline", False)
+    only_mine_queued(db)  # 끝의 「워커가 집지 않는다」 가 남의 대기 작업을 보지 않게
     job = _create(client, member)
     path = f"/api/simulations/{job['id']}"
     row = db.get(Simulation, uuid.UUID(job["id"]))

@@ -26,7 +26,7 @@ from app.config import get_settings
 from app.core.stages import StageContext, StageFailure, StageResult
 from app.modules.simulations import services
 from app.modules.simulations.models import Simulation
-from tests.api.conftest import Signed, maintenance_counts
+from tests.api.conftest import Signed, maintenance_counts, only_mine_queued
 
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 MATERIAL = {
@@ -278,6 +278,7 @@ def test_워커_경로도_같은_함수를_지난다(
 ) -> None:
     """인라인을 끄면 queued 로 남고, 워커의 claim → execute 가 그것을 끝낸다."""
     monkeypatch.setattr(get_settings(), "jobs_inline", False)
+    only_mine_queued(db)
     created = _create(client, member, workspace=member.workspace)
     assert created.status_code == 201
     assert created.json()["status"] == "queued"
@@ -301,6 +302,7 @@ def test_워커는_제_솔버의_작업만_집는다(
     **Ansys 작업을 깨뜨린다** — 그 사고는 「해석이 실패했다」 로만 보인다.
     """
     monkeypatch.setattr(get_settings(), "jobs_inline", False)
+    only_mine_queued(db)
     # 기본 솔버는 CalculiX 다(2026-10-08) — Ansys 작업은 그렇게 적어 건다.
     ansys_job = _create(
         client, member, spec={**MODAL, "solver": "ansys"}, workspace=member.workspace
@@ -335,6 +337,7 @@ def test_솔버_칸이_없는_옛_작업은_ansys_로_본다(
     작업뿐이다.
     """
     monkeypatch.setattr(get_settings(), "jobs_inline", False)
+    only_mine_queued(db)
     created = _create(client, member, spec=MODAL, workspace=member.workspace)
     assert created.status_code == 201
     assert "solver" not in MODAL, "이 시험은 솔버 칸이 없는 스펙이어야 뜻이 있다"

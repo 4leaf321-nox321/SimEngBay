@@ -3,4 +3,7 @@ mypy==2.3.0
 # Ansys 추출(app/core/dpf)의 단위 시험용 — 운영에서는 DPF 가 함께 깔아 requirements.txt 에 없다.
 numpy==2.5.3
 pytest==9.1.1
+# 시험을 작업자 여럿으로 — 작업자마다 DB 를 따로 쓴다(tests/conftest.py). SP 의 시험을 들인 뒤 한
+# 줄로는 몇 시간이다(시험마다 정리하지 않아 쌓인 만큼 느려진다, 2026-11-29 실측).
+pytest-xdist==3.8.0
 ruff==0.16.3

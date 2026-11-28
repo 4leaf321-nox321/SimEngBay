@@ -25,8 +25,11 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
+      # **pgvector 가 든 이미지 — 우분투 24.04 서버가 받는 판(0.6.0)과 같게**(SP ADR 0050, ADR 0015).
+      # 온톨로지의 `object_embeddings` 표가 이 확장을 쓴다 — 없으면 시험 DB 에 표가 안 선다. 더
+      # 새 판이면 그 판에만 있는 것을 쓴 코드가 여기서 통과하고 서버에서 멈춘다.
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:0.6.0-pg16
         env:
           POSTGRES_PASSWORD: postgres
         options: >-
@@ -86,8 +89,8 @@ jobs:
       - name: 린트 (ruff)
         working-directory: backend
         run: |
-          python -m ruff check . ../mcp_server --config pyproject.toml
-          python -m ruff format --check . ../mcp_server --config pyproject.toml
+          python -m ruff check . ../mcp_server ../pipeline --config pyproject.toml
+          python -m ruff format --check . ../mcp_server ../pipeline --config pyproject.toml
 
       - name: 타입 (mypy strict)
         working-directory: backend
@@ -95,6 +98,13 @@ jobs:
 
       # conftest 가 DATABASE_URL 에서 <이름>_test 를 파생해 만든다. **개발 DB 를
       # 건드리지 않는** 구조가 CI 에서도 그대로 성립한다.
+      #
+      # **작업자 여럿으로**(pytest-xdist) — 작업자마다 DB 를 따로 쓰고(`<이름>_gw0_test` …),
+      # 없으면 conftest 가 만든다. SP 의 시험을 들인 뒤로 한 줄이면 몇 시간이다: 시험마다
+      # 정리하지 않아(SP 그대로) DB 전체를 훑는 시험이 쌓인 만큼 느려진다. 그래서 **작업자 수는
+      # CPU 가 아니라 작업자 DB 하나에 쌓이는 양이 정한다** — 4 코어로 묶은 이 PC 에서 `-n 4`
+      # 12분 30초 · `-n 8` 5분 32초(2026-11-29). 러너는 4 vCPU 라 `auto` 면 4 다.
+      # 오픈소스 솔버 시험(gmsh · CalculiX)은 CPU 를 다 쓰고 작업 폴더를 쓰니 따로 한 줄로.
       - name: 테스트 (pytest)
         working-directory: backend
         env:
@@ -102,7 +112,8 @@ jobs:
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/${{ steps.platform.outputs.slug }}
         run: |
           createdb -h localhost -U postgres '${{ steps.platform.outputs.slug }}_test'
-          python -m pytest
+          python -m pytest -n 8 -m "not opensolver and not ansys"
+          python -m pytest -m "opensolver and not ansys"
 
       # **MCP 서버는 환경을 갈라 본다**(ADR 0010).
       #
@@ -113,8 +124,11 @@ jobs:
       - name: MCP 서버 (갈라진 환경)
         run: |
           python -m venv /tmp/mcpvenv
-          /tmp/mcpvenv/bin/pip install --quiet -r mcp_server/requirements.txt pytest
+          /tmp/mcpvenv/bin/pip install --quiet -r mcp_server/requirements.txt -r pipeline/requirements.txt pytest
           /tmp/mcpvenv/bin/python -m pytest mcp_server/tests -q
+          # 로컬 정제 MCP(`pipeline/sp_mcp.py`)도 같은 까닭으로 여기서 — 앱에 붙는 한 바퀴는 백엔드
+          # pytest 가 봤다(`tests/api/test_pipeline_*`).
+          /tmp/mcpvenv/bin/python -m pytest pipeline/tests -q
 
       # **마이그레이션이 모델과 어긋났는지 본다.** 시험은 모델로 표를 만들기 때문에
       # 그 어긋남을 못 잡는다 — 그리고 그것은 배포하고 나서야 500 으로 드러난다.

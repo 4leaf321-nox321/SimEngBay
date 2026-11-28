@@ -599,7 +599,8 @@ cd backend
 .venv/bin/ruff format . --config pyproject.toml
 .venv/bin/ruff check . --config pyproject.toml
 .venv/bin/mypy
-.venv/bin/python -m pytest
+.venv/bin/python -m pytest -n 8 -m "not opensolver and not ansys"   # 작업자마다 DB(<이름>_gwN_test)
+.venv/bin/python -m pytest -m "opensolver and not ansys"            # gmsh · CalculiX — 한 줄로
 .venv/bin/python -m alembic check
 cd ../frontend && npm run build && npm test && npm run lint
 ```
@@ -616,6 +617,19 @@ cd ../frontend && npm run build && npm test && npm run lint
 빨개진다.** 실측으로 겪었다. 새 설정을 더할 때 「시험이 이걸 따라가면 곤란한가」 를 묻는다.
 
 **시험 DB 는 스위트 하나를 통째로 함께 쓴다.** 필요한 상태를 그 시험이 직접 만든다.
+남이 남긴 줄이 있을 수 있다 — 수는 **차이로** 보고(`maintenance_counts`), 「DB 전체에서 하나를
+집는」 것(`claim_next`)을 보는 시험은 대기열을 비우고 시작한다(`only_mine_queued`). 한 줄로 돌
+때는 차례가 늘 같아 이런 기댐이 안 드러났다 — 작업자 여럿이 시험을 그때그때 나눠 갖자
+드러났다(2026-11-29).
+
+**시험은 작업자 여럿으로 돈다**(pytest-xdist, `-n 8`). SP 의 시험을 들인 뒤(ADR 0015) 시험이
+2,950 개를 넘고, 시험마다 정리하지 않아(SP 그대로) DB 전체를 훑는 시험 — 홈 「남은 일」 의 객체
+품질(사람마다 60초 캐시인데 시험은 시험마다 새 관리자라 매번 센다) · 계보 · 훑기 — 이 쌓인
+타입 · 속성 정의만큼 느려진다. 한 줄로는 몇 시간이고, 작업자 수는 CPU 보다 작업자 DB 하나에
+쌓이는 양이 정한다(4 코어로 묶어 `-n 4` 12분 30초 · `-n 8` 5분 32초, 2026-11-29). **xdist 는
+이것을 덮을 뿐 고치지 않는다** — 한 시험이 한 줄에서만 수십 초면 제곱 읽기를 먼저 의심한다
+(인터페이스 고를 값 이름 바꾸기가 타입마다 인터페이스 전부를 다시 읽어 174초였다 → 2초).
+**두 스위트를 함께 띄우지 않는다**(작업자 DB 이름이 같다). Ansys 시험(`-m ansys`)은 한 줄로.
 
 ## 문서
 

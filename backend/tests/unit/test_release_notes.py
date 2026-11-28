@@ -93,9 +93,11 @@ def test_실제_마이그레이션을_모두_읽고_한_줄로_잇는다() -> No
     assert len(found) == len(files)
     chain = notes.pending(found, None)
     assert [one.revision for one in chain] == sorted(found)
-    # 지금까지 데이터를 지운 것(칸 지우기) — 빠지면 update 가 백업을 묻지 않고 지나간다.
+    # 지금까지 데이터를 지운 것 — 빠지면 update 가 백업을 묻지 않고 지나간다. SimEngBay 는
+    # 0015(SP 온톨로지를 들이며 옛 `ontology_*` 표와 부서 `restricted` 칸을 지웠다)다(SP 의
+    # 0031 · 0041 · 0045 · 0082 는 이 저장소에 없다).
     dropping = {one.revision[:4] for one in found.values() if one.drops}
-    assert {"0031", "0041", "0045", "0082"} <= dropping
+    assert "0015" in dropping
 
 
 def test_지금_DB_부터_끝까지_세고_모르는_리비전이면_세지_않는다() -> None:
@@ -111,9 +113,11 @@ def test_지금_DB_부터_끝까지_세고_모르는_리비전이면_세지_않�
 def test_update_가_읽는_첫_줄은_셈이다() -> None:
     found = notes.scan(VERSIONS)
     revisions = sorted(found)
-    text = notes._pending_text(notes.pending(found, revisions[-3]))
+    chain = notes.pending(found, revisions[-3])
+    text = notes._pending_text(chain)
     first, *rest = text.splitlines()
-    assert first == "pending=2 drops=0"
+    # 지우는 판의 수는 마이그레이션 이력에 따라 다르다 — 셈이 그것과 같은지만 본다.
+    assert first == f"pending=2 drops={sum(1 for one in chain if one.drops)}"
     assert rest[0].startswith(f"  {revisions[-2]} — ")
 
 

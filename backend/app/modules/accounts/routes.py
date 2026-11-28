@@ -20,12 +20,16 @@ from app.modules.accounts.schemas import (
     ApproveRequest,
     CreateAccountRequest,
     HomeWorkspaceRequest,
+    MembershipsRequest,
     RejectRequest,
     SignupRequest,
     SystemAdminRequest,
     TemporaryPasswordResponse,
+    TokenRevokeRequest,
 )
+from app.modules.auth.schemas import PatOut
 from app.shared.auth import require_system_admin
+from app.shared.pagination import Page
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
@@ -58,16 +62,27 @@ def account_summary(
     )
 
 
-@router.get("", response_model=list[AccountOut])
+@router.get("", response_model=Page[AccountOut])
 def list_accounts(
     status: str | None = Query(default=None, pattern="^(pending|active|suspended)$"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
-) -> list[AccountOut]:
+) -> Page[AccountOut]:
+    """계정 목록 — **`total` 을 함께 준다**(다른 목록과 같은 `Page` 모양).
+
+    맨 리스트로 주던 때는 화면이 처음 50명만 그리고 끝이었다 — 쪽을 넘길 근거(전체 수)가
+    없어서다. 그리고 목록은 잘렸다는 말을 안 하므로 관리자는 그것이 전부라고 읽었다
+    (2026-10-08).
+    """
     users = services.list_accounts(db, status=status, limit=limit, offset=offset)
-    return [services.account_out(db, user) for user in users]
+    return Page[AccountOut](
+        items=[services.account_out(db, user) for user in users],
+        total=services.count_accounts(db, status=status),
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("", response_model=TemporaryPasswordResponse, status_code=201)
@@ -152,6 +167,30 @@ def set_home_workspace(
     return services.account_out(db, user)
 
 
+@router.put("/{account_id}/workspaces", response_model=AccountOut)
+def set_memberships(
+    account_id: uuid.UUID,
+    payload: MembershipsRequest,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AccountOut:
+    """소속을 **통째로** 정한다 — 적힌 부서가 소속의 전부가 된다.
+
+    사람을 옮기는 일은 사람에서 시작한다. 부서 화면에서만 할 수 있으면 옛 부서를 찾아
+    빼고 새 부서를 찾아 넣어야 하고, 중간에 그만두면 두 부서에 걸친 계정이 남는다.
+
+    남는 부서의 역할은 그대로다. 마지막 관리자를 빼려 하면 거절한다.
+    """
+    user = services.set_memberships(
+        db,
+        user_id=account_id,
+        workspace_slugs=payload.workspace_slugs,
+        home_workspace_slug=payload.home_workspace_slug,
+        actor=admin,
+    )
+    return services.account_out(db, user)
+
+
 @router.post("/{account_id}/system-admin", response_model=AccountOut)
 def set_system_admin(
     account_id: uuid.UUID,
@@ -176,6 +215,32 @@ def reset_password(
     user = services.get_account(db, account_id)
     return TemporaryPasswordResponse(
         account=services.account_out(db, user), temporary_password=temporary
+    )
+
+
+@router.get("/{account_id}/tokens", response_model=list[PatOut])
+def account_tokens(
+    account_id: uuid.UUID,
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> list[PatOut]:
+    """그 사람의 액세스 토큰 — 이름 · 범위 · 만료 · 최종 사용, **폐기된 것까지.** 평문은 없다
+    (발급 응답에서 한 번만 나온다)."""
+    return services.account_tokens(db, account_id)
+
+
+@router.post("/{account_id}/tokens/{token_id}/revoke", response_model=PatOut)
+def revoke_account_token(
+    account_id: uuid.UUID,
+    token_id: uuid.UUID,
+    payload: TokenRevokeRequest,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> PatOut:
+    """남의 토큰 하나를 폐기한다 — 계정은 그대로 두고 그 연동만 끊는다. 감사 기록
+    (`account.token_revoked`)과 주인에게 가는 알림에 사유가 실린다. 이미 폐기된 것은 409."""
+    return services.revoke_token(
+        db, user_id=account_id, token_id=token_id, actor=admin, reason=payload.reason
     )
 
 

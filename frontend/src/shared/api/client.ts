@@ -195,8 +195,54 @@ export async function refreshSession<T>(): Promise<T> {
   return outcome.body as T
 }
 
+/** 몰림의 「다시 해 주세요」 를 몇 번까지 따르나(ADR 0080) — 읽기만. */
+const BUSY_RETRIES = 2
+/** `Retry-After` 를 이만큼까지만 기다린다(초) — 더 길면 기다리지 않고 오류를 보인다. */
+const BUSY_WAIT_MAX = 15
+
+/**
+ * 몰려서 거절된 읽기면 기다릴 시간(ms), 아니면 null.
+ *
+ * 서버는 목록 · 통계 자리가 다 찼으면 429, DB 연결이 바닥났으면 503 을 `Retry-After` 와 함께
+ * 낸다(ADR 0080). **화면은 여러 목록 · 통계를 한꺼번에 부른다**(홈의 위젯 · 목록과 통계) — 몰릴
+ * 때 그 몇 개가 오류로 비지 않게 읽기(GET)는 그만큼 기다려 다시 부른다. 쓰기는 다시 보내지
+ * 않는다(한 번 들어갔을 수 있다). 기다리는 사이를 흩뜨려 같이 거절된 것들이 같은 순간 다시
+ * 몰리지 않게 한다.
+ */
+function busyWait(response: Response, init?: RequestInit): number | null {
+  if (response.status !== 429 && response.status !== 503) return null
+  if ((init?.method ?? 'GET').toUpperCase() !== 'GET') return null
+  const seconds = Number(response.headers.get('Retry-After'))
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > BUSY_WAIT_MAX) return null
+  return seconds * 1000 + Math.random() * 1000
+}
+
+function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    function stop() {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response = await send(path, init)
+  for (let tries = 0; tries < BUSY_RETRIES; tries += 1) {
+    const wait = busyWait(response, init)
+    if (wait === null) break
+    await pause(wait, init?.signal)
+    response = await send(path, init)
+  }
 
   // access 는 12시간이면 만료된다. 사용자가 그 순간 하던 일을 잃지 않도록 한 번만
   // 조용히 갱신하고 재시도한다. /auth/* 는 제외 — 갱신 자체가 실패한 상황에서
@@ -223,15 +269,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * 나는데, 그 오류는 새 탭에서 나므로 **화면에는 아무 표시도 안 뜬다** — 사용자는
  * 아무 일도 안 일어난 것처럼 본다.
  */
+/**
+ * 서버가 붙인 파일 이름(`Content-Disposition`) — UTF-8(`filename*`)을 먼저, 없으면 따옴표 이름.
+ * 첨부처럼 ASCII 자리에 `download` 를 두는 응답은 그것을 이름으로 안 쓴다.
+ */
+export function filenameOf(header: string | null): string | null {
+  if (!header) return null
+  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header)
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim())
+    } catch {
+      // 깨진 인코딩이면 아래 따옴표 이름으로
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"/i.exec(header)
+  const name = plain?.[1]?.trim()
+  return name && name !== 'download' ? name : null
+}
+
 export async function downloadFile(path: string, filename: string): Promise<void> {
-  const response = await send(path)
+  let response = await send(path)
+  // 받는 사이 access 가 만료될 수 있다 — 그림(`fetchBlob`)과 같이 한 번 갱신하고 다시.
+  if (response.status === 401 && (await tryRefresh())) response = await send(path)
   if (!response.ok) throw await parseError(response)
 
+  // **서버가 준 이름을 쓴다** — 부르는 쪽의 이름은 어림이다. 큰 내보내기는 zip 이 되고 작업의
+  // 결과는 xlsx · json 인데, 늘 `.csv` 로 받아 열리지 않았다(2026-10-08).
+  const named = filenameOf(response.headers.get('Content-Disposition'))
   const url = URL.createObjectURL(await response.blob())
   try {
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = filename
+    anchor.download = named ?? filename
     anchor.click()
   } finally {
     // 즉시 해제하면 저장이 시작되기 전에 사라지는 브라우저가 있다.
@@ -253,14 +323,26 @@ export async function fetchBytes(path: string): Promise<ArrayBuffer> {
   return response.arrayBuffer()
 }
 
+/**
+ * 파일 내용을 blob 으로 — **그림을 띄울 때**(ADR 0012).
+ *
+ * `<img src="/api/...">` 는 토큰이 안 실려 401 이다(위 `downloadFile` 과 같은 이유). 받아서
+ * `URL.createObjectURL` 로 띄운다. 사진을 보는 동안 access 가 만료될 수 있어 한 번 갱신하고
+ * 다시 받는다. 서버가 `Cache-Control: private` 을 주므로 같은 사진은 브라우저 캐시에서 온다.
+ */
 export async function fetchBlob(path: string): Promise<Blob> {
-  const response = await send(path)
+  let response = await send(path)
+  if (response.status === 401 && (await tryRefresh())) response = await send(path)
   if (!response.ok) throw await parseError(response)
   return response.blob()
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
+  /**
+   * `signal` 을 주면 그 요청을 끊을 수 있다 — 끊으면 서버도 질의를 멈춘다(오래 도는 읽기, ADR
+   * 0048). 결과만 버리면 서버는 아무도 안 받는 답을 끝까지 만든다.
+   */
+  get: <T>(path: string, options?: { signal?: AbortSignal }) => request<T>(path, options),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'POST', body: JSON.stringify(body ?? {}) }),
   /**

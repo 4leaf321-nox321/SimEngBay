@@ -11,13 +11,17 @@ requires-python = ">=3.12,<3.13"
 line-length = 95
 target-version = "py312"
 src = [".", "scripts"]
+# 연동 키트는 **상대 시스템에서 도는 코드**다(SP 와 같다). 이 저장소의 규칙(줄 길이 · import
+# 정렬)이 아니라 「의존성 하나로 복사해 쓰는 한 파일」 이 기준이라 검사에서 뺀다.
+extend-exclude = ["app/modules/coreapi/kit"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 # 「개발사 › 국가」 의 `›` 는 화면에 그대로 나가는 구분자다 — `>` 로 바꾸면 조건식처럼
 # 읽혀 「개발사 > 국가」(국가보다 크다)가 된다. `σ` 는 랜덤 진동의 「1σ」(표준 편차) — 화면 ·
-# 결과 문구에 그대로 나가는 기호다(`o` 로 바꾸면 뜻이 없다).
-allowed-confusables = ["›", "σ"]
+# 결과 문구에 그대로 나가는 기호다(`o` 로 바꾸면 뜻이 없다). `ρ` · `α` 는 SP 분석(ADR 0014)의
+# 통계 기호 — 순차 검정의 「ρ 배」 · 「α」 는 화면에 그대로 나간다.
+allowed-confusables = ["›", "σ", "ρ", "α"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "tests"]
@@ -47,6 +51,9 @@ extend-immutable-calls = [
 python_version = "3.12"
 strict = true
 files = ["app", "tests"]
+# 연동 키트는 상대 시스템에서 도는 코드다(의존성 requests 하나, SP 와 같다). 이 저장소의 strict 로
+# 보면 그쪽 환경에 없는 것까지 요구하게 된다 — 대신 시험이 「키트가 문법이 맞나」 를 본다.
+exclude = "app/modules/coreapi/kit/"
 
 [[tool.mypy.overrides]]
 module = ["uvicorn.*"]
@@ -62,6 +69,18 @@ ignore_missing_imports = true
 # 찾을 수 없는 것이 정상이다 — `app/core` 가 함수 안에서만 import 하는 이유도 같다.
 [[tool.mypy.overrides]]
 module = ["ansys.*", "numpy.*", "pyvista.*"]
+ignore_missing_imports = true
+
+# scipy 는 타입 표시(`py.typed`)가 없다(SP 와 같다). 부르는 자리가 `metrics/recipes/_numeric.py` 와
+# `graph/calcengine.py` 다(구조 시험이 지킨다).
+[[tool.mypy.overrides]]
+module = ["scipy.*"]
+ignore_missing_imports = true
+
+# 밤 그래프 계산의 엔진(SP ADR 0067) — NetworKit · cupy · pylibcugraph 도 타입 표시가 없고, GPU 둘은
+# GPU 판 번들에만 있다(이 플랫폼은 깔지 않는다). 부르는 자리가 `graph/calcengine.py` 하나다.
+[[tool.mypy.overrides]]
+module = ["networkit.*", "cupy.*", "cupyx.*", "pylibcugraph.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

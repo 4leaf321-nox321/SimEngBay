@@ -1,0 +1,406 @@
+/**
+ * 검색 — **타입을 모르는 사람이 서는 자리.**
+ *
+ * 목록은 타입마다 따로다. 그런데 무엇을 찾을 때 그것이 어느 타입인지 아는 경우는
+ * 드물다 — 알았다면 이미 그 목록에 가 있었을 것이다.
+ *
+ * ## 주소가 곧 상태다
+ *
+ * `?q=` 와 `?type=` 이 주소에 남는다. 찾은 화면을 그대로 복사해 보낼 수 있고,
+ * 뒤로가기가 이전 검색으로 돌아간다. 헤더의 칸이 결과를 드롭다운에 떨구지 않고
+ * 이 화면으로 넘기는 이유가 그것이다.
+ *
+ * ## 왜 걸렸는지 함께 보여 준다
+ *
+ * 「Ansys」 를 쳤는데 이름에 그 글자가 없는 줄이 나오면 사람은 그것을 오류로 읽는다.
+ * 별칭으로 걸렸다면 그 별칭을 적는다 — 그러면 같은 결과가 답이 된다.
+ */
+
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { Loader2, MessagesSquare, Search, Sparkles } from 'lucide-react'
+
+import { searchApi } from '@/modules/search/api'
+import type { SearchResult } from '@/modules/search/api'
+import { EmptyState } from '@/shared/components/EmptyState'
+import { ErrorNotice } from '@/shared/components/ErrorNotice'
+import { PageHeader } from '@/shared/components/PageHeader'
+import { Pagination } from '@/shared/components/Pagination'
+import { TypeIcon } from '@/shared/components/TypeIcon'
+import { Button } from '@/shared/components/ui/button'
+import { Input } from '@/shared/components/ui/input'
+import { shownDateTime } from '@/shared/lib/datetime'
+import { cn } from '@/shared/lib/utils'
+
+const MATCHED: Record<string, string> = {
+  label: '이름',
+  key: '식별자',
+  alias: '별칭',
+}
+
+export default function SearchPage() {
+  const [params, setParams] = useSearchParams()
+  const q = params.get('q') ?? ''
+  const type = params.get('type')
+  const offset = Number(params.get('offset') ?? 0)
+
+  // 칸에 친 글자는 따로 든다 — 한 글자 칠 때마다 주소를 바꾸면 뒤로가기가
+  // 글자 수만큼 쌓여 이전 검색으로 못 돌아간다.
+  const [typed, setTyped] = useState(q)
+  const [data, setData] = useState<SearchResult | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
+  /**
+   * **안 좁힌 결과의 타입별 수 · 전체 수** — 이 말(`q`)에 대해.
+   *
+   * 서버는 좁히면 `types` 를 그 타입 하나로 줄이고 `total` 도 그 타입의 수로 준다. 그것을 그대로
+   * 쓰던 때는 타입을 고르는 순간 「전체 N」 이 좁힌 수가 되고 다른 타입 단추가 사라져, 옆 타입으로
+   * 옮기려면 「전체」 로 돌아갔다 와야 했다(2026-10-08). 그래서 안 좁힌 결과를 들고 있는다.
+   */
+  const [overview, setOverview] = useState<{ q: string; result: SearchResult } | null>(null)
+
+  useEffect(() => setTyped(q), [q])
+
+  useEffect(() => {
+    if (!q) {
+      setData(null)
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    searchApi
+      // 뜻이 가까운 것도 — 첫 쪽에만(서버가 쪽을 넘기면 안 붙인다).
+      .find(q, { type, offset, meaning: true })
+      .then((found) => {
+        if (cancelled) return
+        setData(found)
+        setError(null)
+        if (!type) setOverview({ q, result: found })
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [q, type, offset])
+
+  // 좁힌 주소로 바로 들어왔으면(링크 · 새로 고침) 안 좁힌 수를 한 번 따로 묻는다.
+  const known = overview?.q === q
+  useEffect(() => {
+    if (!q || !type || known) return
+    let cancelled = false
+    searchApi
+      .find(q)
+      .then((found) => {
+        if (!cancelled) setOverview({ q, result: found })
+      })
+      .catch(() => {
+        // 못 받으면 좁힌 결과의 단추로 남는다 — 목록 자체는 이미 섰다.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [q, type, known])
+  /** 타입 단추 · 「전체」 의 수 — 안 좁힌 결과가 있으면 그것, 아직이면 지금 결과. */
+  const counted = known ? overview.result : data
+
+  function go(next: { q?: string; type?: string | null; offset?: number }) {
+    const copy = new URLSearchParams()
+    const word = next.q ?? q
+    if (word) copy.set('q', word)
+    const narrowed = next.type === undefined ? type : next.type
+    if (narrowed) copy.set('type', narrowed)
+    if (next.offset) copy.set('offset', String(next.offset))
+    setParams(copy)
+  }
+
+  const tooShort = Boolean(q) && data !== null && q.length < data.min_query
+  const posts = data && !type ? (data.posts ?? []) : []
+  const meaning = data?.meaning ?? []
+
+  return (
+    <div className="mx-auto max-w-3xl">
+      <PageHeader
+        title="검색"
+        description="타입을 가리지 않고 이름·식별자·별칭으로 찾습니다. 띄어 쓴 낱말은 모두 포함된 것을 찾습니다. 볼 수 있는 것만 나옵니다. 게시판 글은 제목·본문으로 함께 찾고, 관리자가 대상으로 지정한 타입은 글자가 달라도 뜻이 가까운 것을 함께 표시합니다."
+      />
+
+      <form
+        className="mb-4 flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          go({ q: typed, type: null, offset: 0 })
+        }}
+      >
+        <div className="relative flex-1">
+          <Search className="text-muted-foreground absolute top-1/2 left-2 size-4 -translate-y-1/2" />
+          <Input
+            autoFocus
+            className="pl-8"
+            value={typed}
+            placeholder="이름·식별자·별칭"
+            aria-label="찾을 말"
+            onChange={(event) => setTyped(event.target.value)}
+          />
+        </div>
+        <Button type="submit" disabled={loading}>
+          {loading ? <Loader2 className="size-4 animate-spin" /> : '검색'}
+        </Button>
+      </form>
+
+      <ErrorNotice error={error} />
+
+      {counted && counted.types.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          {/* **타입마다 몇 건인지가 곧 좁히는 단추다.** 상한에 걸렸을 때 나머지가
+              어디 있는지 이것만이 말해 준다. 좁힌 뒤에도 그대로 선다 — 옆 타입으로 바로 옮긴다. */}
+          <Button
+            variant={type ? 'outline' : 'secondary'}
+            size="sm"
+            onClick={() => go({ type: null, offset: 0 })}
+          >
+            전체 {counted.total}
+          </Button>
+          {counted.types.map((one) => (
+            <Button
+              key={one.type_slug}
+              variant={type === one.type_slug ? 'secondary' : 'outline'}
+              size="sm"
+              onClick={() => go({ type: one.type_slug, offset: 0 })}
+            >
+              <TypeIcon name={one.icon} />
+              {one.type_label} {one.count}
+              {one.usage === 'log' && (
+                <span className="text-muted-foreground rounded border px-1 text-[10px]">기록</span>
+              )}
+            </Button>
+          ))}
+        </div>
+      )}
+      {/* 기록(시장 서비스 건 · 시험 결과)은 수백만 건이라 섞으면 찾던 것이 묻힌다 — 수만 말하고
+          그 타입을 고르면 줄을 보인다(ADR 0011). */}
+      {data && !type && (data.records ?? 0) > 0 && (
+        <p className="text-muted-foreground mb-3 text-xs">
+          기록 {(data.records ?? 0).toLocaleString()}건은 여기 섞지 않았습니다 — 위에서 그 타입을
+          고르면 봅니다.
+        </p>
+      )}
+
+      {!q ? (
+        <EmptyState
+          title="무엇을 찾으시나요"
+          hint="이름 일부, 식별자, 또는 다른 시스템에서 사용하던 코드를 입력해 보세요. 타입은 선택하지 않아도 됩니다."
+        />
+      ) : tooShort ? (
+        <EmptyState
+          title={`${data?.min_query ?? 2}글자 이상 쳐 주세요`}
+          hint="한 글자로는 거의 모든 것이 걸려 검색이 아니라 목록이 됩니다."
+        />
+      ) : data && data.items.length === 0 ? (
+        meaning.length > 0 ? (
+          // 글자로는 없어도 뜻이 가까운 것이 있으면 「없다」 로 끝내지 않는다 — 아래에 선다.
+          <p className="text-muted-foreground text-sm">
+            이름 · 식별자 · 별칭에 그 글자가 포함된 객체는 없습니다.
+          </p>
+        ) : data.meaning_narrowed ? (
+          // 뜻으로 찾기가 범위를 다 보지 못했다 — 「없다」 로 끝내지 않는다(ADR 0052 「추가」).
+          <EmptyState
+            title="글자가 포함된 객체가 없습니다"
+            hint={
+              type
+                ? '뜻이 가까운 것은 일부만 확인했습니다 — 더 구체적인 말로 다시 찾거나, 그 타입 목록에서 다른 말로 찾아 보세요.'
+                : '뜻이 가까운 것은 일부만 확인했습니다 — 더 구체적인 말로 다시 찾아 보세요.'
+            }
+          />
+        ) : (
+          <EmptyState
+            title={posts.length > 0 ? '맞는 객체가 없습니다' : '맞는 것이 없습니다'}
+            hint={
+              // **관련도로도 없다**(ADR 0072) — 리랭커가 질문과 함께 읽고 관련 있는 것이 없다고
+              // 했다. 「회의실 예약」 을 기술 문서에 물은 꼴이다 — 엉뚱한 것을 늘어놓지 않는다.
+              data.meaning_rerank === 'ready'
+                ? '이름 · 식별자 · 별칭과 뜻으로 찾았지만 관련 있는 것이 없습니다 — 다른 말로 찾아 보세요.'
+                : '다른 말로 찾아 보세요 — 이름 · 식별자 · 별칭으로 찾습니다.'
+            }
+          />
+        )
+      ) : (
+        <ul className="divide-y rounded-md border">
+          {(data?.items ?? []).map((one) => (
+            <li key={`${one.type_slug}:${one.id}`}>
+              <Link
+                to={`/o/${one.type_slug}/${one.id}`}
+                className="hover:bg-muted/50 flex items-center gap-3 px-3 py-2"
+              >
+                <TypeIcon name={one.icon} className="shrink-0" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{one.display_label || one.label}</span>
+                  <span className="text-muted-foreground block truncate text-xs">
+                    {one.type_label}
+                    {one.key && <span className="ml-2 font-mono">{one.key}</span>}
+                  </span>
+                </span>
+                {/* 꼭 맞는 줄은 맨 위에 선다 — 그 줄이 찾던 것임을 적는다(「BT-2041」 을 쳤는데
+                    맨 위가 「BT-2041」 이면 사람은 옆의 「BT-20411」 들을 볼 까닭이 없다). */}
+                {one.exact && (
+                  <span className="shrink-0 rounded border border-emerald-600/40 px-1 text-[10px] text-emerald-700 dark:text-emerald-400">
+                    꼭 맞음
+                  </span>
+                )}
+                {/* 이름에 없는 말로 걸린 줄은 **왜 걸렸는지**를 오른쪽에 적는다. */}
+                {one.matched !== 'label' && (
+                  <span
+                    className={cn(
+                      'text-muted-foreground shrink-0 text-xs',
+                      one.matched === 'alias' && 'text-amber-700 dark:text-amber-400',
+                    )}
+                  >
+                    {MATCHED[one.matched] ?? one.matched}
+                    {one.matched_text && `: ${one.matched_text}`}
+                  </span>
+                )}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* **쪽 넘기기는 좁혔을 때만.** 섞어 볼 때는 타입마다 따로 세고 투영 타입은
+          첫 쪽에만 얹으므로, 여기에 쪽을 붙이면 「몇 건 중 몇 건」 이 거짓말이 된다 —
+          대신 좁히라고 말한다. */}
+      {data && data.items.length > 0 && type && (
+        <Pagination
+          total={data.total}
+          limit={data.limit}
+          offset={offset}
+          onChange={(next) => go({ offset: next })}
+        />
+      )}
+      {data && !type && data.total > data.items.length && (
+        <p className="text-muted-foreground mt-3 text-sm">
+          {data.total.toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서 타입을
+          골라 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
+        </p>
+      )}
+
+      {/* **뜻이 가까운 것은 따로 선다**(ADR 0052) — 글자는 안 겹쳐도 뜻이 가까워 걸린 것이라,
+          글자로 찾은 줄에 섞으면 「왜 이게 나왔나」 를 말할 수 없다. 가까운 것부터. */}
+      {meaning.length > 0 && (
+        <section aria-label="뜻이 가까운 것" className="mt-6">
+          <h2 className="mb-1 flex items-center gap-2 text-sm font-medium">
+            <Sparkles className="size-4" />
+            뜻이 가까운 것 {meaning.length}건
+          </h2>
+          <p className="text-muted-foreground mb-2 text-xs">
+            {data?.meaning_rerank === 'ready'
+              ? '글자는 달라도 뜻이 맞는 객체입니다 — 질문과 함께 읽고 관련도가 높은 것부터 표시합니다.'
+              : '글자는 달라도 뜻이 가까운 객체입니다 — 관리자가 대상으로 지정한 타입에서 가까운 것부터 표시합니다.'}
+          </p>
+          <ul className="divide-y rounded-md border">
+            {meaning.map((one) => {
+              // 문서의 절에서 걸렸으면 그 절로 — 절의 경로 맨 앞이 객체 이름(문서 제목)이면 뺀다.
+              const steps = (one.section ?? '').split(' › ').filter(Boolean)
+              const path = (steps[0] === one.label ? steps.slice(1) : steps).join(' › ')
+              const hash = one.anchor ? `#${encodeURIComponent(one.anchor)}` : ''
+              return (
+                <li key={`${one.type_slug}:${one.id}`}>
+                  <Link
+                    to={`/o/${one.type_slug}/${one.id}${hash}`}
+                    className="hover:bg-muted/50 flex items-center gap-3 px-3 py-2"
+                  >
+                    <TypeIcon name={one.icon} className="shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">
+                        {one.display_label || one.label}
+                        {path && <span className="text-muted-foreground"> › {path}</span>}
+                      </span>
+                      <span className="text-muted-foreground block truncate text-xs">
+                        {one.type_label}
+                        {one.key && <span className="ml-2 font-mono">{one.key}</span>}
+                      </span>
+                    </span>
+                    {(one.same ?? 0) > 0 && (
+                      <span className="text-muted-foreground shrink-0 text-xs">
+                        같은 내용 {(one.same ?? 0).toLocaleString()}건 더
+                      </span>
+                    )}
+                    {one.relevance != null && (
+                      <span
+                        className="text-muted-foreground shrink-0 text-xs tabular-nums"
+                        title="질문과 함께 읽고 매긴 관련도"
+                      >
+                        관련도 {Math.round(one.relevance * 100)}%
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+      {/* 뜻으로 찾기가 범위를 다 보지 못했으면 말한다 — 줄이 있을 때(없으면 위의 빈 목록이 말한다). */}
+      {data?.meaning_narrowed && (data.items.length > 0 || meaning.length > 0) && (
+        <p className="text-muted-foreground mt-3 text-xs">
+          뜻이 가까운 것이 일부만 표시되었을 수 있습니다 — 더 구체적인 말로 다시 찾으면 다른 결과가
+          표시될 수 있습니다.
+        </p>
+      )}
+      {/* 리랭커를 못 불렀으면 말한다 — 이번 줄은 거리로만 골라 관계없는 것이 섞일 수 있다. */}
+      {data?.meaning_rerank === 'unavailable' && meaning.length > 0 && (
+        <p className="text-muted-foreground mt-3 text-xs">
+          관련도를 매기지 못해 뜻의 거리로만 골랐습니다 — 관계없는 것이 섞일 수 있습니다. 관리자는
+          서버 화면의 「리랭커」 를 확인하세요.
+        </p>
+      )}
+      {/* 모델에 못 닿으면 말한다 — 안 말하면 「뜻으로는 없다」 로 읽힌다. */}
+      {data?.meaning_state === 'unavailable' && (
+        <p className="text-muted-foreground mt-3 text-xs">
+          뜻으로 찾기를 지금 사용할 수 없어 글자로 찾은 것만 표시합니다 — 관리자는 서버 화면의
+          「뜻으로 찾기」 를 확인하세요.
+        </p>
+      )}
+
+      {/* **게시판 글은 따로 선다** — 객체가 아니라 사람이 쓴 글이다(ADR 0033). 맞은 자리 앞뒤를
+          보여 왜 걸렸는지 말하고, 나머지는 그 말로 거른 게시판으로 이어 준다. */}
+      {posts.length > 0 && (
+        <section aria-label="게시판 글" className="mt-6">
+          <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">
+            <MessagesSquare className="size-4" />
+            게시판 글 {(data?.posts_total ?? posts.length).toLocaleString()}건
+          </h2>
+          <ul className="divide-y rounded-md border">
+            {posts.map((one) => (
+              <li key={one.id}>
+                <Link to={`/board/${one.id}`} className="hover:bg-muted/50 block px-3 py-2">
+                  <span className="block truncate">{one.title}</span>
+                  <span className="text-muted-foreground block truncate text-xs">
+                    {one.author_name} · {shownDateTime(one.created_at)}
+                    {one.comment_count > 0 && ` · 댓글 ${one.comment_count}`}
+                  </span>
+                  {one.snippet && (
+                    <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                      {one.snippet}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {(data?.posts_total ?? 0) > posts.length && (
+            <Link
+              to={`/board?q=${encodeURIComponent(q)}`}
+              className="text-primary mt-2 inline-block text-sm underline-offset-4 hover:underline"
+            >
+              게시판에서 {(data?.posts_total ?? 0).toLocaleString()}건 모두 보기
+            </Link>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}

@@ -9,19 +9,19 @@
  * ProtectedRoute 아래에 둔다 — **새 화면을 추가할 때 가드를 깜빡할 자리가 없도록.**
  */
 
-import { lazy } from "react";
-import { Navigate, createBrowserRouter, useLocation } from "react-router-dom";
+import { lazy } from 'react'
+import { Navigate, createBrowserRouter, useLocation } from 'react-router-dom'
 
-import { extensionRoutes } from "@/extensions";
-import { ROUTER_BASENAME } from "@/shared/base";
+import { extensionRoutes } from '@/extensions'
+import { ROUTER_BASENAME } from '@/shared/base'
 
-import ForcePasswordChangePage from "@/modules/auth/ForcePasswordChangePage";
-import LoginPage from "@/modules/auth/LoginPage";
-import { useAuth } from "@/shared/auth/AuthContext";
-import { ProtectedRoute } from "@/shared/auth/ProtectedRoute";
-import { Placeholder } from "@/shared/components/Placeholder";
-import { AppShell } from "@/shared/layout/AppShell";
-import { DEFAULT_WORKSPACE, pendingItems } from "@/shared/layout/navigation";
+import ForcePasswordChangePage from '@/modules/auth/ForcePasswordChangePage'
+import LoginPage from '@/modules/auth/LoginPage'
+import { useAuth } from '@/shared/auth/AuthContext'
+import { ProtectedRoute } from '@/shared/auth/ProtectedRoute'
+import { Placeholder } from '@/shared/components/Placeholder'
+import { AppShell } from '@/shared/layout/AppShell'
+import { DEFAULT_WORKSPACE, pendingItems } from '@/shared/layout/navigation'
 
 /**
  * **매일 밟는 길은 처음에 싣는다.** 로그인이 그것이다.
@@ -29,39 +29,49 @@ import { DEFAULT_WORKSPACE, pendingItems } from "@/shared/layout/navigation";
  * 나머지는 나눠 싣는다 — 관리 화면은 대부분의 사람이 한 번도 안 열고, 그것을 위해
  * 첫 로드가 느려질 이유가 없다.
  */
-const AccountsAdminPage = lazy(
-  () => import("@/modules/accounts/AccountsAdminPage"),
-);
-const AuditPage = lazy(() => import("@/modules/audit/AuditPage"));
-const MembersPage = lazy(() => import("@/modules/workspaces/MembersPage"));
-const NoticesPage = lazy(() => import("@/modules/notices/NoticesPage"));
-const OntologyPage = lazy(() => import("@/modules/ontology/OntologyPage"));
-const NotificationsPage = lazy(
-  () => import("@/modules/notifications/NotificationsPage"),
-);
-const ProfilePage = lazy(() => import("@/modules/auth/ProfilePage"));
-const ServerPage = lazy(() => import("@/modules/server/ServerPage"));
-const SimulationsPage = lazy(
-  () => import("@/modules/simulations/SimulationsPage"),
-);
-const SimulationDetailPage = lazy(
-  () => import("@/modules/simulations/SimulationDetailPage"),
-);
-const SimulationsLayout = lazy(
-  () => import("@/modules/simulations/SimulationsLayout"),
-);
-const StudyDetailPage = lazy(
-  () => import("@/modules/simulations/StudyDetailPage"),
-);
+const AccountsAdminPage = lazy(() => import('@/modules/accounts/AccountsAdminPage'))
+const AuditPage = lazy(() => import('@/modules/audit/AuditPage'))
+const JobsPage = lazy(() => import('@/modules/jobs/JobsPage'))
+const MetricsPage = lazy(() => import('@/modules/metrics/MetricsPage'))
+const InsightsPage = lazy(() => import('@/modules/insights/InsightsPage'))
+const MetricDetailPage = lazy(() => import('@/modules/metrics/MetricDetailPage'))
+const GraphPage = lazy(() => import('@/modules/graph/GraphPage'))
+const MembersPage = lazy(() => import('@/modules/workspaces/MembersPage'))
+const NoticesPage = lazy(() => import('@/modules/notices/NoticesPage'))
+const BoardPage = lazy(() => import('@/modules/board/BoardPage'))
+const BoardPostPage = lazy(() => import('@/modules/board/BoardPostPage'))
+const BoardEditPage = lazy(() => import('@/modules/board/BoardEditPage'))
+const SlidesPage = lazy(() => import('@/modules/slides/SlidesPage'))
+const SlidePage = lazy(() => import('@/modules/slides/SlidePage'))
+const SlideTemplatesPage = lazy(() => import('@/modules/slides/SlideTemplatesPage'))
+const SlideTemplateEditPage = lazy(() => import('@/modules/slides/SlideTemplateEditPage'))
+const ObjectListPage = lazy(() => import('@/modules/objects/ObjectListPage'))
+const ObjectTypesPage = lazy(() => import('@/modules/objects/ObjectTypesPage'))
+const SearchPage = lazy(() => import('@/modules/search/SearchPage'))
+const ObjectProfilePage = lazy(() => import('@/modules/objects/ObjectProfilePage'))
+const QualityPage = lazy(() => import('@/modules/objects/QualityPage'))
+const ReviewPage = lazy(() => import('@/modules/review/ReviewPage'))
+const OntologyLayout = lazy(() => import('@/modules/ontology/OntologyLayout'))
+const OntologyGroupsPage = lazy(() => import('@/modules/ontology/OntologyGroupsPage'))
+const OntologyTypesPage = lazy(() => import('@/modules/ontology/OntologyTypesPage'))
+const OntologyInterfacesPage = lazy(() => import('@/modules/ontology/OntologyInterfacesPage'))
+const OntologyRelationsPage = lazy(() => import('@/modules/ontology/OntologyRelationsPage'))
+const OntologyImportPage = lazy(() => import('@/modules/ontology/OntologyImportPage'))
+const OntologyCorePage = lazy(() => import('@/modules/ontology/OntologyCorePage'))
+const NotificationsPage = lazy(() => import('@/modules/notifications/NotificationsPage'))
+const ProfilePage = lazy(() => import('@/modules/auth/ProfilePage'))
+const ServerPage = lazy(() => import('@/modules/server/ServerPage'))
+const SimulationsPage = lazy(() => import('@/modules/simulations/SimulationsPage'))
+const SimulationDetailPage = lazy(() => import('@/modules/simulations/SimulationDetailPage'))
+const SimulationsLayout = lazy(() => import('@/modules/simulations/SimulationsLayout'))
+const StudyDetailPage = lazy(() => import('@/modules/simulations/StudyDetailPage'))
 // 차트 층 자신의 문서다 — 도메인 모듈이 아니라 `shared/charts` 에 산다.
-const ChartGalleryPage = lazy(() => import("@/shared/charts/GalleryPage"));
-const SignupPage = lazy(() => import("@/modules/auth/SignupPage"));
-const WorkspaceHomePage = lazy(
-  () => import("@/modules/workspaces/WorkspaceHomePage"),
-);
-const WorkspacesAdminPage = lazy(
-  () => import("@/modules/workspaces/WorkspacesAdminPage"),
-);
+const ChartGalleryPage = lazy(() => import('@/shared/charts/GalleryPage'))
+const WebhooksPage = lazy(() => import('@/modules/webhooks/WebhooksPage'))
+const DataSourcesPage = lazy(() => import('@/modules/datasources/DataSourcesPage'))
+const SignupPage = lazy(() => import('@/modules/auth/SignupPage'))
+const WorkspaceHomePage = lazy(() => import('@/modules/workspaces/WorkspaceHomePage'))
+const WorkspacesAdminPage = lazy(() => import('@/modules/workspaces/WorkspacesAdminPage'))
 
 /**
  * 아직 화면이 없는 항목 — **사이드바가 정본이다.** 제목·단계·설명을 여기 다시
@@ -69,15 +79,9 @@ const WorkspacesAdminPage = lazy(
  * 지우고 여기서 빠진다.
  */
 const stubs = pendingItems().map((item) => ({
-  path: item.to!.replace(/^\//, ""),
-  element: (
-    <Placeholder
-      title={item.label}
-      phase={item.phase ?? "—"}
-      description={item.summary}
-    />
-  ),
-}));
+  path: item.to!.replace(/^\//, ''),
+  element: <Placeholder title={item.label} phase={item.phase ?? '—'} description={item.summary} />,
+}))
 
 /**
  * 첫 화면 — **내 부서로 보낸다.**
@@ -86,55 +90,49 @@ const stubs = pendingItems().map((item) => ({
  * 가리키고, 목록이 비어 보인다 — 그것은 데이터가 없는 것과 구별이 안 된다.
  */
 function HomeRedirect() {
-  const { user } = useAuth();
-  const slug =
-    user?.home_workspace_slug ??
-    user?.memberships[0]?.slug ??
-    DEFAULT_WORKSPACE;
-  return <Navigate to={`/w/${slug}`} replace />;
+  const { user } = useAuth()
+  const slug = user?.home_workspace_slug ?? user?.memberships[0]?.slug ?? DEFAULT_WORKSPACE
+  return <Navigate to={`/w/${slug}`} replace />
 }
 
 /** 옛 「DOE 비교」 목록 주소 — 이제 「해석」 목록의 DOE 거르개다(작업공간 `?scope=` 는 그대로). */
 function StudiesRedirect() {
-  const { search } = useLocation();
-  const params = new URLSearchParams(search);
-  params.set("kind", "doe");
-  return <Navigate to={`/simulations?${params}`} replace />;
+  const { search } = useLocation()
+  const params = new URLSearchParams(search)
+  params.set('kind', 'doe')
+  return <Navigate to={`/simulations?${params}`} replace />
 }
 
 export const router = createBrowserRouter(
   [
-    { path: "/login", element: <LoginPage /> },
-    { path: "/signup", element: <SignupPage /> },
+    { path: '/login', element: <LoginPage /> },
+    { path: '/signup', element: <SignupPage /> },
     {
       element: <ProtectedRoute />,
       children: [
+        { path: '/force-password-change', element: <ForcePasswordChangePage /> },
         {
-          path: "/force-password-change",
-          element: <ForcePasswordChangePage />,
-        },
-        {
-          path: "/",
+          path: '/',
           element: <AppShell />,
           children: [
             { index: true, element: <HomeRedirect /> },
 
-            // --- 도메인 화면 -------------------------------------------------
+            // --- 도메인 화면은 여기에 --------------------------------------
             //
             // 사이드바에 `pending: true` 로 적어 두면 아래 stubs 가 자리를 만든다.
             // 실제 화면이 생기면 그 표시를 지우고 여기에 한 줄을 적는다.
             // **해석은 목록 하나다** — 단일 해석과 DOE 한 벌이 한 줄씩(ADR 0014). 작업공간
             // (개인 · 공용 · 전체)은 목록 위의 탭이다(`SimulationsLayout`, ADR 0008).
             {
-              path: "simulations",
+              path: 'simulations',
               element: <SimulationsLayout />,
               children: [
                 { index: true, element: <SimulationsPage /> },
                 // **`:id` 보다 먼저 온다.** 뒤에 두면 「studies」 가 작업 id 로 잡힌다. 옛
                 // 「DOE 비교」 목록 주소는 「해석」 목록의 DOE 거르개로 보낸다(북마크 · 홈 링크).
-                { path: "studies", element: <StudiesRedirect /> },
-                { path: "studies/:id", element: <StudyDetailPage /> },
-                { path: ":id", element: <SimulationDetailPage /> },
+                { path: 'studies', element: <StudiesRedirect /> },
+                { path: 'studies/:id', element: <StudyDetailPage /> },
+                { path: ':id', element: <SimulationDetailPage /> },
               ],
             },
             ...stubs,
@@ -144,37 +142,77 @@ export const router = createBrowserRouter(
             ...extensionRoutes(),
 
             // 내 활동
-            { path: "notifications", element: <NotificationsPage /> },
-            { path: "me", element: <ProfilePage /> },
+            { path: 'notifications', element: <NotificationsPage /> },
+            { path: 'jobs', element: <JobsPage /> },
+            { path: 'me', element: <ProfilePage /> },
 
             // 공통
-            { path: "ontology", element: <OntologyPage /> },
-            { path: "notices", element: <NoticesPage /> },
-            { path: "audit", element: <AuditPage /> },
+            // **정의를 그림으로.** 타입이 늘어도 경로는 하나다 — 구조와 탐색이 한 화면이다.
+            { path: 'graph', element: <GraphPage /> },
+            // 기록을 미리 세어 둔 값 — 비율 · 추이 · 코호트(ADR 0013).
+            { path: 'metrics', element: <MetricsPage /> },
+            { path: 'metrics/:slug', element: <MetricDetailPage /> },
+            // 플랫폼이 스스로 훑어 찾은 변화 · 차이 — 묻기 전에 알린다(ADR 0032).
+            { path: 'insights', element: <InsightsPage /> },
+            // **타입을 모르는 사람이 서는 자리.** 목록은 타입마다 따로다.
+            { path: 'search', element: <SearchPage /> },
+            { path: 'notices', element: <NoticesPage /> },
+            { path: 'board', element: <BoardPage /> },
+            { path: 'board/new', element: <BoardEditPage /> },
+            { path: 'board/:postId', element: <BoardPostPage /> },
+            { path: 'board/:postId/edit', element: <BoardEditPage /> },
+            { path: 'slides', element: <SlidesPage /> },
+            { path: 'slides/:slideId', element: <SlidePage /> },
+            { path: 'audit', element: <AuditPage /> },
+            { path: 'quality', element: <QualityPage /> },
+            // 사람이 판단할 일 — 원래 자리에서 읽어 모은다(ADR 0027).
+            { path: 'review', element: <ReviewPage /> },
+
+            // **정의가 만드는 화면.** 타입이 늘어도 라우트는 안 늘어난다 —
+            // `navigation.ts` 가 정적 화면의 정본이라는 규칙이 그대로 선다.
+            // 타입이 백 개가 되면 사이드바는 색인이 못 된다 — 그 색인이 `o` 다.
+            { path: 'o', element: <ObjectTypesPage /> },
+            { path: 'o/:typeSlug', element: <ObjectListPage /> },
+            { path: 'o/:typeSlug/:objectId', element: <ObjectProfilePage /> },
 
             // 관리 (전사)
-            { path: "admin/accounts", element: <AccountsAdminPage /> },
-            { path: "admin/charts", element: <ChartGalleryPage /> },
-            { path: "admin/workspaces", element: <WorkspacesAdminPage /> },
-            { path: "admin/server", element: <ServerPage /> },
+            { path: 'admin/accounts', element: <AccountsAdminPage /> },
+            { path: 'admin/charts', element: <ChartGalleryPage /> },
+            // **두 번째 사이드바.** 묶음과 타입을 각각 제 화면에서 본다 —
+            // 한 화면에 쌓으면 「지금 어디를 보고 있나」 를 화면이 말해 주지 못한다.
+            {
+              path: 'admin/ontology',
+              element: <OntologyLayout />,
+              children: [
+                { index: true, element: <Navigate to="groups" replace /> },
+                { path: 'groups', element: <OntologyGroupsPage /> },
+                { path: 'types', element: <OntologyTypesPage /> },
+                { path: 'interfaces', element: <OntologyInterfacesPage /> },
+                { path: 'relations', element: <OntologyRelationsPage /> },
+                { path: 'import', element: <OntologyImportPage /> },
+                { path: 'core', element: <OntologyCorePage /> },
+              ],
+            },
+            { path: 'admin/workspaces', element: <WorkspacesAdminPage /> },
+            { path: 'admin/slide-templates', element: <SlideTemplatesPage /> },
+            { path: 'admin/slide-templates/:templateId', element: <SlideTemplateEditPage /> },
+            { path: 'admin/server', element: <ServerPage /> },
+            { path: 'admin/webhooks', element: <WebhooksPage /> },
+            { path: 'admin/datasources', element: <DataSourcesPage /> },
 
             // 부서 스코프
             {
-              path: "w/:slug",
+              path: 'w/:slug',
               children: [
                 { index: true, element: <WorkspaceHomePage /> },
-                { path: "members", element: <MembersPage /> },
+                { path: 'members', element: <MembersPage /> },
               ],
             },
 
             {
-              path: "*",
+              path: '*',
               element: (
-                <Placeholder
-                  title="없는 페이지"
-                  phase="—"
-                  description="주소를 확인해 주세요."
-                />
+                <Placeholder title="없는 페이지" phase="—" description="주소를 확인해 주세요." />
               ),
             },
           ],
@@ -186,4 +224,4 @@ export const router = createBrowserRouter(
     // 여러 플랫폼이 한 호스트명에 경로로 붙는다 — 서버가 심어 준 접두어 아래에서 돈다.
     basename: ROUTER_BASENAME,
   },
-);
+)

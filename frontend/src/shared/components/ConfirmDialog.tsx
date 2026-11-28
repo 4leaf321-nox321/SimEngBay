@@ -27,7 +27,7 @@ interface ConfirmDialogProps {
   description: ReactNode
   confirmLabel?: string
   destructive?: boolean
-  /** 창 안에서 더 골라야 누를 수 있을 때(가입 승인의 부서 선택). */
+  /** 아직 누를 수 없다 — 셀 것을 세는 중이거나 막는 것이 있다. 그 이유는 `description` 에 적는다. */
   confirmDisabled?: boolean
   onConfirm: () => Promise<void>
   onClose: () => void

@@ -293,8 +293,12 @@ class OntologyRefOut(BaseModel):
     type_slug: str = ""
     type_label: str = ""
     known: bool = False
-    """우리 온톨로지 사본(SP 수신)에 같은 타입 · 식별자의 객체가 있나 — 있으면 화면이 그
-    객체로 잇는다. 「일반 태그」(`cc_tag`)처럼 CompCore 에만 있는 것은 없다."""
+    """우리 온톨로지(SP 코어 구독으로 받은 객체, ADR 0015)에 같은 타입 · 식별자의 객체가
+    있나 — 있으면 화면이 그 객체로 잇는다. 「일반 태그」(`cc_tag`)처럼 CompCore 에만 있는
+    것은 없다."""
+    local_id: str = ""
+    """그 객체의 **우리** id(`objects.id`) — 화면이 `/o/<타입>/<id>` 로 연다. `object_id` 는
+    CompCore 쪽 id 라 여기서는 아무것도 못 가리킨다."""
 
 
 class OntologyOwnerOut(BaseModel):
@@ -777,7 +781,7 @@ class WorkerJobOut(BaseModel):
 WorkerState = Literal["idle", "busy", "stopping", "stopped", "lost"]
 
 
-class WorkerOut(BaseModel):
+class SimulationWorkerOut(BaseModel):
     """워커 하나 — 살아 있나 · 무엇을 집나 · 무엇이 깔렸나 · 지금 무엇을 하나."""
 
     id: str
@@ -821,7 +825,7 @@ class LicenseHolderOut(BaseModel):
 class WorkersOut(BaseModel):
     """서버 화면의 「워커 · 솔버」 — 워커 · 솔버별 줄 · 라이선스를 쥔 작업."""
 
-    workers: list[WorkerOut]
+    workers: list[SimulationWorkerOut]
     queues: list[SolverQueueOut]
     license_holders: list[LicenseHolderOut]
     """**해석 작업 기준**이다 — 사람이 따로 연 Mechanical 이나 다른 플랫폼이 쥔 것은 못

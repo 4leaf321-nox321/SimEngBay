@@ -2,9 +2,10 @@
  * DOE 대상 작업에 이은 **기준정보** — CompCore 가 `study.json` 의 `ontology` 로 싣는다(2026-10-26).
  *
  * 「어느 모델의 부품 해석인가」 를 폴더만 보고 알게 하는 칸이다: 부품 · 지그의 기준정보 칸(「적용
- * 모델」 …)과 작업의 태그. 우리 온톨로지 사본(Standard Platform 수신)에 같은 타입 · 식별자의
- * 객체가 있으면(`known`) 그 객체로 잇는다 — 없는 것(「일반 태그」 처럼 CompCore 에만 있는 것)은
- * 글자로만 둔다. 그 전에 내보낸 폴더면 아무것도 그리지 않는다.
+ * 모델」 …)과 작업의 태그. 우리 온톨로지(Standard Platform 의 코어 구독으로 받은 객체, ADR 0015)에
+ * 같은 타입 · 식별자의 객체가 있으면(`known`) 그 객체의 화면(`/o/<타입>/<id>`)으로 잇는다 — 없는
+ * 것(「일반 태그」 처럼 CompCore 에만 있는 것)은 글자로만 둔다. 그 전에 내보낸 폴더면 아무것도
+ * 그리지 않는다.
  */
 
 import { Link } from 'react-router-dom'
@@ -13,14 +14,15 @@ import type { StudyOntology as Ontology } from '@/modules/simulations/api'
 
 type Ref = NonNullable<Ontology['tags']>[number]
 
-/** 우리 사본의 그 객체 — 온톨로지 화면이 `type` · `key` 로 연다. */
-export function ontologyHref(one: Pick<Ref, 'type_slug' | 'key'>): string {
-  return `/ontology?${new URLSearchParams({ type: one.type_slug ?? '', key: one.key ?? '' })}`
+/** 우리 온톨로지의 그 객체 — 객체 화면이 타입과 **우리 id**(`local_id`)로 연다. CompCore 의 id
+ *  (`object_id`)는 여기서 아무것도 못 가리킨다. */
+export function ontologyHref(one: Pick<Ref, 'type_slug' | 'local_id'>): string {
+  return `/o/${encodeURIComponent(one.type_slug ?? '')}/${encodeURIComponent(one.local_id ?? '')}`
 }
 
 function Shown({ one }: { one: Ref }) {
   const text = one.key ? `${one.label} (${one.key})` : one.label
-  if (!one.known || !one.type_slug || !one.key) return <>{text}</>
+  if (!one.known || !one.type_slug || !one.local_id) return <>{text}</>
   return (
     <Link to={ontologyHref(one)} className="underline-offset-2 hover:underline">
       {text}

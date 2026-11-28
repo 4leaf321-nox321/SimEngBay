@@ -20,9 +20,12 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.branding import ERROR_PREFIX
+from app.shared.request_context import HEADER as REQUEST_ID_HEADER
 from app.shared.request_context import get_request_id
 
 logger = logging.getLogger(__name__)
@@ -52,10 +55,19 @@ _VALIDATION_MESSAGES = {
     "too_long": "너무 많습니다",
     "too_short": "개수가 모자랍니다",
     "less_than_equal": "너무 큽니다",
+    # 모르는 칸을 거절하는 본문(`extra="forbid"`) — 옛 칸 · 오타를 말없이 버리면 보낸 쪽은
+    # 저장된 줄 안다.
+    "extra_forbidden": "모르는 칸입니다",
 }
 
 #: 한 번에 보여 줄 항목 수. 다 늘어놓으면 첫 줄부터 안 읽는다.
 _MAX_VALIDATION_ITEMS = 3
+
+#: 몰림의 「다시 해 주세요」 까지(초, `Retry-After`) — DB 연결 풀이 바닥났을 때의 503(ADR
+#: 0080). 앞 요청들이 끝나 연결이 돌아오는 시간이다.
+RETRY_AFTER_BUSY = 5
+#: 읽기 자리(`readguard.Slots`)가 다 찼을 때의 429 — 자리는 몇 초 기다리고도 비지 않은 것이다.
+RETRY_AFTER_SLOTS = 3
 
 
 def describe_validation(errors: Sequence[Any]) -> str:
@@ -136,12 +148,15 @@ class AppError(Exception):
         *,
         status: int = 400,
         details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.details = details or {}
+        self.headers = headers or {}
+        """응답 머리 — 몰림의 429 · 503 이 `Retry-After` 를 단다(ADR 0080)."""
 
 
 class NotFound(AppError):
@@ -192,6 +207,35 @@ _HTTP_MESSAGES = {
 }
 
 
+#: 이 말이 이름에 들어간 칸의 값은 오류 로그 · 응답에서 가린다.
+_SECRET_NAMES = ("password", "secret", "token", "authorization", "api_key")
+
+
+def _secret(name: Any) -> bool:
+    lowered = str(name).lower()
+    return any(word in lowered for word in _SECRET_NAMES)
+
+
+def _masked(errors: list[Any]) -> list[Any]:
+    """검증 오류의 `input` 에서 비밀을 가린다 — 칸 자체가 비밀이거나(`loc` 끝), 본문 통째가
+    오면 그 안의 비밀 칸을."""
+    out: list[Any] = []
+    for one in errors:
+        if not isinstance(one, dict) or "input" not in one:
+            out.append(one)
+            continue
+        item = dict(one)
+        loc = item.get("loc") or ()
+        if loc and _secret(loc[-1]):
+            item["input"] = "***"
+        elif isinstance(item["input"], dict):
+            item["input"] = {
+                key: "***" if _secret(key) else value for key, value in item["input"].items()
+            }
+        out.append(item)
+    return out
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> Response:
@@ -207,14 +251,22 @@ def register_error_handlers(app: FastAPI) -> None:
             extra={"details": exc.details},
         )
         if isinstance(exc, PlainTextError):
-            return PlainTextResponse(f"{exc.message} ({exc.code})", status_code=exc.status)
+            return PlainTextResponse(
+                f"{exc.message} ({exc.code})",
+                status_code=exc.status,
+                headers=exc.headers or None,
+            )
         return JSONResponse(
-            status_code=exc.status, content=_body(exc.code, exc.message, exc.details)
+            status_code=exc.status,
+            content=_body(exc.code, exc.message, exc.details),
+            headers=exc.headers or None,
         )
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = _plain(exc.errors())
+        # **보낸 값을 그대로 남기지 않는다** — 비밀번호 · 비밀 칸이 틀린 모양으로 오면 그 값이
+        # 로그와 응답에 평문으로 실렸다(2026-10-08). 비밀스러운 이름이 붙은 값은 가린다.
+        errors = _masked(_plain(exc.errors()))
         logger.warning("%s %s -> 422 validation: %s", request.method, request.url.path, errors)
         return JSONResponse(
             status_code=422,
@@ -259,10 +311,98 @@ def register_error_handlers(app: FastAPI) -> None:
         # 스택 트레이스를 반드시 남긴다. 사용자에게는 request_id 만 주고, 그 id 로
         # 로그에서 원본을 찾는다.
         logger.exception("%s %s -> 500 unhandled", request.method, request.url.path)
+        # 이 응답은 요청 ID 미들웨어 바깥에서 나가 그 헤더가 안 붙는다 — 여기서 단다.
         return JSONResponse(
             status_code=500,
             content=_body(
                 code("COMMON", 500),
                 "서버 오류가 발생했습니다. 요청 ID를 관리자에게 알려주세요.",
             ),
+            headers={REQUEST_ID_HEADER: get_request_id()},
+        )
+
+    @app.exception_handler(PoolTimeout)
+    async def _pool_exhausted(request: Request, exc: PoolTimeout) -> JSONResponse:
+        """**DB 연결을 기다리다 시간이 다 됐다**(연결 풀이 바닥 — 요청이 몰렸다, ADR 0080).
+
+        그대로 두면 500 「서버 오류」 라 사람은 고장으로 읽고, AI 는 같은 요청을 곧바로 다시
+        보내 몰림을 키운다. 503 과 `Retry-After` 로 「잠시 뒤 다시」 를 말한다 — 화면 · MCP 가
+        읽기면 그만큼 기다려 한 번 더 부른다. 이중화의 nginx 는 503 을 다른 서버에 다시 보낸다
+        (그쪽이 한가하면 그대로 답이 된다)."""
+        logger.warning(
+            "%s %s -> 503 DB 연결 대기 시간 초과(몰림): %s",
+            request.method,
+            request.url.path,
+            exc,
+        )
+        return JSONResponse(
+            status_code=503,
+            content=_body(
+                code("COMMON", 503),
+                f"지금 요청이 몰려 서버가 DB 연결을 내주지 못했습니다 — {RETRY_AFTER_BUSY}초 "
+                "뒤에 다시 해 주세요. 바뀐 것은 없습니다.",
+                {"retry_after": RETRY_AFTER_BUSY},
+            ),
+            headers={
+                REQUEST_ID_HEADER: get_request_id(),
+                "Retry-After": str(RETRY_AFTER_BUSY),
+            },
+        )
+
+    @app.exception_handler(OperationalError)
+    async def _db_operational(request: Request, exc: OperationalError) -> JSONResponse:
+        """**시간 상한으로 끊긴 질의**(`shared/querycap`, ADR 0031)는 사람이 할 일을 말한다.
+
+        그대로 두면 500 「서버 오류」 라 사람은 고장으로 읽고 다시 누른다 — 같은 무거운 질의가
+        또 돈다. 504 인 까닭은 `querycap` 머리에(503 이면 이중화의 nginx 가 다른 서버에 다시
+        보낸다). 그 밖의 DB 오류는 지금까지처럼 500 이다."""
+        from starlette.concurrency import run_in_threadpool
+
+        from app.config import get_settings
+        from app.shared import cut_questions
+        from app.shared.querycap import cancelled, temp_exceeded
+
+        if temp_exceeded(exc):
+            # 임시 파일 상한(`READ_TEMP_LIMIT`, ADR 0048) — 디스크를 채우기 전에 끊었다. 503 이
+            # 아닌 까닭은 504 와 같다.
+            limit = get_settings().read_temp_limit
+            logger.warning(
+                "%s %s -> 507 임시 파일 상한(%s)", request.method, request.url.path, limit
+            )
+            return JSONResponse(
+                status_code=507,
+                content=_body(
+                    code("COMMON", 507),
+                    f"이 물음이 서버의 임시 공간 상한({limit})을 넘어 멈췄습니다 — 디스크를 "
+                    "지키려고 끊은 것이고 바뀐 것은 없습니다. 범위를 좁혀(타입 · 조건 · 단계) "
+                    "다시 물어 주세요.",
+                    {"temp_limit": limit},
+                ),
+                headers={REQUEST_ID_HEADER: get_request_id()},
+            )
+        if not cancelled(exc):
+            return await _unhandled(request, exc)
+        seconds = get_settings().read_query_seconds
+        logger.warning(
+            "%s %s -> 504 질의 시간 상한(%ss)", request.method, request.url.path, seconds
+        )
+        # 끊긴 질문으로 남긴다 — 무엇을 지표로 미리 세어 둘지 실제 물음으로 가른다(ADR 0031).
+        await run_in_threadpool(
+            cut_questions.note,
+            request,
+            "timeout",
+            code("COMMON", 504),
+            cut_questions.objects_shape(request),
+        )
+        return JSONResponse(
+            status_code=504,
+            content=_body(
+                code("COMMON", 504),
+                f"질의가 {seconds:g}초를 넘겨 멈췄습니다 — 서버를 붙잡지 않게 끊은 것이고 "
+                "바뀐 것은 없습니다. 이어진 것 너머로 많은 기록을 지나가는 기준 · 조건이면 "
+                "끝이 좁은 조건(특정 부품 · 모델 같은 것)을 먼저 걸어 범위를 줄이고, 자주 "
+                "보는 물음이면 지표로 미리 세어 두세요.",
+                {"seconds": seconds},
+            ),
+            headers={REQUEST_ID_HEADER: get_request_id()},
         )

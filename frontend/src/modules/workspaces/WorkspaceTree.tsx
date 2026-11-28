@@ -30,7 +30,7 @@ import {
   Users,
 } from 'lucide-react'
 
-import { descendants, movePlan } from '@/modules/workspaces/tree'
+import { descendants, movePlan, siblingOrder } from '@/modules/workspaces/tree'
 import type { MovePlan, TreeRow } from '@/modules/workspaces/tree'
 import type { Workspace } from '@/modules/workspaces/api'
 import { StatusBadge } from '@/shared/components/StatusBadge'
@@ -80,7 +80,8 @@ export function WorkspaceTree({
   function siblingIndex(node: Workspace): { index: number; count: number } {
     const siblings = all
       .filter((one) => (one.parent_slug ?? null) === (node.parent_slug ?? null))
-      .sort((a, b) => a.sort_order - b.sort_order || a.slug.localeCompare(b.slug))
+      // 서버의 위 · 아래(`reorder`)와 같은 차례 — `(sort_order, name)`.
+      .sort(siblingOrder)
     return { index: siblings.findIndex((one) => one.slug === node.slug), count: siblings.length }
   }
 
@@ -161,11 +162,6 @@ export function WorkspaceTree({
                   </span>
                   <span className="text-muted-foreground font-mono text-xs">{node.slug}</span>
                   {!node.is_active && <StatusBadge kind="workspace" value="archived" />}
-                  {node.restricted && (
-                    <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 text-xs">
-                      멤버만
-                    </span>
-                  )}
                   {collapsed && hidden > 0 && (
                     <span className="text-muted-foreground text-xs">하위 {hidden}</span>
                   )}

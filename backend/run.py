@@ -99,6 +99,27 @@ def _start_worker() -> subprocess.Popen[bytes] | None:
     return child
 
 
+def _start_data_worker() -> subprocess.Popen[bytes] | None:
+    """데이터 작업 워커(`app/data_worker.py` — SP 의 것, ADR 0015)를 자식으로. **없으면 일괄
+    입력 · 내보내기 · 코어 구독이 영영 「대기」 다** — 그 사실은 화면의 「워커가 살아 있지
+    않습니다」 로만 드러난다. `DATA_WORKER_DEV=0` 이면 안 띄운다."""
+    if os.environ.get("DATA_WORKER_DEV") == "0":
+        return None
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "watchfiles",
+            "--filter",
+            "python",
+            f"{sys.executable} -m app.data_worker",
+            "app",
+        ]
+    )
+    print(f"데이터 작업 워커(watchfiles): pid {child.pid}", file=sys.stderr)
+    return child
+
+
 def _stop(child: subprocess.Popen[bytes] | None) -> None:
     if child is None or child.poll() is not None:
         return
@@ -143,9 +164,11 @@ def main() -> None:
     if development:
         mcp = _start_mcp(port, settings.port + 2)
         worker = _start_worker()
+        data_worker = _start_data_worker()
         try:
             uvicorn.run("app.main:app", host=settings.host, port=port, reload=True)
         finally:
+            _stop(data_worker)
             _stop(worker)
             _stop(mcp)
     else:

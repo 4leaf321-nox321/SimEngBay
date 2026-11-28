@@ -7,16 +7,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.jobs.models import Job
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 from app.modules.workspaces.schemas import (
     SLUG_PATTERN,
@@ -26,10 +30,10 @@ from app.modules.workspaces.schemas import (
     WorkspaceOut,
     WorkspaceReferenceOut,
 )
-from app.shared import audit, extensions
+from app.shared import audit, extensions, system_sources
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import membership_of, workspace_by_slug
-from app.shared.text import clean
+from app.shared.text import clean, compare_key, search_words
 
 #: 부서 주소 — 만들기 화면(`schemas.SLUG_PATTERN`)과 **같은 규칙**이어야 한다. 갈리면 붙여
 #: 넣기로는 되는데 화면으로는 안 만들어지는 slug 가 생긴다.
@@ -89,6 +93,12 @@ def ordered_tree(db: Session) -> list[tuple[Workspace, int, str]]:
     return out
 
 
+def paths(db: Session) -> dict[uuid.UUID, str]:
+    """부서 id → 「개발본부 / 재료시험팀」. 이름만 보여 주면 같은 이름의 팀이 본부마다
+    있을 때 어느 쪽인지 알 수 없다."""
+    return {node.id: path for node, _, path in ordered_tree(db)}
+
+
 def _descendant_ids(db: Session, workspace_id: uuid.UUID) -> set[uuid.UUID]:
     """자신 + 모든 하위. 부모를 바꿀 때 순환을 막는 데 쓴다."""
     rows = list(db.scalars(select(Workspace)))
@@ -141,7 +151,6 @@ def workspace_out(
         depth=depth or 0,
         path=path or workspace.name,
         sort_order=workspace.sort_order,
-        restricted=workspace.restricted,
         is_active=workspace.is_active,
         created_at=workspace.created_at,
         member_count=member_count(db, workspace.id),
@@ -227,10 +236,9 @@ def update(
     name: str | None,
     description: str | None,
     is_active: bool | None,
-    restricted: bool | None,
 ) -> Workspace:
     """**안 보낸 것과 비운 것을 구별한다.** None 은 "안 바꿈" 이다 — 구별하지 않으면
-    이름만 고칠 때마다 공개 설정이 함께 초기화된다."""
+    이름만 고칠 때마다 보관 상태가 함께 초기화된다."""
     workspace = workspace_by_slug(db, slug)
     if name is not None:
         workspace.name = clean(name)
@@ -238,8 +246,6 @@ def update(
         workspace.description = clean(description)
     if is_active is not None:
         workspace.is_active = is_active
-    if restricted is not None:
-        workspace.restricted = restricted
     db.commit()
     db.refresh(workspace)
     return workspace
@@ -401,6 +407,14 @@ def delete(db: Session, *, slug: str, actor: User) -> None:
     경우를 위한 것이다.
     """
     workspace = workspace_by_slug(db, slug)
+    running = pending_reassign(db, workspace)
+    if running is not None:
+        raise Conflict(
+            code("WORKSPACES", 17),
+            "이 부서의 자료 이동이 아직 끝나지 않았습니다 — 「작업」 화면에서 끝난 것을 "
+            "확인한 뒤에 삭제하세요.",
+            details={"job_id": str(running.id)},
+        )
     blocking = [one for one in references(db, slug=slug) if one.blocks_delete]
     if blocking:
         detail = ", ".join(f"{one.label} {one.count}건" for one in blocking)
@@ -489,9 +503,141 @@ def contents(db: Session, *, slug: str) -> list[WorkspaceContentOut]:
     ]
 
 
+#: 통폐합의 작업 종류 — `jobs/kinds.py` 가 이 이름으로 등록한다.
+REASSIGN_KIND = "workspace_reassign"
+
+
+def _reassign_parts(
+    db: Session, *, slug: str, target_slug: str, kinds: list[str]
+) -> tuple[Workspace, Workspace, list[extensions.WorkspaceContent]]:
+    """(원본, 대상, 고른 종류) — 같은 부서 · 모르는 종류는 여기서 거절한다. 고른 종류는 등록된
+    차례 그대로(멤버가 먼저)."""
+    source = workspace_by_slug(db, slug)
+    target = workspace_by_slug(db, target_slug)
+    if source.id == target.id:
+        raise AppError(code("WORKSPACES", 14), "같은 부서로는 옮길 수 없습니다.", status=400)
+    available = _contents(db, source.id)
+    known = {one.kind for one in available}
+    unknown = [one for one in kinds if one not in known]
+    if unknown:
+        raise AppError(
+            code("WORKSPACES", 15),
+            f"옮길 수 없는 종류입니다: {', '.join(unknown)}. "
+            f"이 설치가 아는 것: {', '.join(one.kind for one in available)}",
+            status=422,
+        )
+    return source, target, [one for one in available if one.kind in kinds]
+
+
+def check_reassign(db: Session, *, slug: str, target_slug: str, kinds: list[str]) -> None:
+    """**넣는 순간에** 본다 — 없는 부서 · 같은 부서 · 모르는 종류를 몇 분 뒤 작업의 「실패」 가
+    아니라 지금 거절한다. 무엇이 몇 건이고 무엇이 막히나는 계획(작업)이 센다."""
+    _reassign_parts(db, slug=slug, target_slug=target_slug, kinds=kinds)
+
+
+def _blockers(
+    db: Session,
+    source: Workspace,
+    target: Workspace,
+    picked: list[extensions.WorkspaceContent],
+) -> list[str]:
+    out: list[str] = []
+    for one in picked:
+        if one.check is not None:
+            out.extend(
+                f"{one.label}: {reason}" for reason in one.check(db, source.id, target.id)
+            )
+    return out
+
+
+def _reassign_fingerprint(
+    source: Workspace,
+    target: Workspace,
+    picked: list[extensions.WorkspaceContent],
+    blockers: list[str],
+) -> str:
+    """계획의 지문 — 무엇을 어디서 어디로 몇 건, 무엇이 막혔나. 미리 본 뒤 원본 부서에 객체가
+    들어오거나 나가면 수가 달라지고, 그러면 적용하지 않는다(다시 미리 본다)."""
+    body = {
+        "source": str(source.id),
+        "target": str(target.id),
+        "items": [(one.kind, one.count) for one in picked],
+        "blockers": blockers,
+    }
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _reassign_out(
+    source: Workspace,
+    target: Workspace,
+    picked: list[extensions.WorkspaceContent],
+    blockers: list[str],
+    *,
+    fingerprint: str,
+    moved: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """작업 결과(`jobs.result`) — 작업 화면 · 통폐합 창이 같은 모양을 그린다.
+
+    `counts` 를 쓰지 않는다 — 작업의 공통 판정(홈의 「적용 대기」 · 알림)은 `counts` 를 일괄
+    입력의 새로 · 고침 · 오류로 읽는다. 그 이름이면 옮길 것이 있어도 「바뀌는 것 없음」 으로
+    빠진다(사진 일괄 업로드의 `tally` 와 같은 까닭). 적용할 것이 있나는 `ok` 가 말한다."""
+    applied = moved is not None
+    items: list[dict[str, Any]] = []
+    for one in picked:
+        item: dict[str, Any] = {"kind": one.kind, "label": one.label, "count": one.count}
+        if moved is not None:
+            item["moved"] = moved.get(one.kind, 0)
+        items.append(item)
+    total = sum(moved.values()) if moved is not None else sum(one.count for one in picked)
+    shown = " · ".join(
+        f"{one['label']} {int(one['moved'] if applied else one['count']):,}"
+        for one in items
+        if (one["moved"] if applied else one["count"])
+    )
+    head = "적용 — 이동" if applied else "계획 — 이동할 것"
+    summary = f"{head}: {shown or '없음'} ({source.name} → {target.name})"
+    if blockers:
+        summary += f" · 막힘 {len(blockers)}"
+    return {
+        "reassign": True,
+        "applied": applied,
+        "ok": not blockers and (applied or total > 0),
+        "source_slug": source.slug,
+        "source_name": source.name,
+        "target_slug": target.slug,
+        "target_name": target.name,
+        "items": items,
+        "total": total,
+        "moved": moved or {},
+        "errors": blockers,
+        "summary": summary,
+        "fingerprint": fingerprint,
+    }
+
+
+def plan_reassign(
+    db: Session, *, slug: str, target_slug: str, kinds: list[str]
+) -> dict[str, Any]:
+    """통폐합의 **계획** — 무엇이 몇 건 옮겨지나 · 겹쳐서 막히는 것. 아무것도 바꾸지 않는다."""
+    source, target, picked = _reassign_parts(
+        db, slug=slug, target_slug=target_slug, kinds=kinds
+    )
+    blockers = _blockers(db, source, target, picked)
+    mark = _reassign_fingerprint(source, target, picked, blockers)
+    return _reassign_out(source, target, picked, blockers, fingerprint=mark)
+
+
 def reassign(
-    db: Session, *, slug: str, target_slug: str, kinds: list[str], actor: User
-) -> dict[str, int]:
+    db: Session,
+    *,
+    slug: str,
+    target_slug: str,
+    kinds: list[str],
+    actor: User,
+    progress: Callable[[str, int, int], None] | None = None,
+    fingerprint: str | None = None,
+) -> dict[str, Any]:
     """자료를 다른 부서로 통째 옮긴다 — **부서 통폐합의 앞 단계.**
 
     옮기고 나서 원본을 보관하거나 지운다. 삭제만 있고 이 길이 없으면, 없어지는 부서의
@@ -499,22 +645,47 @@ def reassign(
     결국 쓰지 않는 부서가 목록에 영원히 남는다.
 
     **고른 종류만 옮기고, 하나라도 실패하면 아무것도 안 옮긴다.** 절반만 옮겨진 부서는
-    어디까지 됐는지 화면으로 알 수 없다.
+    어디까지 됐는지 화면으로 알 수 없다. 그래서 **커밋하지 않는다** — 작업
+    (`workspace_reassign`)의 본 트랜잭션 하나에서 돌고 워커가 끝에서 한 번 커밋한다. 취소 ·
+    빼앗김(`progress` 가 던진다) · 실패면 워커가 롤백해 아무것도 안 옮겨진다.
+
+    작업인 이유: 한 부서 객체 20만 개면 90초 남짓이라(대부분 옮기는 갱신, 2026-10-08 실측)
+    요청 안에서 돌면 브라우저 · 이중화의 nginx(메인 서버)가 먼저 끊었다(2026-10-10).
+
+    `fingerprint` 를 주면 지금 계획이 미리 본 계획과 같을 때만 옮긴다.
     """
-    source = workspace_by_slug(db, slug)
-    target = workspace_by_slug(db, target_slug)
-    if source.id == target.id:
-        raise AppError(code("WORKSPACES", 14), "같은 부서로는 옮길 수 없습니다.", status=400)
-    available = {one.kind: one for one in _contents(db, source.id)}
-    unknown = [one for one in kinds if one not in available]
-    if unknown:
-        raise AppError(
-            code("WORKSPACES", 15),
-            f"옮길 수 없는 종류입니다: {', '.join(unknown)}. "
-            f"이 설치가 아는 것: {', '.join(available)}",
-            status=422,
+    source, target, picked = _reassign_parts(
+        db, slug=slug, target_slug=target_slug, kinds=kinds
+    )
+    blockers = _blockers(db, source, target, picked)
+    mark = _reassign_fingerprint(source, target, picked, blockers)
+    if fingerprint and mark != fingerprint:
+        raise Conflict(
+            code("JOBS", 20),
+            "미리 본 것과 달라졌습니다 — 그 사이에 원본 부서의 자료가 바뀌었습니다. 아무것도 "
+            "옮기지 않았으니 다시 미리 보고 적용하세요.",
         )
-    moved = {kind: available[kind].move(db, source.id, target.id) for kind in kinds}
+    if blockers:
+        raise Conflict(code("WORKSPACES", 16), " / ".join(blockers))
+    total = sum(one.count for one in picked)
+    done = 0
+    moved: dict[str, int] = {}
+    for one in picked:
+        stage = f"{one.label} 이동"
+        if progress is not None:
+            progress(stage, done, total)
+        if one.move_steps is not None and progress is not None:
+            step = _step(progress, stage, done, total)
+            count = one.move_steps(db, source.id, target.id, actor, step)
+        elif one.move_by is not None:
+            # 누가 옮기는지를 받는 종류는 그쪽으로 — 옮긴 것마다 기록에 사람이 박힌다.
+            count = one.move_by(db, source.id, target.id, actor)
+        else:
+            count = one.move(db, source.id, target.id)
+        moved[one.kind] = count
+        done += count
+    if progress is not None:
+        progress("기록", done, total)
     audit.record(
         db,
         action=audit.WORKSPACE_REASSIGNED,
@@ -526,8 +697,39 @@ def reassign(
         changes={"target": target.slug, "moved": moved},
         reason=f"{source.name} → {target.name}",
     )
-    db.commit()
-    return moved
+    db.flush()
+    return _reassign_out(source, target, picked, blockers, fingerprint=mark, moved=moved)
+
+
+def _step(
+    progress: Callable[[str, int, int], None], stage: str, before: int, total: int
+) -> extensions.MoveProgress:
+    """한 종류의 덩어리 진행 → 통폐합 전체의 진행(앞 종류에서 옮긴 수를 더해)."""
+
+    def step(count: int, _all: int) -> None:
+        progress(stage, before + count, total)
+
+    return step
+
+
+def pending_reassign(db: Session, workspace: Workspace) -> Job | None:
+    """이 부서가 원본이나 대상인 **안 끝난** 통폐합 작업 — 있으면 그 부서를 지우지 않는다.
+
+    통폐합이 작업이 되면서(2026-10-10) 「옮기기」 를 누른 뒤 곧장 「삭제」 를 누를 수 있게
+    됐다. 대기 중인 작업이 멤버를 옮기기 전에 원본을 지우면 멤버십은 부서와 함께 사라지고
+    (막는 참조가 아니다), 작업은 뒤늦게 「부서를 찾을 수 없습니다」 로 실패한다."""
+    return db.scalar(
+        select(Job)
+        .where(
+            Job.kind == REASSIGN_KIND,
+            Job.status.in_(("queued", "running")),
+            or_(
+                Job.params["slug"].astext == workspace.slug,
+                Job.params["target_slug"].astext == workspace.slug,
+            ),
+        )
+        .limit(1)
+    )
 
 
 # --- 멤버 --------------------------------------------------------------------
@@ -586,7 +788,9 @@ def add_member(db: Session, *, workspace: Workspace, email: str, role: str) -> M
     return _member_out(db, member)
 
 
-def _manager_count(db: Session, workspace_id: uuid.UUID) -> int:
+def manager_count(db: Session, workspace_id: uuid.UUID) -> int:
+    """이 부서의 관리자 수. **마지막 한 명을 빼거나 강등하지 않으려고** 센다 —
+    계정 화면의 소속 변경도 같은 셈을 쓴다."""
     return (
         db.scalar(
             select(func.count())
@@ -610,11 +814,7 @@ def set_role(db: Session, *, workspace: Workspace, user_id: uuid.UUID, role: str
 
     # **마지막 관리자를 강등하지 않는다.** 그러면 그 부서는 아무도 못 고치는
     # 상태가 되고, 복구는 시스템 관리자를 찾아가는 길밖에 없다.
-    if (
-        member.role == "manager"
-        and role != "manager"
-        and _manager_count(db, workspace.id) <= 1
-    ):
+    if member.role == "manager" and role != "manager" and manager_count(db, workspace.id) <= 1:
         raise Conflict(
             code("WORKSPACES", 12),
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 바꾸세요.",
@@ -630,7 +830,7 @@ def remove_member(db: Session, *, workspace: Workspace, user_id: uuid.UUID) -> N
     member = membership_of(db, workspace_id=workspace.id, user_id=user_id)
     if member is None:
         raise NotFound(code("WORKSPACES", 11), "이 부서의 멤버가 아닙니다.")
-    if member.role == "manager" and _manager_count(db, workspace.id) <= 1:
+    if member.role == "manager" and manager_count(db, workspace.id) <= 1:
         raise Conflict(
             code("WORKSPACES", 12),
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 빼세요.",
@@ -653,7 +853,6 @@ EXPORT_HEADER = (
     "status",
     "description",
     "sort_order",
-    "restricted",
     "member_count",
     "managers",
     "created_at",
@@ -699,7 +898,6 @@ def export_rows(db: Session) -> list[list[object]]:
                 "active" if workspace.is_active else "archived",
                 workspace.description or "",
                 workspace.sort_order,
-                "true" if workspace.restricted else "false",
                 counts.get(workspace.id, 0),
                 "; ".join(managers.get(workspace.id, [])),
                 workspace.created_at.isoformat() if workspace.created_at else "",
@@ -708,14 +906,70 @@ def export_rows(db: Session) -> list[list[object]]:
     return out
 
 
+# --- 온톨로지가 부서를 비추는 길 --------------------------------------------
+
+
+def _system_ref(node: Workspace, path: str) -> system_sources.SystemRef:
+    return system_sources.SystemRef(
+        id=node.id, key=node.slug, label=node.name, hint=path, active=node.is_active
+    )
+
+
+def _system_search(
+    db: Session, _viewer: User, q: str | None, limit: int, offset: int
+) -> tuple[list[system_sources.SystemRef], int]:
+    """**트리 순서 그대로.** 부서 선택기가 어디서 열리든 같은 차례여야 한다.
+
+    보는 사람의 소속과 무관하게 전부 준다 — 「담당 부서」 를 고르려면 남의 부서도
+    골라야 하고, 부서 이름은 가입 화면(`/options`)이 이미 로그인 없이 보여 준다.
+    """
+    # 통합 검색 · 목록과 같은 규칙 — 띄어 쓴 낱말이 한 칸(이름 · slug · 경로)에 모두 든
+    # 것(ADR 0057).
+    words = [compare_key(one) for one in search_words(q)] if q else []
+
+    def matches(*values: str) -> bool:
+        return any(all(one in compare_key(value) for one in words) for value in values)
+
+    rows = [
+        _system_ref(node, path)
+        for node, _depth, path in ordered_tree(db)
+        if not words or matches(node.name, node.slug, path)
+    ]
+    return rows[offset : offset + limit], len(rows)
+
+
+def _system_lookup(
+    db: Session, ids: list[uuid.UUID]
+) -> dict[uuid.UUID, system_sources.SystemRef]:
+    if not ids:
+        return {}
+    paths = {node.id: path for node, _depth, path in ordered_tree(db)}
+    found = db.scalars(select(Workspace).where(Workspace.id.in_(ids)))
+    return {row.id: _system_ref(row, paths.get(row.id, row.name)) for row in found}
+
+
+def _system_list_all(db: Session) -> list[system_sources.SystemRef]:
+    return [_system_ref(node, path) for node, _depth, path in ordered_tree(db)]
+
+
+#: `kind_class='system'` 타입이 `system_source='workspace'` 로 가리키는 원 표.
+SYSTEM_SOURCE = system_sources.SystemSource(
+    key="workspace",
+    label="부서",
+    search=_system_search,
+    lookup=_system_lookup,
+    list_all=_system_list_all,
+)
+
+
 # --- 붙여 넣어 추가 — 다른 플랫폼(ReportArchive 등)의 부서 정보 내보내기를 그대로 ------------
 #
-# 내보내기 CSV 의 열 이름이 그대로 열쇠다(slug·name·parent_slug·status·description·sort_order·
-# restricted). ReportArchive 것에는 kind·external_view_default 같은 열이 더 있는데 모르는 열은
+# 내보내기 CSV 의 열 이름이 그대로 열쇠다(slug·name·parent_slug·status·description·sort_order).
+# ReportArchive 것에는 kind·external_view_default · restricted 같은 열이 더 있는데 모르는 열은
 # **무시한다** — 부서 정보는 정의가 고정돼 있어 「모르는 열 = 오타」 가 아니라 「저쪽에만 있는
 # 열」 이다. 다만 personal(개인 공간)은 부서가 아니니 건너뛴다.
 #
-# 규칙은 객체 파일 가져오기와 같다: 계획 먼저, 전부 아니면 무, 같은 slug 면 고침, 빈 칸은 안
+# 규칙은 객체 일괄 입력과 같다: 계획 먼저, 전부 아니면 무, 같은 slug 면 고침, 빈 칸은 안
 # 건드림. 상위 부서는 같은 표 안의 것이어도 된다 — 먼저 전부 만들고 뒤에 잇는다.
 
 IMPORT_COLUMNS = (
@@ -725,7 +979,6 @@ IMPORT_COLUMNS = (
     "status",
     "description",
     "sort_order",
-    "restricted",
 )
 
 
@@ -762,10 +1015,6 @@ def _cell(row: dict[str, Any], name: str) -> str | None:
     if name not in row or row[name] is None:
         return None
     return str(row[name]).strip()
-
-
-def _truthy(text: str) -> bool:
-    return text.strip().lower() in ("true", "1", "yes", "y", "예", "참")
 
 
 def plan_import(db: Session, rows: list[dict[str, Any]]) -> ImportPlan:
@@ -878,13 +1127,6 @@ def plan_import(db: Session, rows: list[dict[str, Any]]) -> ImportPlan:
             current_parent.slug if current_parent else None
         ):
             changes.append("parent_slug")
-        restricted = _cell(row, "restricted")
-        if (
-            restricted is not None
-            and restricted != ""
-            and _truthy(restricted) != current.restricted
-        ):
-            changes.append("restricted")
         plan.rows.append(
             ImportRow(
                 row=index,
@@ -914,7 +1156,6 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
         name = _cell(row, "name")
         description = _cell(row, "description")
         status = _cell(row, "status")
-        restricted = _cell(row, "restricted")
         order = _cell(row, "sort_order")
         if planned.action == "create":
             workspace = Workspace(
@@ -922,7 +1163,6 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
                 name=clean(name or slug),
                 description=clean(description or ""),
                 is_active=(status or "active").lower() == "active",
-                restricted=_truthy(restricted) if restricted else False,
                 sort_order=int(order) if order and order.lstrip("-").isdigit() else 0,
             )
             db.add(workspace)
@@ -944,7 +1184,6 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
             "name": workspace.name,
             "description": workspace.description,
             "is_active": workspace.is_active,
-            "restricted": workspace.restricted,
         }
         if "name" in planned.changes and name:
             workspace.name = clean(name)
@@ -952,13 +1191,10 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
             workspace.description = clean(description)
         if "status" in planned.changes and status:
             workspace.is_active = status.lower() == "active"
-        if "restricted" in planned.changes and restricted:
-            workspace.restricted = _truthy(restricted)
         after = {
             "name": workspace.name,
             "description": workspace.description,
             "is_active": workspace.is_active,
-            "restricted": workspace.restricted,
         }
         audit.record(
             db,

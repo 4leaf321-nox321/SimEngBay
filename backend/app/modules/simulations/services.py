@@ -84,7 +84,8 @@ from app.core.stages import (
     StageFailure,
 )
 from app.modules.accounts.models import User
-from app.modules.ontology import services as ontology_services
+from app.modules.objects.models import ObjectInstance
+from app.modules.ontology.models import ObjectType
 from app.modules.server import runtime
 from app.modules.simulations import analysis as study_analysis
 from app.modules.simulations import frequency as study_frequency
@@ -133,6 +134,7 @@ from app.modules.simulations.schemas import (
     RegionOut,
     SimulationOut,
     SimulationSummaryOut,
+    SimulationWorkerOut,
     SolvePlaceOut,
     SolverAvailabilityOut,
     SolverQueueOut,
@@ -147,7 +149,6 @@ from app.modules.simulations.schemas import (
     StudySummaryOut,
     ValuesOut,
     WorkerJobOut,
-    WorkerOut,
     WorkersOut,
     WorkerState,
 )
@@ -1500,10 +1501,33 @@ def study_ontology(db: Session | None, raw: Any) -> StudyOntologyOut:
     every: list[OntologyRefOut] = [*tags, *links]
     if db is not None:
         pairs = {(one.type_slug, one.key) for one in every if one.type_slug and one.key}
-        found = ontology_services.labels_for(db, pairs)
+        found = _local_objects(db, pairs)
         for one in every:
-            one.known = (one.type_slug, one.key) in found
+            local = found.get((one.type_slug, one.key))
+            one.known = local is not None
+            one.local_id = str(local) if local is not None else ""
     return StudyOntologyOut(tags=tags, links=links)
+
+
+def _local_objects(
+    db: Session, pairs: set[tuple[str, str]]
+) -> dict[tuple[str, str], uuid.UUID]:
+    """(타입 slug, 식별자) → 우리 온톨로지의 객체 id. 지운 것은 없는 것이다.
+
+    SP 코어 구독으로 받은 객체는 허브의 식별자를 그대로 갖는다(형제 코어 소스, ADR
+    0015) — CompCore 의 기준정보도 SP 의 객체를 옮긴 것이라 타입 · 식별자가 같으면 같은
+    객체다."""
+    if not pairs:
+        return {}
+    rows = db.execute(
+        select(ObjectType.slug, ObjectInstance.key, ObjectInstance.id)
+        .join(ObjectType, ObjectType.id == ObjectInstance.type_id)
+        .where(
+            ObjectInstance.key.in_(sorted({key for _, key in pairs})),
+            ObjectInstance.deleted_at.is_(None),
+        )
+    )
+    return {(slug, key): object_id for slug, key, object_id in rows if (slug, key) in pairs}
 
 
 def _points_ontology(db: Session, points: list[Simulation]) -> StudyOntologyOut:
@@ -4070,7 +4094,7 @@ def workers_overview(db: Session) -> WorkersOut:
             .order_by(SimulationWorker.started_at.desc())
         )
     )
-    workers: list[WorkerOut] = []
+    workers: list[SimulationWorkerOut] = []
     for row in rows:
         silent = (now - row.last_seen_at).total_seconds()
         # **끊긴 것은 서버가 판정한다** — 죽은 워커는 「죽었다」 고 적을 수 없다.
@@ -4086,7 +4110,7 @@ def workers_overview(db: Session) -> WorkersOut:
             else None
         )
         workers.append(
-            WorkerOut(
+            SimulationWorkerOut(
                 id=row.id,
                 hostname=row.hostname,
                 pid=row.pid,

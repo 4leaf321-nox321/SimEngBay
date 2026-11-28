@@ -247,6 +247,11 @@ def verify(token: str, settings: Settings) -> dict[str, Any]:
     kid = header.get("kid")
     if not isinstance(kid, str) or not kid:
         raise PortalLoginError(INVALID, "토큰 머리에 kid 가 없다")
+    if not settings.portal_issuer.strip():
+        raise PortalLoginError(
+            INVALID,
+            "발급자(iss)를 정하지 못했다 — PORTAL_ISSUER 또는 PORTAL_LAUNCH_URL 을 적는다",
+        )
     key = jwks.key_for(settings.portal_jwks_url.strip(), kid)
     try:
         claims: dict[str, Any] = jwt.decode(
@@ -360,8 +365,10 @@ def _request_signup(db: Session, *, login_id: str, name: str, sub: str) -> NoRet
     raise PortalLoginError(PENDING, f"가입 신청(승인 대기) — {login_id}")
 
 
-def sign_in(db: Session, token: str, user_agent: str | None) -> tuple[User, str]:
-    """launch 토큰으로 로그인한다 — (사람, refresh 평문). 아니면 `PortalLoginError`.
+def sign_in(db: Session, token: str, user_agent: str | None) -> tuple[User, str, int, str]:
+    """launch 토큰으로 로그인한다 — (사람, access, access 수명(초), refresh 평문). 아니면
+    `PortalLoginError`. 콜백(브라우저의 폼)은 refresh 만 쿠키로 심고, 교환(화면의 요청)은
+    비밀번호 로그인처럼 access 도 돌려준다.
 
     세션은 비밀번호 로그인과 **같은 것**(`issue_session`)이다 — access 토큰에 그 사람의 세대
     (`session_epoch`)가 박히므로 정지 · 비밀번호 초기화가 끊는 것도 같다.
@@ -413,8 +420,8 @@ def sign_in(db: Session, token: str, user_agent: str | None) -> tuple[User, str]
             "포털 로그인: email(%s)이 아니라 sub(%s)로 %s 에 붙였다", email, sub, user.email
         )
     # 감사 기록과 refresh 가 한 커밋이다(`issue_session` 이 커밋한다).
-    _access, _expires_in, refresh_raw = auth_services.issue_session(db, user, user_agent)
-    return user, refresh_raw
+    access, expires_in, refresh_raw = auth_services.issue_session(db, user, user_agent)
+    return user, access, expires_in, refresh_raw
 
 
 # --- 진단 ----------------------------------------------------------------------
@@ -450,16 +457,23 @@ def status(db: Session, settings: Settings) -> PortalStatusOut:
                 f"접두어({base})와 PORTAL_AUDIENCE({settings.portal_audience})가 다릅니다 "
                 "— 포털 타일의 id · audience 와 맞는지 확인하세요(보통 셋이 같다)."
             )
+        if not settings.portal_issuer.strip():
+            problems.append(
+                "발급자(iss)를 정하지 못했습니다 — .env 에 PORTAL_LAUNCH_URL(포털의 "
+                "/launch/<id> 주소)이나 PORTAL_ISSUER(포털의 JWT_ISSUER, 보통 "
+                "https://<포털 호스트>)를 적으세요. 그 전까지 포털 로그인은 모두 「확인 "
+                "실패」 입니다."
+            )
         if not settings.trust_proxy:
             problems.append(
-                "TRUST_PROXY 가 꺼져 있습니다 — 포털이 https 로 받아도 앱은 http 로 보고 "
+                "TRUST_PROXY 가 비활성입니다 — 포털이 https 로 받아도 앱은 http 로 보고 "
                 "로그인 쿠키에 Secure 를 붙이지 않습니다(로그인은 됩니다)."
             )
         problems.extend(_mcp_problems(settings))
     elif settings.portal_launch_url.strip():
         problems.append(
-            "PORTAL_LAUNCH_URL 은 있는데 PORTAL_JWKS_URL 이 없습니다 — 포털 로그인이 꺼져 "
-            "있어 로그인 화면에 단추를 표시하지 않습니다."
+            "PORTAL_LAUNCH_URL 은 있는데 PORTAL_JWKS_URL 이 없습니다 — 포털 로그인이 "
+            "비활성이라 로그인 화면에 단추를 표시하지 않습니다."
         )
     return PortalStatusOut(
         enabled=on,
@@ -479,11 +493,11 @@ def status(db: Session, settings: Settings) -> PortalStatusOut:
 
 
 def _mcp_problems(settings: Settings) -> list[str]:
-    """화면(「내 정보」)이 안내할 MCP 주소가 포털 뒤에서 닿나(ADR 0010).
+    """화면(「내 정보」)이 안내할 MCP 주소가 포털 뒤에서 닿나.
 
-    **포털은 MCP 경로를 열지 않는다**(Report Archive 와 같다). 사람들의 Claude 는 포털의
-    게이트웨이(`/mcp-gw/mcp`)로 붙고, 게이트웨이가 우리 MCP 포트를 직접 부른다. 그런데 화면은
-    `MCP_PUBLIC_URL` 이 비면 들어온 주소에 `/mcp` 를 붙여 짐작한다 — 포털 뒤에서는
+    **포털은 MCP 경로를 열지 않는다**(Report Archive 와 같다 — ADR 0009). 사람들의 Claude 는
+    포털의 게이트웨이(`/mcp-gw/mcp`)로 붙고, 게이트웨이가 우리 MCP 포트를 직접 부른다. 그런데
+    화면은 `MCP_PUBLIC_URL` 이 비면 들어온 주소에 `/mcp` 를 붙여 짐작한다 — 포털 뒤에서는
     `https://<포털>/<id>/mcp` 가 되고 그 길은 없다(앱으로 떨어져 404). 직접 붙는 사람을 위해
     MCP 포트 주소를 적게 한다.
     """

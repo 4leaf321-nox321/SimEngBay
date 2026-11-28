@@ -13,19 +13,72 @@ DB 를 만지는 스크립트도 이 모듈을 import 한다 — 앱에서는 �
 from __future__ import annotations
 
 from app.database import Base
+
+# **확장의 표도 여기 적는다.** 빠뜨리면 autogenerate 가 기존 표를 지우는 마이그레이션을
+# 만들고, 그 사실은 배포 뒤 마이그레이션에서만 터진다. 마이그레이션은 확장을 켰는지와
+# 무관하게 늘 전부 돈다 — 안 켠 설치에서는 그 표가 비어 있을 뿐이다.
 from app.modules.accounts.models import User
-from app.modules.audit.models import AccessLog, AuditEntry
+from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
 from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
-from app.modules.files.models import Attachment
+from app.modules.board.models import BoardComment, BoardPost
+from app.modules.bundles.models import BundleRun, BundleUndoEntry
+from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
+from app.modules.files.models import Attachment, AttachmentTicket
+from app.modules.graph.models import (
+    GraphCalcCluster,
+    GraphCalcRun,
+    GraphCalcScore,
+    GraphCalcSimilar,
+    MapCount,
+    MapCounted,
+    MapFrozen,
+    MapHubKey,
+    MapLayout,
+    MapLink,
+    MapMaster,
+    MapPoint,
+)
+from app.modules.jobs.models import Job, JobFile, WorkerHeartbeat
+from app.modules.metrics.models import (
+    HomeMetric,
+    MetricAlert,
+    MetricAlertEvent,
+    MetricDef,
+    MetricInsight,
+    MetricRun,
+    MetricValue,
+)
 from app.modules.notices.models import Notice, NoticeRead, NoticeSeedKey
 from app.modules.notifications.models import Notification
-from app.modules.ontology.models import (
-    OntologyObject,
-    OntologyRelation,
-    OntologySyncRun,
-    OntologyType,
+from app.modules.objects.models import (
+    GraphEdgeSnapshot,
+    ObjectAlias,
+    ObjectDocument,
+    ObjectDocumentMention,
+    ObjectDocumentRevision,
+    ObjectInstance,
+    ObjectLink,
+    ObjectRef,
+    ObjectRelation,
+    ObjectRelationTombstone,
+    ObjectTypeCount,
+    ObjectWatch,
+    ObjectYear,
+    RelationProposal,
+    SavedView,
+    SearchMiss,
 )
-from app.modules.server.models import RuntimeSetting
+from app.modules.ontology.models import (
+    NavGroup,
+    ObjectInterface,
+    ObjectType,
+    OntologySnapshot,
+    PropertyDef,
+    RelationType,
+)
+from app.modules.review.models import ReviewAutoRule, ReviewDecision
+from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
+from app.modules.server.models import ExtensionState, PlatformProfile, RuntimeSetting
 from app.modules.simulations.models import (
     Simulation,
     SimulationArtifact,
@@ -33,31 +86,95 @@ from app.modules.simulations.models import (
     SimulationWorker,
     StudyFrequencyRequirement,
 )
+from app.modules.slides.models import Slide, SlideRef, SlideTemplate
+from app.modules.webhooks.models import Webhook, WebhookDelivery
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 
 __all__ = [
     "AccessLog",
     "Attachment",
+    "AttachmentTicket",
     "AuditEntry",
     "Base",
+    "BoardComment",
+    "BoardPost",
+    "BundleRun",
+    "BundleUndoEntry",
+    "CoreSubscription",
+    "CutQuestion",
+    "DataSource",
+    "DataSourceRun",
+    "ExtensionState",
+    "GraphCalcCluster",
+    "GraphCalcRun",
+    "GraphCalcScore",
+    "GraphCalcSimilar",
+    "GraphEdgeSnapshot",
+    "HomeMetric",
+    "Job",
+    "JobFile",
+    "MapCount",
+    "MapCounted",
+    "MapFrozen",
+    "MapHubKey",
+    "MapLayout",
+    "MapLink",
+    "MapMaster",
+    "MapPoint",
+    "MetricAlert",
+    "MetricAlertEvent",
+    "MetricDef",
+    "MetricInsight",
+    "MetricRun",
+    "MetricValue",
+    "NavGroup",
     "Notice",
     "NoticeRead",
     "NoticeSeedKey",
     "Notification",
-    "OntologyObject",
-    "OntologyRelation",
-    "OntologySyncRun",
-    "OntologyType",
+    "ObjectAlias",
+    "ObjectDocument",
+    "ObjectDocumentMention",
+    "ObjectDocumentRevision",
+    "ObjectEmbedding",
+    "ObjectInstance",
+    "ObjectInterface",
+    "ObjectLink",
+    "ObjectRef",
+    "ObjectRelation",
+    "ObjectRelationTombstone",
+    "ObjectType",
+    "ObjectTypeCount",
+    "ObjectWatch",
+    "ObjectYear",
+    "OntologySnapshot",
     "PersonalAccessToken",
+    "PlatformProfile",
     "PortalLaunchJti",
+    "PropertyDef",
     "RefreshToken",
+    "RelationProposal",
+    "RelationType",
+    "RequestTiming",
+    "ReviewAutoRule",
+    "ReviewDecision",
     "RuntimeSetting",
+    "SavedView",
+    "SearchMiss",
+    "SemanticMark",
+    "SemanticTarget",
     "Simulation",
     "SimulationArtifact",
     "SimulationMeasurement",
     "SimulationWorker",
+    "Slide",
+    "SlideRef",
+    "SlideTemplate",
     "StudyFrequencyRequirement",
     "User",
+    "Webhook",
+    "WebhookDelivery",
+    "WorkerHeartbeat",
     "Workspace",
     "WorkspaceMember",
 ]

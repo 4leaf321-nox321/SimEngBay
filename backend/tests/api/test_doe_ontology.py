@@ -2,7 +2,8 @@
 
 CompCore 가 대상 작업의 태그와 부품 · 지그의 기준정보 칸(「적용 모델」 …)을 폴더에 싣는다 —
 해석 쪽이 「어느 모델의 부품 해석인가」 를 폴더만 보고 알게. 우리는 걸기 전(미리보기) · 목록 ·
-비교 화면에 그대로 보이고, 우리 온톨로지 사본(SP 수신)에 같은 객체가 있으면 그 객체로 잇는다.
+비교 화면에 그대로 보이고, 우리 온톨로지(SP 코어 구독으로 받은 객체, ADR 0015)에 같은 타입 ·
+식별자의 객체가 있으면 그 객체로 잇는다.
 """
 
 from __future__ import annotations
@@ -16,12 +17,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
-from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.modules.ontology.models import OntologyObject, OntologyRelation, OntologyType
 from tests.api.conftest import Signed
+from tests.api.test_ontology import _make_object, _make_type
 
 MODAL: dict[str, Any] = {
     "recipe": "modal",
@@ -37,6 +36,15 @@ MODAL: dict[str, Any] = {
 DOE_FOLDER = (
     Path(__file__).resolve().parents[1] / "fixtures" / "doe" / "브래킷_두께훑기-3f9a2177"
 )
+
+
+def _ontology(vehicle_slug: str) -> dict[str, Any]:
+    """CompCore 가 싣는 모양 — 「차종 X」 의 타입은 시험마다 새 slug 다(SP 시험의 규칙)."""
+    made = json.loads(json.dumps(ONTOLOGY))
+    made["links"][0]["type_slug"] = vehicle_slug
+    return dict(made)
+
+
 ONTOLOGY = {
     "tags": [
         {
@@ -68,18 +76,11 @@ def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def vehicle(db: Session) -> Iterator[None]:
-    """우리 사본에 「차종 X」 가 있다 — CompCore 가 이은 것과 같은 타입 · 식별자."""
-    for table in (OntologyRelation, OntologyObject, OntologyType):
-        db.execute(delete(table))
-    db.add(OntologyType(slug="vehicle_model", label="차종"))
-    db.flush()
-    db.add(OntologyObject(type_slug="vehicle_model", key="VM-001", label="차종 X"))
-    db.commit()
-    yield
-    for table in (OntologyObject, OntologyType):
-        db.execute(delete(table))
-    db.commit()
+def vehicle(client: TestClient, admin: Signed) -> Iterator[tuple[str, str]]:
+    """우리 온톨로지에 「차종 X」 가 있다 — CompCore 가 이은 것과 같은 식별자. (slug, id)."""
+    slug = _make_type(client, admin, "vehicle_model", label="차종")
+    made = _make_object(client, admin, slug, key="VM-001", label="차종 X")
+    yield slug, str(made["id"])
 
 
 def _folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ontology: Any) -> Path:
@@ -99,9 +100,10 @@ def test_기준정보를_미리보기_목록_비교에_싣고_우리_사본의_�
     member: Signed,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    vehicle: None,
+    vehicle: tuple[str, str],
 ) -> None:
-    folder = _folder(tmp_path, monkeypatch, ONTOLOGY)
+    slug, object_id = vehicle
+    folder = _folder(tmp_path, monkeypatch, _ontology(slug))
 
     preview = client.get(
         "/api/simulations/doe/preview", params={"path": str(folder)}, headers=member.headers
@@ -115,6 +117,9 @@ def test_기준정보를_미리보기_목록_비교에_싣고_우리_사본의_�
     assert link["relation_label"] == "적용 모델"
     assert (link["label"], link["key"]) == ("차종 X", "VM-001")
     assert link["known"] is True
+    # 화면은 그 객체를 `/o/<타입>/<우리 id>` 로 연다 — CompCore 의 id(`object_id`)가 아니다.
+    assert link["local_id"] == object_id
+    assert [one["local_id"] for one in shown["tags"]] == [""]
 
     request = {"path": str(folder), "spec": MODAL, "workspace_slug": member.workspace}
     made = client.post("/api/simulations/doe/import", json=request, headers=member.headers)

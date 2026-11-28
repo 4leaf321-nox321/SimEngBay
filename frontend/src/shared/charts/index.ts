@@ -1,7 +1,7 @@
 /**
  * 차트 — **각 플랫폼이 여기서 가져다 쓴다.**
  *
- *     Chart      막대·꺾은선·영역·원. 흔한 넷은 여기서 끝난다(recharts)
+ *     Chart      막대형·꺾은선형·영역형·원형. 흔한 넷은 여기서 끝난다(recharts)
  *     Spectrum   가로축이 **수치**인 줄기 그림 — 주파수 스펙트럼처럼 「값 자리」 가 뜻을 갖는 것
  *     LazyPlot   히트맵·박스·사케이·등고선·3차원 — 무거워서 쓸 때만 받는다(plotly)
  *     palette    색·눈금·실측에서 나온 상한들
@@ -21,6 +21,10 @@ export {
   AXIS_COLOR,
   DOT_MAX_POINTS,
   GRID_COLOR,
+  LEVEL_COLORS_DARK,
+  LEVEL_COLORS_LIGHT,
+  LEVEL_NONE_DARK,
+  LEVEL_NONE_LIGHT,
   SERIES_COLORS,
   SERIES_CROWDED,
   TILT_LABELS_OVER,
@@ -28,5 +32,6 @@ export {
   colorFor,
   dotConfig,
   legendHeightFor,
+  levelColor,
   shownNumber,
 } from '@/shared/charts/palette'

@@ -1,10 +1,11 @@
 """접근 로그와 감사 로그 — **목적이 다르다.**
 
-  접근 로그(AccessLog)  사용자 지원용. 누가 언제 어느 API 를 썼는가
-  감사 로그(AuditEntry) 무결성용. 무엇이 바뀌었는가, 누가 승인했는가
+  접근 로그(AccessLog)         사용자 지원용. 누가 언제 어느 API 를 썼는가
+  감사 로그(AuditEntry)        무결성용. 무엇이 바뀌었는가, 누가 승인했는가
+  요청 시간(RequestTiming)     성능용. 어느 API 가 얼마나 걸리고 얼마나 큰 응답을 냈나
 
 둘을 한 표에 섞으면 보존 기간이 충돌한다 — 접근 로그는 몇 달이면 지워도 되지만
-감사 로그는 남아야 한다. 처음부터 나눈다.
+감사 로그는 남아야 한다. 처음부터 나눈다. 요청 시간도 같은 이유로 따로다(아래).
 
 파일 로그(app.log)와도 역할이 다르다. 파일은 요청 단위 진단용이고 로테이션으로
 사라지지만, 이것은 질의할 수 있어야 한다("지난주에 이 사람이 뭘 했나").
@@ -18,11 +19,13 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Identity,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     func,
@@ -65,6 +68,119 @@ class AccessLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+
+
+class RequestTiming(Base):
+    """요청 하나가 **얼마나 걸렸고 얼마나 컸나** — 「느린 요청 · 큰 응답」(ADR 0026).
+
+    ## 접근 로그와 표를 가른다
+
+    접근 로그는 상태를 바꾸는 요청만 남긴다(「무엇을 했는가」). 그런데 작업 목록 한 번이
+    93MB · 4.4초였던 것은 **조회(GET)** 였고, 그것을 사람이 「화면이 느리다」 고 말하고 나서야
+    알았다(2026-10-09). 그래서 여기는 조회까지 전부 남긴다. 접근 로그에 섞으면 그 표가 조회로
+    가득 차 정작 찾을 것을 못 찾는다 — 보관 기간도 다르다(이것은 `log_retention_days` 뒤 워커가
+    지운다).
+
+    ## 가볍게 둔다
+
+    요청마다 한 줄이라 가장 빨리 자라는 표다. 칸을 줄이고, 계정에 **외래키를 걸지 않는다** —
+    걸면 계정 하나를 지울 때 이 표 전체를 훑는다(계정은 보통 안 지우지만 시험은 지운다).
+    누가 불렀나는 보여 줄 때 이어 붙인다.
+    """
+
+    __tablename__ = "request_timings"
+    __table_args__ = (
+        # 「이 경로 틀의 최악 사례」 — 경로 틀 · 메서드로 좁히고 기간으로 자른다.
+        Index("ix_request_timings_route", "route", "method", "created_at"),
+        # 「AI 도구마다」(ADR 0078) — MCP 가 부른 줄만(대부분의 줄은 사람의 화면이다).
+        Index(
+            "ix_request_timings_tool",
+            "tool",
+            "created_at",
+            postgresql_where=text("tool IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    """요청을 **받은** 시각. 기록은 몇 초씩 모아 넣으므로(`shared/request_timing.py`) 넣은
+    시각이 아니라 미들웨어가 받을 때 잰 값을 적는다. 기간 집계 · 지우기가 이 색인을 탄다."""
+    method: Mapped[str] = mapped_column(String(10))
+    route: Mapped[str] = mapped_column(String(300, collation="C"))
+    """경로 틀 — `/api/objects/{type_slug}/{object_id}`. 같은 API 를 묶는 단위다(원 경로는
+    객체마다 달라서 묶을 수 없다). 맞는 것이 없던 요청은 「(없는 경로)」 하나로 모은다 — 아무
+    주소나 두드리는 요청이 묶음을 끝없이 늘리지 않게.
+
+    **글자 정렬 규칙을 C 로 둔다.** 기간 집계는 이 칸으로 묶느라 통째로 정렬하는데, 기본
+    규칙(C.UTF-8)이면 70만 줄 묶기가 0.64초, C 면 0.36초였다(2026-10-10 실측). 사람이 읽는
+    순서가 필요한 칸이 아니다."""
+    path: Mapped[str] = mapped_column(String(300))
+    """원 경로 — 최악 사례에서 「어느 객체였나」 를 본다. 물음표 뒤는 남기지 않는다(접근 로그와
+    같다)."""
+    status_code: Mapped[int] = mapped_column(SmallInteger)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    """받고 나서 **응답의 마지막 바이트를 보낼 때까지**(ms). 첫 바이트까지가 아니다 — 큰 JSON ·
+    스트리밍 · 파일 내려받기는 첫 바이트 뒤가 길다. 받는 쪽이 느리면 그만큼 든다."""
+    response_bytes: Mapped[int] = mapped_column(BigInteger)
+    """보낸 본문 바이트."""
+    content_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    """응답의 종류(매개변수를 뗀 것). JSON 이 아닌 응답(파일 내려받기 · 사진)은 크고 받는 쪽
+    속도를 타는 것이 정상이라 「남은 일」 의 문턱에서 뺀다."""
+    user_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), nullable=True)
+    """누가 불렀나 — 로그인 전 요청은 비어 있다. 외래키가 없다(위)."""
+    request_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    """파일 로그와 잇는 끈 — 이 값으로 app.log 에서 그 요청의 모든 줄을 찾는다."""
+    tool: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """**MCP 도구 이름** — MCP 가 부른 요청이면(`X-SP-Tool`, ADR 0078). 사람의 화면 ·
+    스크립트는 비어 있다. 이름만 남긴다 — 인자 · 값 · 물음은 MCP 가 싣지도 않는다."""
+    tool_call: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    """그 도구의 **이번 부름** id(`X-SP-Tool-Call`) — 한 부름이 백엔드를 여러 번 부르기도 해서
+    (관리자 확인 · 작업 기다리기) 「몇 번 불렀나」 는 이것으로 센다."""
+    empty: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    """MCP 가 부른 성공 응답이 **0건**이었나 — `total` 이 0 · 이름 풀이가 `none` · 줄(`rows` ·
+    `items`)이 빔. 읽어 보지 못한 응답(JSON 이 아니거나 너무 큼)은 비어 있다. 사람의 요청은 안
+    본다(응답을 읽는 값이 든다)."""
+    error_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    """실패한 응답(4xx · 5xx)의 오류 코드(`APP-OBJECTS-0152` …) — 오류 봉투의 `error.code`.
+    「어디서 거절이 나나」 를 상태 코드보다 한 칸 더 본다."""
+
+
+class CutQuestion(Base):
+    """**끊긴 질문** — 답을 못 받고 끊긴 물음과 그 모양(ADR 0031).
+
+    시간 상한(504)에 걸린 목록 · 통계, 너무 커서 세우기 전에 거절한 SPARQL, 빠진 기록 타입을
+    부른 SPARQL. 무엇을 지표로 미리 세어 둘지, 트리플 스토어가 정말 필요한지를 **실제
+    물음으로** 가르려고 남긴다 — 전에는 짐작뿐이었다.
+
+    **모양만 남긴다** — 타입 · 기준 · 세부 기준 · 조건의 칸과 연산. 조건의 값과 검색어는
+    남기지 않는다(요청 시간 기록이 물음표 뒤를 안 남기는 것과 같은 까닭). SPARQL 은 질의문이
+    곧 물음이라 앞부분을 남긴다. 드물게 생기는 줄이라 요청 시간 기록처럼 모아 넣지 않고 그때
+    한 줄 넣는다.
+    """
+
+    __tablename__ = "cut_questions"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=False), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    """`timeout`(시간 상한) · `too_big`(SPARQL 그래프 · 추론이 큼) · `records`(SPARQL 이 빠진
+    기록 타입을 부름)."""
+    code: Mapped[str] = mapped_column(String(40))
+    """사람이 받은 오류 코드 — `APP-COMMON-0504` · `APP-RDF-0005` …"""
+    method: Mapped[str] = mapped_column(String(10))
+    route: Mapped[str] = mapped_column(String(300))
+    """경로 틀(요청 시간 기록과 같다) — 같은 물음을 묶는 단위의 하나."""
+    shape: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    """물음의 모양 — 묶는 단위의 나머지. 값이 같으면 같은 물음이다
+    (`shared/cut_questions.py`)."""
+    user_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), nullable=True)
+    """누가 물었나 — 외래키가 없다(요청 시간 기록과 같은 까닭)."""
+    request_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    """app.log 와 잇는 끈."""
 
 
 class AuditEntry(Base):

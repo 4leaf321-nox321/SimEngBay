@@ -14,25 +14,53 @@ from __future__ import annotations
 import shutil
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app import schema_version, version
 from app.config import get_settings
 from app.database import engine, get_db
 from app.modules.accounts.models import User
-from app.modules.server import runtime
+from app.modules.review import services as review_services
+from app.modules.server import performance, runtime, services
 from app.modules.server.schemas import (
+    AiToolOut,
+    AiUsageOut,
     BackupOut,
+    CutQuestionOut,
+    CutQuestionsOut,
     DiskOut,
+    EmbeddingOut,
+    ExtensionApiOut,
+    ExtensionOut,
+    ExtensionPatchIn,
+    JobKindStatOut,
+    JobStatsOut,
     MaintenanceItemOut,
+    PerformanceThresholdsOut,
+    PipelineKitOut,
+    PlatformProfileIn,
+    PlatformProfileLiveOut,
+    PlatformProfileOut,
+    ProfileFactOut,
+    RequestCaseOut,
+    RequestStatOut,
+    RequestStatsOut,
+    RerankOut,
     RuntimeSettingIn,
     RuntimeSettingOut,
     ServerStatusOut,
     TableCountOut,
+    ToolCodeOut,
+    ToolPathOut,
+    ToolRouteOut,
+    ToolStatOut,
 )
-from app.shared import extensions, ops
+from app.shared import cut_questions, embedding, extensions, ops, rerank
 from app.shared.auth import current_user, require_system_admin
+from app.shared.errors import NotFound, code
+from app.shared.pagination import MAX_LIMIT, clamp_limit
 
 router = APIRouter(prefix="/server", tags=["server"])
 
@@ -84,7 +112,8 @@ def status(
     return ServerStatusOut(
         app_name=settings.app_name,
         app_slug=settings.app_slug,
-        extensions=list(settings.extension_names),
+        extensions=list(services.enabled_names(db)),
+        extensions_unknown=list(services.unknown_defaults()),
         version=version.current(),
         app_env=settings.app_env,
         database_url_safe=_safe_url(settings.database_url),
@@ -93,11 +122,95 @@ def status(
         schema_behind=bool(head and current and head != current),
         disk=disk,
         backup=BackupOut(**vars(ops.backup_status())),
+        embedding=EmbeddingOut(**vars(embedding.readiness(db))),
+        rerank=RerankOut(**vars(rerank.readiness())),
         counts=[
             TableCountOut(label=item.label, count=item.count)
             for item in extensions.stat_items(db)
         ],
         started_at=STARTED_AT,
+    )
+
+
+@router.get("/enabled-extensions", response_model=list[str])
+def enabled_extensions(
+    _: User = Depends(current_user), db: Session = Depends(get_db)
+) -> list[str]:
+    """지금 켜진 확장 이름 — **화면이 메뉴를 그릴 때 묻는 자리.**
+
+    `index.html` 의 메타는 페이지를 받은 순간의 사진이라, 관리자가 켜고 끈 뒤에도 화면은
+    새로 고침 전까지 옛 메뉴를 들고 있다. 개발 서버(Vite)는 `backend/.env` 를 심으므로
+    아예 안 맞는다 — **실측으로 「껐는데 메뉴가 그대로」 가 나왔다.** 그래서 목록은 여기서
+    받고, 메타는 첫 그림의 씨앗으로만 쓴다.
+
+    시스템 관리자만이 아니라 **누구나** 읽는다. 메뉴는 모든 사람이 그린다.
+    """
+    return list(services.enabled_names(db))
+
+
+@router.get("/extension-api", response_model=list[ExtensionApiOut])
+def extension_api(
+    request: Request,
+    _: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> list[ExtensionApiOut]:
+    """켠 확장의 **부를 수 있는 자리 목록** — 이름 · 경로 · 한 줄 설명 · 받는 칸.
+
+    확장마다 도구를 만들지 않기 위해 있다(MCP 의 `extensions_schema` 가 이것을 읽는다).
+    도구 목록이 길어질수록 그것을 읽는 쪽은 엉뚱한 것을 고르므로, **부를 수 있는 것이
+    무엇인지는 목록 하나가 말하고** 부르는 일은 한 도구가 한다.
+
+    **꺼진 확장은 안 나온다.** 번들에는 다 들어 있고 문이 404 로 답하는데, 목록에 보이면
+    그것을 부르는 쪽이 「있는데 안 된다」 로 읽는다.
+
+    누구나 읽는다 — 목록을 아는 것이 권한을 넓히지 않는다. 그 자리를 부를 수 있는지는
+    부를 때 서버가 판정한다.
+    """
+    return [
+        ExtensionApiOut(**one)
+        for one in services.extension_api(request.app.openapi(), services.enabled_names(db))
+    ]
+
+
+@router.get("/extensions", response_model=list[ExtensionOut])
+def extension_list(
+    _: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> list[ExtensionOut]:
+    """이 번들에 든 확장과 그 켜짐. **고를 수 있는 것은 여기 있는 것뿐이다.**"""
+    return [
+        ExtensionOut(
+            name=name,
+            description=services.description(name),
+            enabled=on,
+            pinned=pinned,
+            updated_at=at,
+        )
+        for name, on, pinned, at in services.states(db)
+    ]
+
+
+@router.patch("/extensions/{name}", response_model=ExtensionOut)
+def extension_toggle(
+    name: str,
+    payload: ExtensionPatchIn,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> ExtensionOut:
+    """확장을 켜거나 끈다 — **시스템 관리자만.**
+
+    끄면 그 확장의 API 는 404 가 되고 메뉴 · 경로가 사라진다. **자료는 남는다** —
+    표는 확장과 무관하게 이미 있고(마이그레이션은 전부 돈다), 다시 켜면 그대로다.
+
+    화면은 `/server/enabled-extensions` 를 다시 받아 **새로 고침 없이** 따라온다.
+    """
+    services.set_enabled(db, user, name, payload.enabled)
+    row = next(one for one in services.states(db) if one[0] == name)
+    return ExtensionOut(
+        name=row[0],
+        description=services.description(row[0]),
+        enabled=row[1],
+        pinned=row[2],
+        updated_at=row[3],
     )
 
 
@@ -112,13 +225,17 @@ def maintenance(
 
     **0 건인 항목은 안 내보낸다**(레지스트리가 거른다). 다 0 인 목록을 매일 보면
     사람은 그 자리를 아예 안 읽게 되고, 그때 진짜 하나가 떠도 눈에 안 들어온다.
+
+    **검토함에 그 종류가 있으면 그리로 간다**(ADR 0027) — 처리를 한꺼번에 하는 자리가 거기다.
+    줄의 원래 링크(데이터 품질 · 작업 화면)는 검토함 줄의 「원래 화면으로」 가 된다.
     """
+    relinked = review_services.maintenance_links(db, user)
     return [
         MaintenanceItemOut(
             key=item.key,
             label=item.label,
             count=item.count,
-            link=item.link,
+            link=relinked.get(item.key, item.link),
             severity=item.severity,
         )
         for item in extensions.maintenance_items(db, user)
@@ -180,3 +297,260 @@ def clear_runtime_setting(
 ) -> RuntimeSettingOut:
     """서버 설정을 지운다 — 환경 · `.env` · 기본값으로 돌아간다."""
     return _setting_out(db, runtime.clear(db, user=user, key=key))
+
+
+def _profile_out(db: Session) -> PlatformProfileOut:
+    settings = get_settings()
+    row = services.profile(db)
+    return PlatformProfileOut(
+        slug=settings.app_slug,
+        name=settings.app_name,
+        tagline=settings.app_tagline,
+        summary=row.summary if row else "",
+        notes=row.notes if row else "",
+        updated_at=row.updated_at if row else None,
+    )
+
+
+@router.get("/profile", response_model=PlatformProfileOut)
+def platform_profile(db: Session = Depends(get_db)) -> PlatformProfileOut:
+    """**이 플랫폼의 자기소개** — 무엇을 담고, 다른 플랫폼과 어떤 사이인가. **로그인 없이
+    읽힌다.**
+
+    같은 틀로 띄운 플랫폼 여럿이 한 에이전트에 도구로 붙으면 도구 이름 · 설명이 전부 같다. MCP
+    서버가 이것을 읽어 안내문 첫머리에 싣는다 — 안내문은 에이전트가 토큰을 싣기 전에 서야 해서
+    로그인을 요구할 수 없다. 그래서 **비밀을 적는 자리가 아니다.**
+    """
+    return _profile_out(db)
+
+
+@router.get("/profile/live", response_model=PlatformProfileLiveOut)
+def platform_profile_live(
+    _: User = Depends(current_user), db: Session = Depends(get_db)
+) -> PlatformProfileLiveOut:
+    """자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인
+    타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —
+    MCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다."""
+    facts = services.live_facts(db)
+    return PlatformProfileLiveOut(
+        **_profile_out(db).model_dump(),
+        facts=[ProfileFactOut(key=one.key, label=one.label, lines=one.lines) for one in facts],
+        stale=services.stale_reasons(services.profile(db), facts),
+    )
+
+
+@router.put("/profile", response_model=PlatformProfileOut)
+def platform_profile_update(
+    payload: PlatformProfileIn,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> PlatformProfileOut:
+    """자기소개를 고친다 — **시스템 관리자만.** 토큰으로는 `ontology:write` 범위가 든다(정의를
+    바꾸는 일과 같은 무게 — 에이전트가 이 글로 플랫폼을 고른다)."""
+    services.set_profile(db, user, summary=payload.summary, notes=payload.notes)
+    return _profile_out(db)
+
+
+# --- 정제 도구 키트 ---------------------------------------------------------------
+#
+# 사용자 PC 에 푸는 zip(`sp-pipeline`) — 원천 파일을 정제해 묶음으로 만들고 수만 줄을 한 번에
+# 넣는 길이다. **서버가 같은 판을 들고 있다가 내려준다.** 따로 받게 두면 사내망에서는 GitHub 에
+# 못 닿아 받을 길이 없고, 운영의 사람도 AI 도 그런 것이 있는 줄 몰랐다(실측).
+#
+# 로그인한 사람이면 누구나 — 비밀이 없다(릴리스에 공개로 올라가는 것과 같은 파일이다). 데이터를
+# 정제하는 사람은 대개 관리자가 아니다.
+
+
+def _kit_name() -> str:
+    """판이 이름에 있어야 PC 에 여러 판이 쌓여도 어느 것이 이 서버와 맞는지 안다."""
+    return f"sp-pipeline-{version.current()}.zip"
+
+
+@router.get("/pipeline-kit/info", response_model=PipelineKitOut)
+def pipeline_kit_info(_: User = Depends(current_user)) -> PipelineKitOut:
+    """키트가 이 설치에 있나 — 화면이 단추를 세울지 정한다."""
+    path = get_settings().pipeline_kit
+    there = path.is_file()
+    return PipelineKitOut(
+        available=there,
+        filename=_kit_name(),
+        version=version.current(),
+        size_bytes=path.stat().st_size if there else 0,
+    )
+
+
+@router.get("/pipeline-kit", include_in_schema=False)
+def pipeline_kit(_: User = Depends(current_user)) -> FileResponse:
+    """키트 zip 을 내려준다."""
+    path = get_settings().pipeline_kit
+    if not path.is_file():
+        raise NotFound(
+            code("SERVER", 2),
+            "이 설치에는 정제 도구 키트가 없습니다 — 서버 번들로 깔린 설치에만 들어 있습니다. "
+            "개발 중이면 `./deploy/build_pipeline_kit.sh` 로 만들어 "
+            "`deploy/pipeline-kit.zip` 에 두면 됩니다.",
+        )
+    return FileResponse(path, media_type="application/zip", filename=_kit_name())
+
+
+# --- 느린 요청 · 큰 응답(ADR 0026) ----------------------------------------------------
+#
+# 미들웨어가 요청마다 걸린 시간 · 응답 크기를 남기고(`shared/access_log.py`), 여기서 경로
+# 틀마다 묶어 낸다. **시스템 관리자만** — 누가 언제 무엇을 불렀나가 함께 나간다(접근 로그와
+# 같은 무게).
+
+
+@router.get("/performance/requests", response_model=RequestStatsOut)
+def performance_requests(
+    period: performance.Period = "24h",
+    sort: performance.RequestSort = "p95",
+    limit: int = Query(default=50, ge=1, le=MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RequestStatsOut:
+    """경로 틀 · 메서드마다 호출 수 · p50 · p95 · 최대 시간 · 평균/최대 응답 크기.
+
+    `sort` — `p95`(느린 순) · `max_ms` · `max_bytes`(큰 순) · `avg_bytes` · `calls`. 기록이
+    너무 많으면 최근 쪽만 세고 `capped` 로 말한다(`performance.MAX_ROWS`).
+    """
+    window = performance.window(db, period)
+    items, total = performance.route_stats(
+        db, window.since, sort=sort, limit=clamp_limit(limit), offset=offset
+    )
+    limits = performance.thresholds()
+    return RequestStatsOut(
+        period=period,
+        since=window.since,
+        capped=window.capped,
+        first_recorded_at=performance.first_recorded_at(db),
+        thresholds=PerformanceThresholdsOut(
+            p95_ms=limits.p95_ms,
+            min_calls=limits.min_calls,
+            response_bytes=limits.response_bytes,
+        ),
+        items=[RequestStatOut(**vars(one)) for one in items],
+        total=total,
+        limit=clamp_limit(limit),
+        offset=offset,
+    )
+
+
+@router.get("/performance/requests/cases", response_model=list[RequestCaseOut])
+def performance_cases(
+    route: str = Query(max_length=300),
+    method: str = Query(max_length=10),
+    period: performance.Period = "24h",
+    order: performance.CaseOrder = "duration",
+    limit: int = Query(default=20, ge=1, le=50),
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> list[RequestCaseOut]:
+    """그 경로 틀의 **최근 최악 사례** — 오래 걸린 순(`order=bytes` 면 큰 순).
+
+    요청 ID 로 app.log 에서 그 요청의 줄을 찾고, 원 경로로 어느 객체였나를 본다.
+    """
+    window = performance.window(db, period)
+    return [
+        RequestCaseOut(**vars(one))
+        for one in performance.cases(
+            db, route=route, method=method, since=window.since, order=order, limit=limit
+        )
+    ]
+
+
+@router.get("/performance/cut", response_model=CutQuestionsOut)
+def performance_cut(
+    period: performance.Period = "24h",
+    limit: int = Query(default=50, ge=1, le=200),
+    suggest: bool = Query(default=False, description="줄마다 지표 정의 초안을 싣는다"),
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> CutQuestionsOut:
+    """**끊긴 질문**(ADR 0031) — 시간 상한(504)에 걸린 목록 · 통계와 SPARQL 의 거절(그래프가
+    큼 · 빠진 기록 타입)을 같은 모양끼리 묶어 많이 끊긴 것부터. 무엇을 지표로 미리 세어
+    둘지, 트리플 스토어가 정말 필요한지를 실제 물음으로 가른다."""
+    since = datetime.now(UTC) - performance.PERIODS[period]
+    items, total = performance.cut_stats(db, since, limit=limit)
+    return CutQuestionsOut(
+        period=period,
+        since=since,
+        items=[
+            CutQuestionOut(
+                **vars(one),
+                suggestion=(
+                    cut_questions.suggest(db, one.kind, one.shape, one.count)
+                    if suggest
+                    else None
+                ),
+            )
+            for one in items
+        ],
+        total=total,
+    )
+
+
+@router.get("/performance/ai", response_model=AiUsageOut)
+def performance_ai(
+    period: performance.Period = "24h",
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AiUsageOut:
+    """**AI 도구마다**(ADR 0078) — MCP 가 부른 도구마다 부른 수 · 사람 수 · 0건 · 거절(4xx) ·
+    실패(5xx) · 시간과 많이 난 오류 코드. 많이 부른 것부터. 인자 · 값 · 물음은 남기지
+    않는다(도구 이름과 경로만)."""
+    since = datetime.now(UTC) - performance.PERIODS[period]
+    return AiUsageOut(
+        period=period,
+        since=since,
+        first_recorded_at=performance.first_tool_at(db),
+        items=[
+            ToolStatOut(
+                **{**vars(one), "codes": [ToolCodeOut(code=c, count=n) for c, n in one.codes]}
+            )
+            for one in performance.tool_stats(db, since)
+        ],
+    )
+
+
+@router.get("/performance/ai/{tool}", response_model=AiToolOut)
+def performance_ai_tool(
+    tool: str,
+    period: performance.Period = "24h",
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AiToolOut:
+    """도구 하나 — 부른 경로 틀마다(원 경로는 많이 부른 것 몇 개 — 지표 slug · 타입이 든다)와
+    오류 코드마다."""
+    since = datetime.now(UTC) - performance.PERIODS[period]
+    routes, codes = performance.tool_detail(db, tool, since)
+    return AiToolOut(
+        tool=tool,
+        period=period,
+        since=since,
+        routes=[
+            ToolRouteOut(
+                **{
+                    **vars(one),
+                    "paths": [ToolPathOut(path=p, requests=n) for p, n in one.paths],
+                }
+            )
+            for one in routes
+        ],
+        codes=[ToolCodeOut(code=c, count=n) for c, n in codes],
+    )
+
+
+@router.get("/performance/jobs", response_model=JobStatsOut)
+def performance_jobs(
+    period: performance.Period = "24h",
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobStatsOut:
+    """작업 종류마다 — 그 기간에 들어온 작업의 끝난 수 · 소요 · 대기(초). 느린 것이 위로."""
+    since = datetime.now(UTC) - performance.PERIODS[period]
+    return JobStatsOut(
+        period=period,
+        since=since,
+        items=[JobKindStatOut(**vars(one)) for one in performance.job_stats(db, since)],
+    )

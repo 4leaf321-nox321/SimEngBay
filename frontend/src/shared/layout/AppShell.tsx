@@ -8,11 +8,13 @@
 import { Suspense, useState } from 'react'
 import { Outlet, useLocation, useParams } from 'react-router-dom'
 
+import { ExtensionsProvider } from '@/extensions'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { ErrorBoundary } from '@/shared/components/ErrorBoundary'
 import { Skeleton } from '@/shared/components/ui/skeleton'
 import { Header } from '@/shared/layout/Header'
 import { DEFAULT_WORKSPACE } from '@/shared/layout/navigation'
+import { NewBuildBanner } from '@/shared/layout/NewBuildBanner'
 import { NoticePopup } from '@/modules/notices/NoticePopup'
 import { Sidebar, SidebarDrawer } from '@/shared/layout/Sidebar'
 
@@ -41,11 +43,18 @@ export function AppShell() {
     slug ?? user?.home_workspace_slug ?? user?.memberships[0]?.slug ?? DEFAULT_WORKSPACE
 
   return (
-    <div className="flex h-svh overflow-hidden">
+    // **켜진 확장은 서버가 답한다**(ExtensionsProvider) — 사이드바와 확장 경로가 같은 목록을
+    // 보므로, 켜고 끈 것이 새로 고침 없이 따라온다.
+    <ExtensionsProvider>
+      {/* **인쇄는 본문만, 쪽을 넘겨 끝까지** — 화면의 틀(높이 고정 · 본문만 스크롤)을 그대로 찍으면
+          첫 쪽의 보이는 만큼만 나온다. 메뉴 · 머리는 각자 `print:hidden` 이다. */}
+      <div className="flex h-svh overflow-hidden print:block print:h-auto print:overflow-visible">
       <Sidebar collapsed={collapsed} workspaceSlug={workspaceSlug} />
       <SidebarDrawer open={drawer} onOpenChange={setDrawer} workspaceSlug={workspaceSlug} />
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* 서버가 새 판이면 맨 위에 「새로 고침」 띠 — 열어 둔 탭이 옛 조각을 찾다 멈추기 전에. */}
+        <NewBuildBanner />
         <Header
           // **같은 단추가 화면 폭에 따라 다른 일을 한다.** 넓으면 붙박이
           // 사이드바를 접고, 좁으면(md 미만, 사이드바가 아예 없다) 서랍을 연다.
@@ -58,7 +67,7 @@ export function AppShell() {
           }}
           workspaceSlug={workspaceSlug}
         />
-        <main className="flex-1 overflow-auto p-6">
+        <main className="flex-1 overflow-auto p-6 print:overflow-visible print:p-0">
           {/* **본문은 폭을 다 쓴다.** 상한을 두면 넓은 표가 접히고, 그때마다
               「이 화면도 예외로」 가 반복돼 목록이 곧 전부가 된다. 좁아야 하는
               화면은 자기 안에서 다시 좁힌다. */}
@@ -78,9 +87,10 @@ export function AppShell() {
         </main>
       </div>
 
-      {/* 읽지 않은 팝업 공지는 스스로 뜬다 — 공지 화면에 들어가야만 보이면
-          "배포 없이 안내를 전한다" 는 목적이 성립하지 않는다. */}
-      <NoticePopup />
-    </div>
+        {/* 읽지 않은 팝업 공지는 스스로 뜬다 — 공지 화면에 들어가야만 보이면
+            "배포 없이 안내를 전한다" 는 목적이 성립하지 않는다. */}
+        <NoticePopup />
+      </div>
+    </ExtensionsProvider>
   )
 }

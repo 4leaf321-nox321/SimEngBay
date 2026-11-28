@@ -1,0 +1,101 @@
+/** 전역 검색 API — 한 경로뿐이다. 좁히는 것도 같은 경로가 한다. */
+
+import { api } from '@/shared/api/client'
+
+export interface SearchTypeCount {
+  type_slug: string
+  type_label: string
+  icon: string
+  count: number
+  /** `log` 면 기록(ADR 0011) — 섞어 볼 때 줄에 안 섞고 이 수로만 선다. */
+  usage?: 'axis' | 'log'
+}
+
+export interface SearchHit {
+  id: string
+  type_slug: string
+  type_label: string
+  icon: string
+  label: string
+  /** 보여 줄 이름(앞머리 + 이름, ADR 0088). 찾기는 이름 · 식별자 · 별칭으로. */
+  display_label?: string
+  key: string | null
+  /** label · key · alias — **왜 이게 나왔나.** */
+  matched: string
+  matched_text: string
+  /** 이름 · 식별자 · 별칭이 찾은 말과 **꼭 같다** — 이런 줄이 맨 위에 선다. */
+  exact?: boolean
+}
+
+/** 뜻이 가까운 것 하나(ADR 0052) — 글자는 안 겹쳐도 뜻이 가까워 걸린 객체. */
+export interface SearchMeaning {
+  id: string
+  type_slug: string
+  type_label: string
+  icon: string
+  label: string
+  /** 보여 줄 이름(앞머리 + 이름, ADR 0088). */
+  display_label?: string
+  key: string | null
+  /** 코사인 유사도(0 ~ 1) — 클수록 가깝다. */
+  similarity: number
+  /** 문서의 절에서 걸렸으면 그 절의 경로(ADR 0054). */
+  section?: string
+  /** 그 절의 제목 id — 상세 주소 뒤에 `#` 로. */
+  anchor?: string
+  /** 글이 똑같은 다른 객체의 수 — 하나만 세우고 수로 말한다. */
+  same?: number
+  /** 리랭커가 질문과 함께 읽고 매긴 관련도(0 ~ 1, ADR 0072) — 리랭크하지 않았으면 null. */
+  relevance?: number | null
+}
+
+/** 게시판 글 하나(ADR 0033) — 객체가 아니라 사람이 쓴 글이라 따로 선다. */
+export interface SearchPost {
+  id: string
+  title: string
+  author_name: string
+  created_at: string
+  comment_count: number
+  /** 본문에서 그 말이 든 자리 앞뒤 — 왜 걸렸나. */
+  snippet: string
+}
+
+export interface SearchResult {
+  q: string
+  /** 줄로 볼 수 있는 수 — 섞어 볼 때는 기록을 뺀 수. */
+  total: number
+  types: SearchTypeCount[]
+  /** 섞어 볼 때 줄에 안 섞은 기록의 수 — 그 타입을 고르면 나온다. */
+  records?: number
+  items: SearchHit[]
+  limit: number
+  offset: number
+  /** 이 글자 수부터 찾는다. 화면이 「두 글자 이상」 이라고 말할 근거. */
+  min_query: number
+  /** 제목 · 본문에 그 말이 든 게시판 글, 새 글부터 다섯 — 좁히지 않은 첫 쪽에만. */
+  posts?: SearchPost[]
+  /** 그 말이 든 글 전부의 수 — 다섯보다 많으면 「게시판에서 모두 보기」. */
+  posts_total?: number
+  /** 뜻이 가까운 것 — `meaning` 으로 물은 첫 쪽에만, 글자로 찾은 줄은 뺀다. */
+  meaning?: SearchMeaning[]
+  /** ready · off(켠 타입이 없거나 끔) · unavailable(모델에 못 닿음) — 안 물었으면 빈 글자. */
+  meaning_state?: string
+  /** 타입 · 부서로 걸러져 뜻이 가까운 것이 덜 나왔을 수 있다 — 빈 `meaning` 이 「없다」 가 아니다. */
+  meaning_narrowed?: boolean
+  /**
+   * 관련도로 골랐나(ADR 0072) — ready(리랭커가 기준 이상만 냈다 — 빈 `meaning` 은 「관련 있는 것이
+   * 없다」) · off(리랭커를 끈 설치) · unavailable(못 불러 거리로만 — 관계없는 것이 섞일 수 있다).
+   */
+  meaning_rerank?: string
+}
+
+export const searchApi = {
+  find: (q: string, options: { type?: string | null; offset?: number; meaning?: boolean } = {}) => {
+    const params = new URLSearchParams({ q })
+    if (options.type) params.set('type', options.type)
+    if (options.offset) params.set('offset', String(options.offset))
+    // 뜻으로도 — 검색 화면의 첫 쪽만 묻는다(찾을 말을 뜻으로 바꾸는 데 한 번 더 든다).
+    if (options.meaning && !options.offset) params.set('meaning', 'true')
+    return api.get<SearchResult>(`/search?${params.toString()}`)
+  },
+}

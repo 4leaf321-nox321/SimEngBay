@@ -18,7 +18,17 @@ MODULES = BACKEND / "app" / "modules"
 
 #: 모듈 이름이 프론트와 같아야 한다는 규칙의 예외. **사유와 함께** 적는다 —
 #: 목록에 있다는 것 자체가 "여기는 일부러 다르다" 는 기록이다.
-FRONTEND_MERGED: set[str] = set()
+FRONTEND_MERGED: set[str] = {
+    # 묶음 가져오기 — 지금은 로컬 정제 도구(pipeline/)와 MCP 가 부른다. 묶음을 올려
+    # 미리 보는 화면이 생기면 그 모듈을 만들고 여기서 뺀다.
+    "bundles",
+    # RDF/OWL 내보내기 — 화면은 온톨로지 › 가져오기 페이지의 링크뿐이라 모듈을 안 둔다.
+    "rdf",
+    # 코어 API — **바깥 시스템이 쓰는 창구**라 이 설치의 화면이 없다. 여는 것은 타입의 칸
+    # 하나(온톨로지 › 타입)라 그 화면이 이미 있다. 누가 코어를 관리하는 화면(열린 것 ·
+    # 누가 언제 받아 갔나)을 만들면 그 모듈을 만들고 여기서 뺀다.
+    "coreapi",
+}
 
 
 def _imports(path: Path) -> set[str]:
@@ -106,6 +116,32 @@ def test_해석_코어는_웹과_DB_를_모른다() -> None:
             assert not name.startswith(forbidden), (
                 f"{path.relative_to(BACKEND)} 이 {name} 을 압니다 — core 는 웹 · DB 를 모른다"
             )
+
+
+#: 프론트에서 확장 하나의 폴더를 부르는 모양 — `from '@/extensions/<이름>…'` · `import('@/…')`.
+_FRONT_EXTENSION_IMPORT = re.compile(
+    r"""(?:from\s+|import\(\s*)['"]@/extensions/([A-Za-z0-9_]+)"""
+)
+
+
+def test_프론트_코어도_확장을_모른다() -> None:
+    """화면도 같다 — `src/modules` · `src/shared` 는 확장의 폴더(`@/extensions/<이름>`)를
+    import 하지 않는다. 아는 것은 레지스트리(`@/extensions` — 켜진 목록 · 메뉴 · 문)뿐이다.
+    코어 화면이 확장의 부품을 부르면 그 확장을 뺀 번들이 안 서고, 그것은 확장이 다 든 개발 PC
+    에서는 안 드러난다. 확장이 쓰는 공용 부품(자동 저장 글 칸 · 사진 칸)은 반대로 코어에 두고
+    확장이 부른다.
+    """
+    src = BACKEND.parent / "frontend" / "src"
+    if not src.exists():  # pragma: no cover - 백엔드만 받은 설치
+        return
+    names = {path.name for path in (src / "extensions").iterdir() if path.is_dir()}
+    offenders: list[str] = []
+    for root in ("modules", "shared"):
+        for path in (src / root).rglob("*.ts*"):
+            for name in _FRONT_EXTENSION_IMPORT.findall(path.read_text(encoding="utf-8")):
+                if name in names:
+                    offenders.append(f"{path.relative_to(src)} -> @/extensions/{name}")
+    assert not offenders, "코어 화면이 확장을 압니다: " + ", ".join(offenders)
 
 
 def test_코드는_제품_이름을_branding_에서_import_하지_않는다() -> None:
@@ -248,3 +284,124 @@ def test_모듈_이름이_백엔드와_프론트에서_같다() -> None:
 
     only_backend = backend_modules - frontend_modules - FRONTEND_MERGED
     assert not only_backend, f"프론트에 짝이 없는 모듈: {sorted(only_backend)}"
+
+
+def test_scipy_는_수치_문_두_곳에서만_부른다() -> None:
+    """**scipy 는 분석의 문 `metrics/recipes/_numeric.py` 와 밤 그래프 계산의 문
+    `graph/calcengine.py` 에서만, pandas · statsmodels 는 아무 데서도.**
+
+    scipy 는 타입 표시가 없어 부르는 자리마다 Any 가 퍼지고, 프로세스마다 0.3~0.6초 · 약
+    50MB 를 들여 올린다 — 정한 문(늦은 import)으로만 들어오게 한다(ADR 0014 · 0067). pandas ·
+    statsmodels 는 번들을 240MB 로 키우고 쓸 것이 없다 — 「잠깐 편하자」 는 import 하나가 그
+    값을 치르게 한다.
+    """
+    allowed = {
+        MODULES / "metrics" / "recipes" / "_numeric.py",
+        MODULES / "graph" / "calcengine.py",
+    }
+    offenders: list[str] = []
+    for path in (BACKEND / "app").rglob("*.py"):
+        for name in _imports(path):
+            root = name.split(".")[0]
+            if root in ("pandas", "statsmodels"):
+                offenders.append(f"{path.relative_to(BACKEND)} -> {name}")
+            if root == "scipy" and path not in allowed:
+                offenders.append(f"{path.relative_to(BACKEND)} -> {name}")
+    assert not offenders, "수치 라이브러리를 정한 문 밖에서 부릅니다: " + ", ".join(offenders)
+
+
+def test_그래프_계산_라이브러리는_엔진_한_곳에서_늦게_부른다() -> None:
+    """**NetworKit · cupy · pylibcugraph 는 `graph/calcengine.py` 에서만, 함수 안에서**
+    (ADR 0067).
+
+    GPU 둘은 GPU 판 번들에만 있다 — 모듈 맨 위에서 부르면 CPU 판에서 앱이 안 뜬다. NetworKit 은
+    웹 워커가 열 까닭이 없다(셈은 워커가 한다)."""
+    allowed = MODULES / "graph" / "calcengine.py"
+    heavy = ("networkit", "cupy", "cupyx", "pylibcugraph")
+    offenders: list[str] = []
+    for path in (BACKEND / "app").rglob("*.py"):
+        for name in _imports(path):
+            if name.split(".")[0] in heavy and path != allowed:
+                offenders.append(f"{path.relative_to(BACKEND)} -> {name}")
+    tree = ast.parse(allowed.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            for name in names:
+                if name.split(".")[0] in (*heavy, "scipy"):
+                    offenders.append(f"calcengine.py 맨 위에서 부름: {name}")
+    assert not offenders, "그래프 계산 라이브러리를 정한 자리 밖에서 부릅니다: " + ", ".join(
+        offenders
+    )
+
+
+def test_그래프_사본_드라이버는_질의_문_한_곳에서만_부른다() -> None:
+    """**`neo4j` 드라이버는 `graph/cypher.py` 에서만**(4단계). 사본에 묻는 길이 하나여야 읽기만
+    · 상한 · 보는 범위를 한 자리에서 지킨다 — 다른 곳에서 드라이버를 열면 그 자리는 쓰기 거래도
+    연다."""
+    allowed = MODULES / "graph" / "cypher.py"
+    offenders = [
+        f"{path.relative_to(BACKEND)} -> {name}"
+        for path in (BACKEND / "app").rglob("*.py")
+        for name in _imports(path)
+        if name.split(".")[0] == "neo4j" and path != allowed
+    ]
+    assert not offenders, "neo4j 드라이버를 정한 자리 밖에서 부릅니다: " + ", ".join(offenders)
+
+
+def test_SPARQL_사본_라이브러리는_싣기와_질의_프로세스에서만_부른다() -> None:
+    """**pyoxigraph 는 `rdf/copycli.py`(싣기) · `rdf/copyapply.py`(바뀐 것만 고치기 — 밤
+    작업) · `rdf/storeq.py`(따로 도는 질의)에서만**(ADR 0070 · 0071). 그 질의에는 시간
+    상한이 없다 — 웹 프로세스 안에서 부르면 잘못 쓴 질의 하나가 그 프로세스를 붙잡는다. 질의
+    프로세스는 앱을 import 하지 않는다(뜨는 시간). 웹이 부르는 모듈은 밤 작업 모듈을 import
+    하지 않는다."""
+    allowed = {
+        MODULES / "rdf" / "copycli.py",
+        MODULES / "rdf" / "copyapply.py",
+        MODULES / "rdf" / "storeq.py",
+    }
+    offenders = [
+        f"{path.relative_to(BACKEND)} -> {name}"
+        for path in (BACKEND / "app").rglob("*.py")
+        for name in _imports(path)
+        if name.split(".")[0] == "pyoxigraph" and path not in allowed
+    ]
+    assert not offenders, "pyoxigraph 를 정한 자리 밖에서 부릅니다: " + ", ".join(offenders)
+    child = [
+        name for name in _imports(MODULES / "rdf" / "storeq.py") if name.startswith("app")
+    ]
+    assert not child, f"질의 프로세스가 앱을 부릅니다: {child}"
+    nightly = {"app.modules.rdf.copycli", "app.modules.rdf.copyapply"}
+    web = [
+        f"{path.relative_to(BACKEND)} -> {name}"
+        for path in (BACKEND / "app").rglob("*.py")
+        for name in _imports(path)
+        if name in nightly and path not in allowed
+    ]
+    assert not web, "밤 작업 모듈을 부릅니다: " + ", ".join(web)
+
+
+def test_한_경로_함수에_메서드를_여럿_주지_않는다() -> None:
+    """`api_route(…, methods=["GET", "POST"])` 는 메서드를 집합으로 들고 있어, 프로세스마다
+    operationId 가 `_get` · `_post` 로 흔들린다 — openapi.json 최신성 검사가 CI 에서만
+    깨진다(v0.4.81). 메서드마다 따로 달고 `operation_id` 를 박는다."""
+    offenders = []
+    for path in (BACKEND / "app").rglob("*.py"):  # 확장 번들도 app/ 아래
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("api_route", "add_api_route")
+            ):
+                continue
+            words = {one.arg: one.value for one in node.keywords}
+            methods = words.get("methods")
+            listed = isinstance(methods, (ast.List, ast.Tuple, ast.Set))
+            many = listed and len(methods.elts) > 1  # type: ignore[union-attr]
+            if many and "operation_id" not in words:
+                offenders.append(f"{path.relative_to(BACKEND)}:{node.lineno}")
+    assert not offenders, "메서드 여럿을 한 경로 함수에: " + ", ".join(offenders)

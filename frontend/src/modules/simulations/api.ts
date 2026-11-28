@@ -34,7 +34,7 @@ export type FrequencyRequirementInput = NonNullable<
   components['schemas']['FrequencyRequirementsIn']['requirements']
 >[number]
 export type WorkersOverview = components['schemas']['WorkersOut']
-export type WorkerRow = components['schemas']['WorkerOut']
+export type WorkerRow = components['schemas']['SimulationWorkerOut']
 export type SolverAvailability = components['schemas']['SolverAvailabilityOut']
 /** 풀 곳마다 지금 이 사람이 고를 수 있나(요청서 E-2). */
 export type SolvePlace = components['schemas']['SolvePlaceOut']

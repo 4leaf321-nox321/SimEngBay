@@ -41,6 +41,7 @@ JWKS_URL = "http://portal.test:8088/.well-known/jwks.json"
 ISSUER = "https://portal.test"
 LAUNCH_URL = "https://portal.test/launch/hwaxapp"
 CALLBACK = "/api/auth/portal-callback"
+EXCHANGE = "/api/auth/portal-exchange"
 
 #: 키 만들기는 수십 ms — 시험마다 만들지 않는다.
 KEY_A = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -399,6 +400,119 @@ def test_공개_키를_못_받으면_분명히_말한다(
     assert "연결 거부" in status["last_error"]
 
 
+# --- 포털 안에서 바로 들어온 사람 — 교환(`/portal-exchange`) -----------------------------
+
+
+def _exchange(web: TestClient, token: str) -> httpx.Response:
+    """화면이 하는 일 — 포털의 launch 로 받은 토큰을 JSON 으로 바꾼다."""
+    got: httpx.Response = web.post(EXCHANGE, json={"token": token})
+    return got
+
+
+def _refused(got: httpx.Response, status: int) -> str:
+    assert got.status_code == status, got.text
+    error = got.json()["error"]
+    assert error["code"] == code("AUTH", 20)
+    reason: str = error["details"]["reason"]
+    return reason
+
+
+def test_교환은_꺼져_있으면_404_JSON(client: TestClient, portal_off: None) -> None:
+    got = client.post(EXCHANGE, json={"token": "probe-not-a-token"})
+    assert got.status_code == 404, got.text
+    assert got.json()["error"]["code"] == code("AUTH", 9)
+
+
+def test_교환은_비밀번호_로그인처럼_access_와_쿠키를_준다(
+    browser: TestClient, fake_portal: FakePortal, db: Session, workspace: Workspace
+) -> None:
+    """콜백과 같은 확인 · 같은 세션 — 응답 모양만 비밀번호 로그인이다(화면이 바로 쓴다)."""
+    user = _person(db, workspace)
+    token = fake_portal.mint(user.email)
+    got = _exchange(browser, token)
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["user"]["email"] == user.email and body["expires_in"] > 0
+    cookie = _refresh_cookie(got)
+    assert cookie is not None and "Path=/api/auth" in cookie and "HttpOnly" in cookie
+    me = browser.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"}
+    )
+    assert me.status_code == 200 and me.json()["email"] == user.email
+    # 새로 고침하면 그 쿠키로 이어진다.
+    assert browser.post("/api/auth/refresh").json()["user"]["email"] == user.email
+
+    # 한 토큰은 한 번 — 콜백과 교환이 같은 jti 장부를 쓴다.
+    assert _refused(_exchange(browser, token), 401) == portal.INVALID
+    assert _reason(_arrive(browser, token)) == portal.INVALID
+
+    logged = {
+        (one.path, one.action, one.user_id)
+        for one in db.scalars(select(AccessLog).where(AccessLog.path == EXCHANGE))
+    }
+    assert (EXCHANGE, "PORTAL_LOGIN", user.id) in logged
+    entry = db.scalar(
+        select(AuditEntry).where(
+            AuditEntry.action == "auth.portal_login", AuditEntry.target_id == user.id
+        )
+    )
+    assert entry is not None and entry.actor_client == portal.CLIENT
+
+
+def test_교환의_거절은_콜백과_같은_사유를_JSON_으로(
+    browser: TestClient, fake_portal: FakePortal, db: Session, workspace: Workspace
+) -> None:
+    """화면은 숫자가 아니라 사유로 사람 말을 고른다(콜백의 `?sso=` 와 같은 말)."""
+    assert _refused(_exchange(browser, "probe-not-a-token"), 401) == portal.INVALID
+    user = _person(db, workspace)
+    stale = fake_portal.mint(user.email, shift=-600)
+    assert _refused(_exchange(browser, stale), 401) == portal.EXPIRED
+
+    newcomer = f"newcomer-{uuid.uuid4().hex[:8]}@corp.test"
+    got = _exchange(browser, fake_portal.mint(newcomer))
+    assert _refused(got, 403) == portal.PENDING
+    assert _refresh_cookie(got) is None
+    made = db.scalar(select(User).where(User.email == newcomer))
+    assert made is not None and made.status == "pending"  # 콜백처럼 가입 신청이 된다
+
+    fake_portal.down = True
+    portal.jwks.reset()
+    assert (
+        _refused(_exchange(browser, fake_portal.mint(user.email)), 502) == portal.UNAVAILABLE
+    )
+
+
+def test_화면에_포털_타일_id_를_받을_준비가_됐을_때만_심는다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """자동 로그인은 `/systems/<id>/launch` 를 부른다 — id 는 타일 id = audience(기본 slug).
+    받는 쪽(`PORTAL_JWKS_URL`)이 꺼져 있으면 비워 화면이 시도하지 않게."""
+    from app.main import create_app
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text(
+        "<!doctype html><html><head><title>x</title></head><body></body></html>",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FRONTEND_DIST", str(dist))
+    monkeypatch.setenv("PORTAL_JWKS_URL", "")
+    monkeypatch.setenv("PORTAL_AUDIENCE", "")
+    try:
+        get_settings.cache_clear()
+        with TestClient(create_app()) as web:
+            assert '<meta name="app-portal-system" content="" />' in web.get("/login").text
+        monkeypatch.setenv("PORTAL_JWKS_URL", JWKS_URL)
+        get_settings.cache_clear()
+        slug = get_settings().app_slug
+        with TestClient(create_app()) as web:
+            page = web.get("/login").text
+            assert f'<meta name="app-portal-system" content="{slug}" />' in page
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
 # --- 사람 ------------------------------------------------------------------------
 
 
@@ -501,7 +615,7 @@ def test_정지_삭제_계정은_사유를_달아_돌려보낸다(
     assert len(db.scalars(select(User).where(User.email == gone.email)).all()) == 1
 
 
-def test_포털_세션은_비밀번호_로그인과_같다(
+def test_세션_세대는_비밀번호_로그인과_같다(
     browser: TestClient,
     client: TestClient,
     fake_portal: FakePortal,
@@ -509,28 +623,26 @@ def test_포털_세션은_비밀번호_로그인과_같다(
     db: Session,
     workspace: Workspace,
 ) -> None:
-    """포털로 연 세션도 비밀번호 로그인과 같은 refresh 세션이다 — 정지된 동안은 이어지지 않고,
-    다시 켠 뒤 포털로 들어오면 새 세션이 열린다.
-
-    SimEngBay 는 요청마다 계정 상태를 다시 본다(`ensure_can_sign_in`) — 정지되면 refresh 도,
-    이미 받은 access 도 그 자리에서 403 이다. Standard Platform 처럼 세션을 따로 끊어 둘
-    (`revoke_sessions` · `session_epoch`) 필요가 없다."""
+    """포털로 연 세션도 정지가 끊는다(이미 받은 access 까지 — `session_epoch`). 다시 켜면 옛
+    세션은 안 살아나고, 포털로 다시 들어오면 새 세대의 세션이 열린다."""
     user = _person(db, workspace)
     _arrive(browser, fake_portal.mint(user.email))
     first = browser.post("/api/auth/refresh")
     assert first.status_code == 200, first.text
+    old_access = {"Authorization": f"Bearer {first.json()['access_token']}"}
 
-    held = {"Authorization": f"Bearer {first.json()['access_token']}"}
     assert client.post(f"/api/accounts/{user.id}/suspend", headers=admin.headers).is_success
-    assert browser.post("/api/auth/refresh").status_code == 403
-    assert client.get("/api/auth/me", headers=held).status_code == 403
     assert client.post(f"/api/accounts/{user.id}/activate", headers=admin.headers).is_success
+    assert browser.get("/api/auth/me", headers=old_access).status_code == 401
+    assert browser.post("/api/auth/refresh").status_code == 401
 
     assert _arrive(browser, fake_portal.mint(user.email)).headers["location"] == "/"
     again = browser.post("/api/auth/refresh")
     assert again.status_code == 200, again.text
     fresh = {"Authorization": f"Bearer {again.json()['access_token']}"}
     assert browser.get("/api/auth/me", headers=fresh).status_code == 200
+    db.refresh(user)
+    assert user.session_epoch >= 1
 
 
 def test_메일로_못_찾으면_sub_로_찾는다(
@@ -595,9 +707,31 @@ def test_진단은_시스템_관리자만_보고_공개_키가_닿는지_말한�
     assert body["callback_path"] == CALLBACK
     # 접두어 없이 포털에 붙이면 로그인 뒤 포털 첫 화면으로 간다 — 그렇다고 말한다.
     assert any("PUBLIC_PATH" in one for one in body["problems"])
-    # 포털 뒤에서는 화면이 짐작하는 MCP 주소(`<포털>/<id>/mcp`)가 없는 길이다 — 그렇다고 말한다
-    # (개발 .env 에 무엇이 있든 위 fixture 가 MCP_PUBLIC_URL 을 비운다).
+    # 포털 MCP 주소는 끝의 / 까지 — 안 맞으면 말한다(개발 .env 에 무엇이 있든 위 fixture 가
+    # MCP_PUBLIC_URL 을 비운다).
     assert any("MCP_PUBLIC_URL" in one for one in body["problems"])
+
+
+def test_발급자를_못_정하면_로그인을_거절하고_진단이_말한다(
+    browser: TestClient,
+    fake_portal: FakePortal,
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """사내 주소를 코드에 두지 않으므로 `PORTAL_ISSUER` · `PORTAL_LAUNCH_URL` · `PUBLIC_URL` 이
+    다 없으면 발급자를 모른다 — 「iss 가 빈 토큰만 받는다」 로 조용히 튕기지 않고 그렇다고
+    말한다."""
+    for key in ("PORTAL_ISSUER", "PORTAL_LAUNCH_URL", "PUBLIC_URL"):
+        monkeypatch.setenv(key, "")
+    get_settings.cache_clear()
+    user = _person(db, workspace)
+    assert _reason(_arrive(browser, fake_portal.mint(user.email))) == portal.INVALID
+    body = client.get("/api/auth/portal-status", headers=admin.headers).json()
+    assert body["issuer"] == ""
+    assert any(one.startswith("발급자(iss)를 정하지 못했습니다") for one in body["problems"])
 
 
 def test_진단은_꺼진_것도_말한다(client: TestClient, admin: Signed, portal_off: None) -> None:
@@ -635,11 +769,23 @@ def test_로그인_화면의_단추_주소는_받을_준비가_됐을_때만_심
         get_settings.cache_clear()
 
 
-def test_비워_둔_발급자와_audience_는_기본값으로_읽는다() -> None:
+def test_비워_둔_발급자와_audience_는_포털_주소와_slug_로_읽는다() -> None:
     """`PORTAL_ISSUER=` 한 줄이 「iss 가 빈 토큰만 받는다」 가 되면 모든 포털 로그인이 확인
-    실패로 튕긴다 — 빈 값은 안 적은 것과 같다. audience 는 slug 다(포털 id = slug 가 권장)."""
+    실패로 튕긴다 — 빈 값은 안 적은 것과 같다. 포털의 기본 iss 는 포털 자기 주소라
+    `PORTAL_LAUNCH_URL`(없으면 `PUBLIC_URL`)의 앞부분으로 읽는다. 둘 다 없으면 SimEngBay
+    가 설치돼 온 포털의 기본값이다(`PORTAL_JWKS_URL` 만 적은 설치가 발급자를 잃지 않게).
+    audience 는 slug 다(포털 id = slug 가 권장)."""
     from app.config import DEFAULT_PORTAL_ISSUER, Settings
 
-    got = Settings(portal_issuer="  ", portal_audience="")
-    assert got.portal_issuer == DEFAULT_PORTAL_ISSUER
+    got = Settings(
+        portal_issuer="  ",
+        portal_audience="",
+        portal_launch_url="https://portal.example.com/launch/sp",
+    )
+    assert got.portal_issuer == "https://portal.example.com"
     assert got.portal_audience == got.app_slug
+    by_public = Settings(portal_issuer="", public_url="https://portal.example.com:8443/sp/")
+    assert by_public.portal_issuer == "https://portal.example.com:8443"
+    assert Settings(portal_issuer="https://iss.example").portal_issuer == "https://iss.example"
+    bare = Settings(portal_issuer="", portal_launch_url="", public_url="")
+    assert bare.portal_issuer == DEFAULT_PORTAL_ISSUER

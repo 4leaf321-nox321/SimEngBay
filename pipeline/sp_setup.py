@@ -4,9 +4,9 @@
 
     python sp_setup.py --work-root "D:\\온톨로지작업" --platform rootdesign \\
                        --server http://<서버>:3030/rootdesign --token spt_... --write-claude
-    python sp_setup.py --platform qings --server http://<서버>:3040/qings --token spt_... \\
-                       --no-install                 # 두 번째 플랫폼 — 앞의 것은 남는다
-    python sp_setup.py --forget qings               # 등록을 뺀다
+    python sp_setup.py --platform simengbay --server http://<서버>:8040/simengbay \\
+                       --token spt_... --no-install  # 두 번째 플랫폼 — 앞의 것은 남는다
+    python sp_setup.py --forget simengbay           # 등록을 뺀다
 
 - **플랫폼은 이름으로 여럿 둔다**(사용자 설정 폴더의 `sp-pipeline/settings.json`). 플랫폼마다
   한 번씩 돌리면 더해진다 — 화면 「내 정보」 의 설치 명령이 그 설치의 이름 · 주소 · 토큰을

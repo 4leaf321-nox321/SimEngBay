@@ -152,9 +152,9 @@ python\python.exe sp_setup.py --work-root "D:\온톨로지작업" --platform roo
 Claude Desktop 의 항목도 하나다(도구가 플랫폼 수만큼 불어나지 않는다).
 
 ```bash
-python sp_setup.py --platform qings --server http://<서버>:3040/qings --token spt_... --no-install
-python sp_setup.py --forget qings                # 등록을 뺀다
-python sp_setup.py --platform qings --server http://<새 주소>/qings --move   # 서버를 옮겼을 때
+python sp_setup.py --platform simengbay --server http://<서버>:8040/simengbay --token spt_... --no-install
+python sp_setup.py --forget simengbay                # 등록을 뺀다
+python sp_setup.py --platform simengbay --server http://<새 주소>/simengbay --move   # 서버를 옮겼을 때
 ```
 
 - **같은 이름 · 다른 주소는 덮지 않는다.** 같은 플랫폼의 개발판 · 운영판은 slug 가 같다 — 덮으면

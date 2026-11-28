@@ -1,0 +1,46 @@
+{
+  "format": "sp-table/1",
+  "title": "CAE 해석 의뢰",
+  "workspace_slug": "<이-그룹의-부서-slug>",
+  "ontology": "cae.json",
+  "source": {
+    "encoding": "auto",
+    "delimiter": ","
+  },
+  "types": [
+    {
+      "type_slug": "cae_analysis_request",
+      "key": {
+        "column": "의뢰번호"
+      },
+      "fields": {
+        "requested_on": {
+          "column": "의뢰일자",
+          "date": true
+        },
+        "requester_team": {
+          "column": "의뢰 부서"
+        },
+        "due_on": {
+          "column": "완료 요구일",
+          "date": true
+        },
+        "part_no": {
+          "column": "부품번호"
+        },
+        "part_name": {
+          "column": "부품명"
+        },
+        "material": {
+          "column": "재질"
+        },
+        "analysis_kind": {
+          "column": "해석 종류"
+        },
+        "load_case": {
+          "column": "하중 조건"
+        }
+      }
+    }
+  ]
+}

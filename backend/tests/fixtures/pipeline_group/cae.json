@@ -1,0 +1,112 @@
+{
+  "groups": [
+    {
+      "slug": "cae",
+      "label": "CAE",
+      "icon": "Wrench",
+      "sort_order": 30
+    }
+  ],
+  "types": [
+    {
+      "slug": "cae_analysis_request",
+      "label": "해석 의뢰",
+      "nav_group_slug": "cae",
+      "icon": "ClipboardList",
+      "kind_class": "record",
+      "key_policy": "required",
+      "key_scope": "global",
+      "description": "설계 쪽이 맡긴 해석 의뢰 한 건. **식별자는 의뢰번호**다 — 같은 건을 다시 올리면 새로 만들지 않고 고친다(upsert). 이름(label)에도 의뢰번호를 적는다.",
+      "list_view": {
+        "columns": [
+          "key",
+          "properties.requested_on",
+          "properties.part_name",
+          "properties.analysis_kind",
+          "properties.due_on"
+        ],
+        "sort": {
+          "field": "properties.requested_on",
+          "dir": "desc"
+        },
+        "filters": [
+          "properties.requester_team",
+          "properties.analysis_kind"
+        ],
+        "search": [
+          "key",
+          "properties.part_no",
+          "properties.part_name"
+        ]
+      },
+      "form_view": {
+        "sections": [
+          {
+            "name": "의뢰",
+            "columns": 3
+          },
+          {
+            "name": "대상",
+            "columns": 3
+          },
+          {
+            "name": "조건",
+            "columns": 2
+          }
+        ]
+      },
+      "properties": [
+        {
+          "key": "requested_on",
+          "label": "의뢰일자",
+          "data_type": "date",
+          "section": "의뢰"
+        },
+        {
+          "key": "requester_team",
+          "label": "의뢰 부서",
+          "data_type": "text",
+          "section": "의뢰"
+        },
+        {
+          "key": "due_on",
+          "label": "완료 요구일",
+          "data_type": "date",
+          "section": "의뢰"
+        },
+        {
+          "key": "part_no",
+          "label": "부품번호",
+          "data_type": "text",
+          "section": "대상"
+        },
+        {
+          "key": "part_name",
+          "label": "부품명",
+          "data_type": "text",
+          "section": "대상"
+        },
+        {
+          "key": "material",
+          "label": "재질",
+          "data_type": "text",
+          "section": "대상"
+        },
+        {
+          "key": "analysis_kind",
+          "label": "해석 종류",
+          "data_type": "text",
+          "section": "조건",
+          "help": "정적 · 모드 · 조화 · 랜덤 진동. 값의 종류가 손에 꼽히고 더 안 늘면 고를 값으로 승격한다."
+        },
+        {
+          "key": "load_case",
+          "label": "하중 조건",
+          "data_type": "text",
+          "section": "조건"
+        }
+      ]
+    }
+  ],
+  "relation_types": []
+}

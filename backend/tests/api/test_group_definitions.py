@@ -5,6 +5,11 @@
 적재**에서야 드러난다 — 그때는 이미 원천을 정제해 놓은 뒤다.
 
 폴더를 통째로 돈다 — 그룹 정의가 하나 더 생겨도 이 시험을 고칠 일이 없다.
+
+SimEngBay 키트에는 SP 의 그룹 자료(QINGS 시장 서비스 데이터 · 그 대응 파일 · 파일럿
+양식)를 싣지 않았다(사용자 결정, 2026-11-29). 그래서 시험이 쓰는 **본보기 그룹**
+(`tests/fixtures/pipeline_group/` — 해석 의뢰, 식별자는 의뢰번호)을 함께 돈다. 키트에 그룹
+정의가 생기면 그것도 함께 돈다.
 """
 
 from __future__ import annotations
@@ -19,7 +24,8 @@ from fastapi.testclient import TestClient
 from tests.api.conftest import Signed
 
 REPO = Path(__file__).resolve().parents[3]
-GROUPS = sorted((REPO / "pipeline" / "groups").glob("*.json"))
+EXAMPLE = Path(__file__).resolve().parents[1] / "fixtures" / "pipeline_group"
+GROUPS = [*sorted((REPO / "pipeline" / "groups").glob("*.json")), EXAMPLE / "cae.json"]
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -67,12 +73,12 @@ def test_그룹_정의는_정말_적용된다(client: TestClient, admin: Signed,
 
 def test_대응_파일이_정의의_칸을_다_덮는다() -> None:
     """원천 표(엑셀)를 옮기는 **대응 파일**과 정의가 갈리면, 적재는 조용히 몇 칸을 빼먹는다 —
-    빠진 칸은 「원천에 없었다」 와 구별되지 않는다. 둘을 여기서 묶어 둔다.
+    빠진 칸은 「원천에 없었다」 와 구별되지 않는다. 둘을 여기서 묶어 둔다(본보기 그룹으로).
     """
-    doc = _load(REPO / "pipeline" / "groups" / "qings.json")
-    table = _load(REPO / "pipeline" / "templates" / "qings-service-case.table.json")
-    one = next(row for row in doc["types"] if row["slug"] == "qings_service_case")
-    mapped = next(row for row in table["types"] if row["type_slug"] == "qings_service_case")
+    table = _load(EXAMPLE / "cae-analysis-request.table.json")
+    doc = _load(EXAMPLE / str(table["ontology"]))
+    one = next(row for row in doc["types"] if row["slug"] == "cae_analysis_request")
+    mapped = next(row for row in table["types"] if row["type_slug"] == "cae_analysis_request")
 
     defined = {prop["key"] for prop in one["properties"]}
     assert set(mapped["fields"]) == defined, set(mapped["fields"]) ^ defined
@@ -80,20 +86,20 @@ def test_대응_파일이_정의의_칸을_다_덮는다() -> None:
     for prop in one["properties"]:
         if prop["data_type"] == "date":
             assert mapped["fields"][prop["key"]].get("date") is True, prop["key"]
-    # 식별자는 접수번호 열에서 온다.
-    assert mapped["key"] == {"column": "접수번호"}
+    # 식별자는 의뢰번호 열에서 온다.
+    assert mapped["key"] == {"column": "의뢰번호"}
 
 
-def test_시장_서비스_데이터는_접수번호를_식별자로_쓴다() -> None:
-    """**접수번호는 속성이 아니라 객체의 식별자(key)다.** 둘 다 두면 같은 값이 두 칸에 들고,
+def test_해석_의뢰는_의뢰번호를_식별자로_쓴다() -> None:
+    """**의뢰번호는 속성이 아니라 객체의 식별자(key)다.** 둘 다 두면 같은 값이 두 칸에 들고,
     그때부터 어느 쪽이 맞는지 말할 수 없다(한쪽만 고쳐진다).
     """
-    doc = _load(REPO / "pipeline" / "groups" / "qings.json")
-    one = next(row for row in doc["types"] if row["slug"] == "qings_service_case")
+    doc = _load(EXAMPLE / "cae.json")
+    one = next(row for row in doc["types"] if row["slug"] == "cae_analysis_request")
     assert one["key_policy"] == "required"
     labels = {prop["label"] for prop in one["properties"]}
-    assert "접수번호" not in labels
-    # 목록의 첫 칸이 식별자다 — 서비스 건을 사람이 그 번호로 부른다.
+    assert "의뢰번호" not in labels
+    # 목록의 첫 칸이 식별자다 — 의뢰를 사람이 그 번호로 부른다.
     assert one["list_view"]["columns"][0] == "key"
     # 폼의 구획과 속성의 구획이 **같은 이름**이어야 한다 — 다르면 그 칸이 폼에서 사라진다.
     sections = {section["name"] for section in one["form_view"]["sections"]}

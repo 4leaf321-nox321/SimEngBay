@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -43,10 +44,29 @@ MANIFEST = "bundle.json"
 ONTOLOGY = "ontology.json"
 OBJECTS_DIR = "objects"
 RELATIONS_DIR = "relations"
+#: 행에 붙이는 **문서 본문**(마크다운) —
+#: `"_documents": {"<문서 칸 키>": "documents/<파일>.md"}`. 경로는 실행 폴더 기준이고, 보낼
+#: 때 본문을 읽어 묶음의 `documents` 에 싣는다(플랫폼이 그 객체의 문서 칸에 판을 하나 올려
+#: 쓴다). 객체는 식별자(`key`)로 찾는다.
+DOCUMENTS_KEY = "_documents"
+DOCUMENTS_DIR = "documents"
+DOCUMENT_SUFFIXES = (".md", ".markdown", ".txt")
+DOCUMENT_MAX_CHARS = 1_000_000
 TOMBSTONES = "tombstones.json"
 UNRESOLVED = "unresolved.json"
 PREVIEW = "preview.json"
+#: 앞선 미리 보기들 — 같은 실행을 다시 미리 보면 `preview.json` 은 마지막 것만 남는다. 앞의
+#: 잡을 화면에서 이미 적용했는지 물으려면 그 잡들을 기억해야 한다.
+PREVIEWS = "previews.json"
 APPLIED = "applied.json"
+#: 쓰지 않기로 한 실행 — 작업 상태의 할 일에서 뺀다(`run_close`).
+CLOSED = "closed.json"
+#: 적용이 거절된 마지막 결과 — 잠그지 않고 까닭만 남긴다(다시 미리 보고 적용).
+APPLY_FAILED = "apply_failed.json"
+#: **넣었는데 끝을 못 본 적용** — 플랫폼이 받았고(202) 아직 대기열 · 도는 중이거나, 기다리는
+#: 사이 상태를 묻지 못했다. 거절이 아니다: 적용 작업의 번호를 두고 `work_status` · 다음
+#: `run_apply` 가 다시 물어 `applied.json`(끝남) · `apply_failed.json`(실패)으로 옮긴다.
+APPLYING = "applying.json"
 
 #: 감사 기록에 남는 통로 이름 — 사람이 화면에서 넣은 것과 가른다.
 CLIENT = "sp-pipeline"
@@ -215,6 +235,24 @@ RELATION_FIELDS = ("src", "relation", "dst", "evidence_note", "properties")
 #: 이보다 낮은 확신도의 행은 넣지 않는다 — 모델링 규약 5장. unresolved.json 으로 간다.
 LOW_CONFIDENCE = 0.7
 ONTOLOGY_KEYS = {"groups", "interfaces", "types", "relation_types"}
+#: **객체 행의 플랫폼 칸** — 플랫폼 일괄 입력의 고정 열(`objects/bulk.FIXED_COLUMNS`)과 같다.
+#: 같은 키로 속성을 정의하면 행의 그 칸은 속성이 아니라 이것으로 읽힌다 — `status` 칸에 업무
+#: 상태를 적으면 플랫폼은 수명(active · deprecated)으로 읽어 행마다 거절한다(실측: 검사는 오류
+#: 0 으로 통과하고 미리 보기에서 463행이 막혔다).
+RESERVED_ROW_KEYS = (
+    "id",
+    "key",
+    "label",
+    "description",
+    "aliases",
+    "status",
+    "valid_from_year",
+    "valid_to_year",
+    "renamed_from",
+    "previous_keys",
+)
+#: 객체의 수명 — 행의 `status` 가 받는 값.
+LIFECYCLE = ("active", "deprecated")
 
 #: 대량 적재(백필)에 켜는 칸들 — `bundle.json` 의 `backfill` 에 적거나 `--backfill` 로 켠다.
 #:
@@ -241,6 +279,150 @@ BUNDLE_OPTIONS = {
 #: (method, url, headers, body) -> (status, json). 시험이 갈아 끼운다.
 Sender = Callable[[str, str, dict[str, str], bytes | None], tuple[int, Any]]
 
+#: 플랫폼의 slug 규칙 — 백엔드 `ontology/services.SLUG_RE`(타입 · 관계 종류 · 묶음)와 같다.
+#: 키트는 slug 로 **파일 이름과 주소의 한 마디**를 만든다. 대응 파일의 `"type_slug":
+#: "../../../../<어디든>/claude_desktop_config"` 가 작업 폴더 밖의 JSON 을 덮었다 — 플랫폼이
+#: 받지 않을 꼴은 키트가 먼저 막는다. (`fullmatch` 로 본다 — `$` 는 끝의 줄바꿈을 지나친다.)
+SLUG_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+#: 속성 키 — 백엔드 `KEY_RE`. 문서 속성의 키가 주소의 한 마디가 된다.
+KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+
+
+def require_slug(value: Any, what: str) -> str:
+    """플랫폼 slug 꼴의 값만 — 아니면 무엇이 틀렸는지 말하고 멈춘다."""
+    if not isinstance(value, str) or not SLUG_RE.fullmatch(value):
+        raise Stop(
+            f"{what} {value!r} 는 플랫폼의 slug 꼴이 아닙니다 — 소문자로 시작하는 영문 · "
+            "숫자 · 밑줄 32자 이내(예: model_spec)"
+        )
+    return value
+
+
+def require_key(value: Any, what: str) -> str:
+    """플랫폼 속성 키 꼴의 값만."""
+    if not isinstance(value, str) or not KEY_RE.fullmatch(value):
+        raise Stop(
+            f"{what} {value!r} 는 플랫폼의 속성 키 꼴이 아닙니다 — 소문자로 시작하는 영문 · "
+            "숫자 · 밑줄 48자 이내"
+        )
+    return value
+
+
+def api_path(*segments: Any) -> str:
+    """플랫폼 주소의 경로 — **마디마다 감싸서**(`quote(…, safe="")`) 잇는다.
+
+    값을 f-문자열로 그대로 이으면 값 속의 `/` · `?` · `#` 이 주소의 다른 자리가 된다:
+    `documents/{key}` 의 키가 `x?y` 면 질의가, `../..` 면 다른 경로가 된다(플랫폼 MCP 도 같은
+    것을 고쳤다, ADR 0102 §5). `.` · `..` 는 감싸도 그대로라 여기서 거절한다."""
+    parts: list[str] = []
+    for one in segments:
+        text = str(one)
+        if text in ("", ".", ".."):
+            raise Stop(f"주소의 한 마디가 비었거나 {text!r} 입니다 — 값을 확인하세요")
+        parts.append("/" + urllib.parse.quote(text, safe=""))
+    return "".join(parts)
+
+
+def api_url(server: str, path: str, params: dict[str, Any] | None = None) -> str:
+    """주소 + 질의. **질의는 `params` 로만** 붙인다(`urlencode`) — 경로에 `?` 를 이어 쓰면 값이
+    질의의 다른 칸(`&apply=true`)이 될 수 있다."""
+    if "?" in path or "#" in path:
+        raise Stop(f"경로에 질의 · 조각을 잇지 않습니다(params 로): {path!r}")
+    query = f"?{urllib.parse.urlencode(params)}" if params else ""
+    return f"{server.rstrip('/')}{path}{query}"
+
+
+#: 주소 어디에도 있으면 안 되는 글자 — 제어 문자 · 빈칸, `\`(Windows 꼴 구분자 — 중계가 `/`
+#: 로 읽는다), `#`(그 뒤가 조각이 되어 서버에 안 간다 — 꼬리를 잘라 다른 길이 된다).
+_URL_BAD = re.compile(r"[\x00-\x20\x7f\\#]")
+#: 경로에 있으면 안 되는 감싼 글자 — `.` · `/` · `\`. 키트의 값(slug · 키 · uuid)에는 이것이
+#: 들 일이 없고, 중계 · 서버가 풀어 읽으면 `..` · 구분자가 된다.
+_PATH_ESCAPES = ("%2e", "%2f", "%5c")
+
+
+def check_url(url: str) -> str:
+    """**키트가 보내는 모든 요청이 지나는 마지막 검사** — 주소가 다른 자리를 가리키면 보내지
+    않는다. 주소를 만드는 자리마다 감싸는 것(`api_path`)이 먼저고, 이것은 그 하나를 빠뜨린
+    날을 위한 것이다."""
+    parts = urllib.parse.urlsplit(url)
+    bad = _URL_BAD.search(url)
+    segments = parts.path.split("/")
+    lowered = parts.path.lower()
+    why = ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        why = "http · https 주소가 아님"
+    elif bad:
+        why = f"{bad.group(0)!r} 가 들어 있음"
+    elif any(one in (".", "..") for one in segments):
+        why = "`.` · `..` 마디"
+    elif any(one in lowered for one in _PATH_ESCAPES):
+        why = "감싼 `.` · `/` · `\\`(%2e · %2f · %5c)"
+    if why:
+        raise Stop(
+            f"주소가 다른 자리를 가리킬 수 있어 보내지 않았습니다({why}): "
+            f"{parts.path[:200]!r} — 값(slug · 키 · 번호)을 확인하세요"
+        )
+    return url
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """(scheme, 호스트, 포트) — 포트를 안 적었으면 그 scheme 의 기본 포트."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return (
+        scheme,
+        (parts.hostname or "").lower(),
+        port or {"http": 80, "https": 443}.get(scheme),
+    )
+
+
+def _shown_origin(url: str) -> str:
+    scheme, host, port = _origin(url)
+    return f"{scheme}://{host}" + (f":{port}" if port not in (None, 80, 443) else "")
+
+
+def _redirected(here: str, there: str, code: int) -> str:
+    return (
+        f"다른 주소로 넘겨져 멈췄습니다({code} → {_shown_origin(there)}) — 포털 로그인이 "
+        "끝났을 수 있습니다. 토큰은 그 주소로 보내지 않았습니다. 브라우저로 그 플랫폼에 다시 "
+        f"로그인한 뒤 다시 하세요. 늘 그렇다면 등록한 주소({_shown_origin(here)})가 플랫폼의 "
+        "주소가 맞는지(http · https · 포트까지) 확인하세요."
+    )
+
+
+class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """**다른 곳(scheme · 호스트 · 포트)으로 넘기는 답은 따라가지 않는다** — 토큰이 그리로
+    가지 않게.
+
+    urllib 의 기본 처리는 넘겨진 곳에 머리글을 그대로 싣는다 — `Authorization: Bearer
+    <토큰>` 까지. 포털(HWAX) 뒤의 플랫폼은 포털 세션이 끝나면 다른 호스트의 로그인(인증
+    서버)으로 넘기고, 키트의 토큰은 만료가 없다. 같은 곳 안에서 넘기는 것(`/x/` → `/x`)만
+    따른다."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if _origin(newurl) != _origin(req.full_url):
+            with contextlib.suppress(Exception):
+                fp.close()
+            raise Stop(_redirected(req.full_url, newurl, code))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+#: 키트의 HTTP — 기본 처리기 그대로에 넘김만 바꾼 것(`urlopen` 의 전역 opener 는 건드리지
+#: 않는다).
+_OPENER = urllib.request.build_opener(_SameOriginRedirects)
+
 
 def _urllib_send(
     method: str,
@@ -249,17 +431,40 @@ def _urllib_send(
     body: bytes | None,
     timeout: float = 600,
 ) -> tuple[int, Any]:
-    request = urllib.request.Request(url, data=body, method=method, headers=headers)
+    request = urllib.request.Request(check_url(url), data=body, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read() or b"null")
+        with _OPENER.open(request, timeout=timeout) as response:
+            status, raw = response.status, response.read()
+            kind = str(response.headers.get("Content-Type") or "")
     except urllib.error.HTTPError as failure:
         raw = failure.read()
         try:
             return failure.code, json.loads(raw or b"null")
         except ValueError:
             text = raw.decode("utf-8", errors="replace")
-            return failure.code, {"error": {"message": text}}
+            return failure.code, {"error": {"message": text[:500]}}
+    try:
+        return status, json.loads(raw or b"null")
+    except ValueError:
+        # **2xx 인데 JSON 이 아니다** — 대개 포털(HWAX)의 로그인 화면(HTML)이다: 포털 세션이
+        # 끝나면 포털이 플랫폼 대신 로그인 쪽을 200 으로 준다. 그대로 두면 사람은
+        # 「Expecting value: line 1 column 1」 만 보고 무엇을 고칠지 모른다(0.4.107 점검).
+        raise Stop(_not_json(url, status, kind, raw)) from None
+
+
+def _not_json(url: str, status: int, kind: str, raw: bytes) -> str:
+    head = raw[:400].decode("utf-8", errors="replace").lower()
+    page = "html" in kind.lower() or "<html" in head or "<!doctype" in head
+    where = url.split("?", 1)[0]
+    said = f"{status}" + (f" · {kind.split(';')[0]}" if kind else "")
+    return f"플랫폼이 JSON 이 아닌 답을 보냈습니다({said}): {where} — " + (
+        "로그인 화면(HTML)으로 보입니다. 포털(HWAX) 뒤의 플랫폼이면 포털의 로그인이 끝났을 "
+        "수 있습니다 — 브라우저로 그 플랫폼에 다시 로그인한 뒤 다시 하세요. 등록한 주소가 "
+        "플랫폼의 주소가 맞는지도 확인하세요."
+        if page
+        else "등록한 주소가 플랫폼의 주소가 맞는지, 사이의 중계(포털 · 프록시)가 답을 바꾸지 "
+        "않는지 확인하세요."
+    )
 
 
 SEND: Sender = _urllib_send
@@ -367,6 +572,230 @@ def load(path: Path) -> Run:
     return run
 
 
+# --------------------------------------------------------------------------
+# 문서 본문 — 행에 붙인 마크다운 · 이름 · 전화 검사
+# --------------------------------------------------------------------------
+
+#: 전화 · 메일 · 주민등록번호 꼴 — 본문에 있으면 **오류**(가리거나 빼고 보낸다). 번호는 국내
+#: 앞자리(0 으로 시작, 국제 표기는 +82)만 본다 — 「18-2024-0012」 같은 문서 · 시험 번호가
+#: 전화로 막혔다(0.4.106).
+PHONE = re.compile(
+    r"(?<![\d-])(?:\+82[-.\s]?(?:1[016789]|[2-6]\d?|70)|\(?0(?:1[016789]|2|[3-6]\d|70|50\d)\)?)"
+    r"[-.\s)]\s?\d{3,4}[-.\s]\d{4}(?![\d-])"
+    r"|(?<!\d)01[016789]\d{7,8}(?!\d)"
+)
+#: 끝이 글자 도메인(.com · .kr …)인 것만 — 「react@18.3.1」 같은 판 표기는 메일이 아니다.
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?![\w-])")
+#: 앞 여섯이 날짜(YYMMDD)이고 뒤 첫 자리가 1 ~ 8 인 13자리. 가운데 줄표가 있거나 검증
+#: 숫자가 맞으면 오류, 줄표 없이 붙은 13자리는 검증 숫자가 안 맞으면 **경고** — 바코드 ·
+#: 밀리초 시각 · 일련번호도 13자리다(2020-10 뒤 새 번호는 검증 숫자가 없어 경고로 남는다).
+RESIDENT = re.compile(r"(?<![\d-])(\d{2})(\d{2})(\d{2})([-\s]?)([1-8])(\d{6})(?![\d-])")
+_RESIDENT_WEIGHTS = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
+
+
+def _resident_kind(found: re.Match[str]) -> str:
+    """「error」 · 「warning」 · 「」(주민등록번호가 아님)."""
+    _year, month, day, joint, first, rest = found.groups()
+    if not (1 <= int(month) <= 12 and 1 <= int(day) <= 31):
+        return ""
+    if joint:
+        return "error"
+    digits = [int(one) for one in f"{found.group(1)}{month}{day}{first}{rest}"]
+    # 바코드(EAN-13 — 국내 상품은 880 으로 시작해 날짜처럼 읽힌다)의 검증 숫자가 맞으면 경고만.
+    barcode = (10 - sum(d * (3 if i % 2 else 1) for i, d in enumerate(digits[:12])) % 10) % 10
+    if barcode == digits[12]:
+        return "warning"
+    check = (
+        11 - sum(a * b for a, b in zip(digits[:12], _RESIDENT_WEIGHTS, strict=True)) % 11
+    ) % 10
+    return "error" if check == digits[12] else "warning"
+
+
+#: 사람 이름 꼴 — 직함이 붙은 이름 · 「담당: 홍길동」. 짐작이라 **경고**(사람에게 묻는다).
+PERSON = re.compile(
+    r"(?<![가-힣])[가-힣]{2,4}\s?(?:님|씨|책임|선임|수석|과장|대리|부장|차장|팀장|사원|주임|"
+    # 직함 뒤에는 조사가 붙는다(「김철수 책임이」) — 뒤를 막지 않는다. 짐작이라 경고뿐이다.
+    r"매니저|연구원|위원|교수|박사)"
+    r"|(?:이름|성명|담당자?|작성자|연락처)\s*[:\uff1a]\s*[가-힣]{2,4}(?![가-힣])"
+)
+
+
+def _masked(text: str) -> str:
+    """보고서에 싣는 꼴 — 앞 셋만 두고 가린다(보고서는 사내 밖으로 옮겨진다)."""
+    shown = text.strip()
+    return shown[:3] + "*" * max(0, len(shown) - 3)
+
+
+def personal_info(body: str) -> tuple[list[str], list[str]]:
+    """(오류, 경고) — 전화 · 메일 · 주민등록번호는 오류, 사람 이름 꼴은 경고. 줄 번호와 가린
+    값만 적는다."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for number, line in enumerate(body.splitlines(), start=1):
+        for what, pattern, out in (
+            ("전화번호", PHONE, errors),
+            ("메일 주소", EMAIL, errors),
+            ("사람 이름 꼴", PERSON, warnings),
+        ):
+            for found in pattern.finditer(line):
+                out.append(f"{number}줄 {what} {_masked(found.group(0))}")
+        for found in RESIDENT.finditer(line):
+            kind = _resident_kind(found)
+            if kind == "error":
+                errors.append(f"{number}줄 주민등록번호 꼴 {_masked(found.group(0))}")
+            elif kind == "warning":
+                warnings.append(
+                    f"{number}줄 주민등록번호일 수 있는 13자리 {_masked(found.group(0))} — "
+                    "바코드 · "
+                    "일련번호면 그대로 둔다"
+                )
+    return errors, warnings
+
+
+def nul_line(body: str) -> int:
+    """본문에 NUL(`\\x00`)이 있으면 그 줄 번호(1부터), 없으면 0. PostgreSQL 의 글자 칸은 NUL
+    을 못 담는다 — 키트를 지나 플랫폼의 적용 묶음에서야 DataError 로 통째로 멈췄다(0.4.107
+    점검)."""
+    at = body.find("\x00")
+    return body.count("\n", 0, at) + 1 if at >= 0 else 0
+
+
+@dataclass
+class Document:
+    """보낼 문서 본문 하나 — 행에 붙인 파일에서 읽었다."""
+
+    where: str
+    type_slug: str
+    key: str
+    property: str
+    path: str
+    body: str | None
+    problem: str = ""
+    workspace_slug: str | None = None
+
+
+def documents_of(run: Run) -> list[Document]:
+    """행마다 붙인 본문 파일 — 읽지 못한 것은 `problem` 에 까닭(검사가 오류로 올린다)."""
+    out: list[Document] = []
+    for batch in run.objects:
+        for index, row in enumerate(batch.rows, start=1):
+            if not isinstance(row, dict) or DOCUMENTS_KEY not in row:
+                continue
+            where = f"{batch.file} {index}행"
+            attached = row[DOCUMENTS_KEY]
+            key = str(row.get("key") or "").strip()
+            if not isinstance(attached, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in attached.items()
+            ):
+                out.append(
+                    Document(
+                        where,
+                        batch.type_slug,
+                        key,
+                        "",
+                        "",
+                        None,
+                        f'{DOCUMENTS_KEY} 는 {{"문서 칸 키": "documents/파일.md"}} '
+                        "이어야 합니다",
+                    )
+                )
+                continue
+            for prop, relative in attached.items():
+                doc = Document(
+                    where,
+                    batch.type_slug,
+                    key,
+                    prop,
+                    relative,
+                    None,
+                    workspace_slug=batch.workspace_slug,
+                )
+                out.append(doc)
+                if not key:
+                    doc.problem = "문서 본문을 붙이려면 식별자(key)가 있어야 합니다"
+                    continue
+                path = (run.path / relative).resolve()
+                if run.path.resolve() not in path.parents:
+                    doc.problem = f"실행 폴더 밖의 파일입니다: {relative}"
+                    continue
+                if path.suffix.lower() not in DOCUMENT_SUFFIXES:
+                    doc.problem = f"마크다운(.md)이 아닙니다: {relative}"
+                    continue
+                try:
+                    body = path.read_text(encoding="utf-8-sig")
+                except FileNotFoundError:
+                    doc.problem = f"파일이 없습니다: {relative}"
+                    continue
+                except (OSError, UnicodeDecodeError) as failure:
+                    doc.problem = f"읽을 수 없습니다({relative}): {failure}"
+                    continue
+                if len(body) > DOCUMENT_MAX_CHARS:
+                    doc.problem = (
+                        f"본문이 {len(body):,}자입니다 — {DOCUMENT_MAX_CHARS:,}자까지"
+                        f"({relative})"
+                    )
+                    continue
+                nul = nul_line(body)
+                if nul:
+                    doc.problem = (
+                        f"본문 {nul}번째 줄에 NUL 문자(\\x00)가 있습니다 — 플랫폼이 저장하지 "
+                        f"못해 적용 전체가 멈춥니다. 지우고 보낸다({relative})"
+                    )
+                    continue
+                doc.body = body
+    return out
+
+
+def _check_documents(run: Run, report: Report) -> None:
+    """붙인 본문 — 파일 · 식별자 · 문서 칸(실행 폴더의 정의가 말하면)과 **이름 · 전화**."""
+    kinds: dict[str, dict[str, str]] = {
+        str(one.get("slug")): {
+            str(prop.get("key")): str(prop.get("data_type") or "")
+            for prop in one.get("properties") or []
+            if isinstance(prop, dict)
+        }
+        for one in ((run.ontology or {}).get("types") or [])
+        if isinstance(one, dict)
+    }
+    seen: dict[tuple[str, str, str, str], str] = {}
+    for doc in documents_of(run):
+        label = f"{doc.where} 문서 {doc.property or '?'}"
+        if doc.problem:
+            report.errors.append(f"{label}: {doc.problem}")
+            continue
+        mark = (doc.type_slug, doc.workspace_slug or "", doc.key, doc.property)
+        if mark in seen:
+            report.errors.append(
+                f"{label}: {seen[mark]} 과 같은 객체 · 문서 칸입니다 — 본문은 하나만 붙인다"
+            )
+            continue
+        seen[mark] = doc.where
+        props = kinds.get(doc.type_slug)
+        if props is not None and props.get(doc.property) not in (None, "document"):
+            report.errors.append(
+                f"{label}: {doc.type_slug}.{doc.property} 는 문서 칸이 아닙니다"
+                f"({props[doc.property]}) — data_type 이 document 인 칸에만 본문을 붙입니다"
+            )
+        elif props is not None and doc.property not in props:
+            report.warnings.append(
+                f"{label}: 실행 폴더의 정의에 {doc.type_slug}.{doc.property} 가 없습니다 — "
+                "플랫폼에 그 문서 칸이 있어야 합니다(미리 보기가 확인한다)"
+            )
+        found, maybe = personal_info(doc.body or "")
+        if found:
+            shown = " · ".join(found[:5]) + (f" 외 {len(found) - 5}" if len(found) > 5 else "")
+            report.errors.append(
+                f"{label}({doc.path}): 개인 정보 꼴 {len(found)}곳 — {shown}. 가리거나 빼고 "
+                "보낸다(문서는 판으로 남아 지워도 옛 판에 남는다)"
+            )
+        if maybe:
+            shown = " · ".join(maybe[:5]) + (f" 외 {len(maybe) - 5}" if len(maybe) > 5 else "")
+            report.warnings.append(
+                f"{label}({doc.path}): 확인할 꼴 {len(maybe)}곳 — {shown}. 실은 사람 이름 · "
+                "주민등록번호면 직함 · 역할로 바꾸거나 빼고, 아니면 사람에게 확인받는다"
+            )
+
+
 def _clean(row: dict[str, Any]) -> dict[str, Any]:
     """`_` 로 시작하는 칸(출처 · 확신도 · 메모)은 **플랫폼에 안 보낸다.**
 
@@ -401,6 +830,20 @@ def payload(run: Run) -> dict[str, Any]:
             for one in run.relations
         ],
     }
+    attached = [
+        {
+            "type_slug": one.type_slug,
+            "key": one.key,
+            "property": one.property,
+            "body": one.body,
+        }
+        # 부서 범위 식별자 타입이면 어느 부서의 것인지 — 객체 묶음의 부서를 그대로.
+        | ({"workspace_slug": one.workspace_slug} if one.workspace_slug else {})
+        for one in documents_of(run)
+        if one.body is not None and not one.problem
+    ]
+    if attached:
+        body["documents"] = attached
     if run.tombstones:
         body["tombstones"] = run.tombstones
     source = str(run.manifest.get("source") or "").strip()
@@ -446,7 +889,14 @@ class Report:
     warnings: list[str] = field(default_factory=list)
 
 
-def validate(run: Run, *, allow_unresolved: bool = False) -> Report:
+#: (타입, 식별자들) → 플랫폼에 **이미 있는** 식별자 — 이름이 빈 행이 있는 객체를 고치는
+#: 것인지 가른다. 플랫폼에 안 물으면 None.
+KnownKeys = Callable[[str, list[str]], set[str]]
+
+
+def validate(
+    run: Run, *, allow_unresolved: bool = False, known: KnownKeys | None = None
+) -> Report:
     report = Report(errors=list(run.problems))
     if run.manifest:
         try:
@@ -465,6 +915,20 @@ def validate(run: Run, *, allow_unresolved: bool = False) -> Report:
         for index, one in enumerate(run.ontology.get("types") or [], start=1):
             if not isinstance(one, dict) or not one.get("slug") or not one.get("label"):
                 report.errors.append(f"{ONTOLOGY}: types[{index}] 에 slug · label 이 없습니다")
+                continue
+            for prop in one.get("properties") or []:
+                key = str(prop.get("key") or "") if isinstance(prop, dict) else ""
+                if key in RESERVED_ROW_KEYS:
+                    report.errors.append(
+                        f"{ONTOLOGY}: {one['slug']} 의 속성 키 {key!r} 는 객체 행의 플랫폼 "
+                        f"칸과 겹칩니다 — 행의 {key!r} 는 속성이 아니라 플랫폼 칸으로 읽힙니다"
+                        + (
+                            "(수명: active · deprecated). 업무 상태면 다른 키로"
+                            "(예: work_status)"
+                            if key == "status"
+                            else ". 다른 키로"
+                        )
+                    )
 
     if run.ontology is None and not run.objects and not run.relations:
         report.errors.append(
@@ -481,11 +945,25 @@ def validate(run: Run, *, allow_unresolved: bool = False) -> Report:
                 " (시스템 관리자만)"
             )
         seen = keys.setdefault(batch.type_slug, {})
+        nameless: list[tuple[int, str]] = []
+        lifecycle: list[int] = []
+        years: list[int] = []
         for index, row in enumerate(batch.rows, start=1):
             if not isinstance(row, dict):
                 continue
-            if not row.get("label") and not row.get("key"):
-                report.errors.append(f"{batch.file} {index}행: label 도 key 도 없습니다")
+            if not str(row.get("label") or "").strip():
+                if not str(row.get("key") or "").strip():
+                    report.errors.append(f"{batch.file} {index}행: label 도 key 도 없습니다")
+                else:
+                    nameless.append((index, str(row["key"]).strip()))
+            status = row.get("status")
+            if status not in (None, "") and str(status).strip() not in LIFECYCLE:
+                lifecycle.append(index)
+            for name in ("valid_from_year", "valid_to_year"):
+                raw = row.get(name)
+                if raw not in (None, "") and not str(raw).strip().lstrip("-").isdigit():
+                    years.append(index)
+                    break
             key = str(row.get("key") or "").strip()
             if key:
                 where = f"{batch.file} {index}행"
@@ -495,6 +973,36 @@ def validate(run: Run, *, allow_unresolved: bool = False) -> Report:
                     )
                 else:
                     seen[key] = where
+        if lifecycle:
+            report.errors.append(
+                f"{batch.file}: status 가 플랫폼의 수명 칸(active · deprecated)이 아닌 행 "
+                f"{len(lifecycle)}개({_rows(lifecycle)}행) — 행의 status 는 수명으로 "
+                "읽힙니다. 업무 상태면 다른 칸 키로(예: work_status)"
+            )
+        if years:
+            report.errors.append(
+                f"{batch.file}: valid_from_year · valid_to_year 가 연도(숫자)가 아닌 행 "
+                f"{len(years)}개({_rows(years)}행)"
+            )
+        if nameless:
+            # 플랫폼에 이미 있는 식별자면 그 객체를 고치는 행이다 — 이름 없이도 된다.
+            existing = (
+                known(batch.type_slug, [key for _index, key in nameless])
+                if known is not None
+                else set()
+            )
+            missing = [index for index, key in nameless if key not in existing]
+            if missing:
+                report.errors.append(
+                    f"{batch.file}: label(이름)이 빈 행 {len(missing)}개"
+                    f"({_rows(missing)}행) — 새로 만드는 객체는 이름이 있어야 합니다"
+                    + (
+                        ""
+                        if known is not None
+                        else ". 이미 있는 객체를 고치는 행이면 플랫폼에 묻는 검사로 다시 "
+                        "(run_validate ask_platform=true)"
+                    )
+                )
 
     for batch in run.relations:
         _check_rows(batch, report, max_rows=MAX_ROWS, received=received)
@@ -528,6 +1036,8 @@ def validate(run: Run, *, allow_unresolved: bool = False) -> Report:
                 f"{batch.file}: 근거(evidence_note)가 없는 관계 {no_evidence}줄"
                 " — 왜 이었는지 남지 않습니다"
             )
+
+    _check_documents(run, report)
 
     if run.unresolved:
         message = f"{UNRESOLVED}: 미해결 {len(run.unresolved)}건 — 사람이 판단한 뒤 비우세요"
@@ -596,6 +1106,27 @@ class Stop(Exception):
     """사람에게 말하고 멈출 일."""
 
 
+class Pending(Stop):
+    """플랫폼이 작업을 **받았는데 끝을 못 봤다** — 대기열에 오래 있거나(워커가 밤 계산 등으로
+    바쁨 · 꺼짐), 기다리는 사이 상태를 묻지 못했다. **거절이 아니다**: 작업은 플랫폼에 남아
+    워커가 집으면 그대로 돈다. 미리 보기 · 받기에서는 여느 멈춤과 같고, 적용에서는 「거절됨」
+    으로 적지 않고 그 작업의 번호를 둔다(`APPLYING`)."""
+
+    def __init__(self, message: str, job_id: str = "") -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+def job_uuid(value: Any, what: str = "작업 번호") -> str:
+    """작업 · 판의 번호 — **uuid 꼴만**, 표준 꼴(소문자 · 줄표)로. 주소에 넣는 번호는 모두
+    여기를 거친다: `run_undo(run_id="<uuid>/undo?apply=true#")` 처럼 번호 자리에 주소를 이어
+    붙이면 계획만 볼 자리에서 되돌리기가 곧장 적용됐다(0.4.107 점검)."""
+    try:
+        return str(uuid.UUID(str(value or "").strip()))
+    except ValueError:
+        raise Stop(f"{what}가 아닙니다: {value!r} — uuid 꼴이어야 합니다") from None
+
+
 def _post_bundle(server: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
     """묶음을 보내고 **작업이 끝날 때까지 기다린다.**
 
@@ -609,7 +1140,7 @@ def _post_bundle(server: str, token: str, body: dict[str, Any]) -> dict[str, Any
         "X-Client": CLIENT,
     }
     raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    url = f"{server.rstrip('/')}/api/bundles/import"
+    url = api_url(server, "/api/bundles/import")
     status, answer = _send(server, "POST", url, headers, raw, who="플랫폼")
     if status != 202:
         _refused("플랫폼", status, answer)
@@ -619,6 +1150,22 @@ def _post_bundle(server: str, token: str, body: dict[str, Any]) -> dict[str, Any
         raise Stop(f"플랫폼 응답을 읽을 수 없습니다: {job!r}")
     # 작업 번호를 함께 — 미리 본 계획을 그 플랫폼 화면 「작업」 에서 열어 적용하는 길이다.
     return {**result, "job_id": str(job.get("id") or "")}
+
+
+def _transmit(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    *,
+    timeout: float | None = None,
+) -> tuple[int, Any]:
+    """**플랫폼 · 허브로 가는 요청이 모두 지나는 한 곳** — 주소를 마지막으로 보고(`check_url`)
+    보낸다. `SEND` 를 직접 부르지 않는다(시험이 갈아 끼운 가짜도 이 검사를 거치게)."""
+    check_url(url)
+    if timeout is not None and SEND is _urllib_send:
+        return _urllib_send(method, url, headers, body, timeout=timeout)
+    return SEND(method, url, headers, body)
 
 
 def _send(
@@ -631,7 +1178,7 @@ def _send(
     who: str,
 ) -> tuple[int, Any]:
     try:
-        return SEND(method, url, headers, body)
+        return _transmit(method, url, headers, body)
     except (urllib.error.URLError, OSError) as failure:
         # **닿지 않은 것과 거절당한 것을 가른다.** 트레이스백을 보여 주면 사람은 무엇을
         # 고칠지(주소 · 서버가 떠 있나 · 사내망) 모른다.
@@ -654,16 +1201,25 @@ def _wait_job(server: str, token: str, job: Any, *, who: str = "플랫폼") -> d
     않는다."""
     if not isinstance(job, dict) or not job.get("id"):
         raise Stop(f"{who}이 작업을 돌려주지 않았습니다: {job!r}")
+    job_id = job_uuid(job["id"])
     headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
-    url = f"{server.rstrip('/')}/api/jobs/{job['id']}"
+    url = api_url(server, api_path("api", "jobs", job_id))
     shown = ""
     queued_for = 0.0
     while True:
-        status, current = _send(server, "GET", url, headers, None, who=who)
-        if status != 200:
-            _refused(who, status, current)
-        if not isinstance(current, dict):
-            raise Stop(f"{who} 응답을 읽을 수 없습니다: {current!r}")
+        try:
+            status, current = _send(server, "GET", url, headers, None, who=who)
+            if status != 200:
+                _refused(who, status, current)
+            if not isinstance(current, dict):
+                raise Stop(f"{who} 응답을 읽을 수 없습니다: {current!r}")
+        except Stop as failure:
+            # **받은 작업의 상태를 못 물은 것은 거절이 아니다** — 작업은 플랫폼에 남아 돈다.
+            raise Pending(
+                f"{who}의 작업(<{job_id}>)이 끝났는지 묻지 못했습니다 — {failure}. 작업은 "
+                f"{who}에 남아 있습니다(받아들여졌습니다).",
+                job_id,
+            ) from failure
         state = str(current.get("status"))
         progress = current.get("progress") or {}
         line = (
@@ -681,19 +1237,28 @@ def _wait_job(server: str, token: str, job: Any, *, who: str = "플랫폼") -> d
             )
         queued_for = queued_for + POLL_SECONDS if state == "queued" else 0.0
         if queued_for >= QUEUED_LIMIT_SECONDS:
-            raise Stop(
-                f"{who}의 작업(<{job['id']}>)을 {int(queued_for)}초 동안 아무도 집어 가지 "
-                "않았습니다 — 작업 워커가 꺼져 있는 것 같습니다. 운영자에게 "
-                "'systemctl status <slug>-worker' 를 확인해 달라고 하세요. "
-                "묶음은 서버에 남아 있으니 워커가 살아나면 그대로 이어집니다."
+            raise Pending(
+                f"{who}의 작업(<{job_id}>)을 {int(queued_for)}초 동안 아무도 집어 가지 "
+                "않았습니다 — 작업 워커가 다른 일(밤 계산 등)로 바쁘거나 꺼져 있습니다. "
+                "오래 그대로면 운영자에게 'systemctl status <slug>-worker' 를 확인해 달라고 "
+                "하세요. 작업은 서버에 남아 있으니 워커가 집으면 그대로 이어집니다.",
+                job_id,
             )
         WAIT(POLL_SECONDS)
 
 
-def _get_json(server: str, token: str, path: str, *, who: str = "허브") -> Any:
+def _get_json(
+    server: str,
+    token: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    who: str = "허브",
+) -> Any:
+    """`path` 는 `api_path(…)`(또는 값이 없는 고정 경로), 질의는 `params` 로."""
     headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
     status, answer = _send(
-        server, "GET", f"{server.rstrip('/')}{path}", headers, None, who=who
+        server, "GET", api_url(server, path, params), headers, None, who=who
     )
     if status != 200:
         _refused(who, status, answer)
@@ -705,25 +1270,218 @@ def _get_json(server: str, token: str, path: str, *, who: str = "허브") -> Any
 PROBE_SECONDS = 5.0
 
 
-def plan_applied(server: str, token: str, job_id: str) -> bool | None:
-    """그 계획을 **화면(또는 어디서든) 적용했나** — 플랫폼의 `applied_by` 로. 못 닿으면 None.
+def _probe_job(server: str, token: str, job_id: str) -> tuple[int, Any] | None:
+    """작업 하나를 **묻기만** — 짧게 기다리고, 못 닿으면(포털의 로그인 화면 포함) None."""
+    headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
+    try:
+        url = api_url(server, api_path("api", "jobs", job_uuid(job_id)))
+        return _transmit("GET", url, headers, None, timeout=PROBE_SECONDS)
+    except (urllib.error.URLError, OSError, ValueError, Stop):
+        return None
+
+
+def plan_apply_job(server: str, token: str, job_id: str) -> str | None:
+    """그 계획을 **적용한(또는 적용 중인) 작업**의 번호 — 플랫폼의 `applied_by`. 없으면 빈 값,
+    못 닿으면 None.
 
     키트가 미리 본 계획을 사람은 그 플랫폼 화면 「작업」 에서 적용한다. 키트는 그것을
     모르므로, 안 물으면 작업 상태가 계속 「적용 전 — 적용하라」 고 조르고, 사람은 같은 것을
-    또 넣으려 한다.
+    또 넣으려 한다. **번호만으로 「적용함」 이 아니다** — 플랫폼은 대기 · 도는 중인 적용도
+    `applied_by` 로 센다(`counts_as_apply`). 끝났는지는 `apply_job_state` 로 그 작업에 묻는다.
     """
+    seen = _probe_job(server, token, job_id)
+    if seen is None or seen[0] != 200 or not isinstance(seen[1], dict):
+        return None
+    found = seen[1].get("applied_by")
+    return job_uuid(found) if found else ""
+
+
+def _hidden_apply(
+    server: str, token: str, plan_job_id: str, apply_job_id: str
+) -> dict[str, Any]:
+    """이 토큰에 **안 보이는 적용**(시스템 관리자가 남의 전역 계획을 화면에서 적용함 — 그
+    적용은 관리자의 것이다) — 계획 작업이 싣는 `applied_by` · `applied_status` 로 가른다.
+
+    전에는 안 보이면 곧장 「적용함」 으로 쳐, 대기 중이던 그 적용이 뒤에 실패해도 실행이
+    영영 잠겼다(0.4.107 재점검). `applied_status` 가 없는 옛 플랫폼만 예전처럼 「적용함」
+    으로 둔다."""
+    seen = _probe_job(server, token, plan_job_id)
+    if seen is not None and seen[0] == 404:
+        return {
+            "state": "failed",
+            "result": {},
+            "message": f"적용 작업({apply_job_id})도 그 계획도 이 플랫폼에 없습니다 — 다른 "
+            "플랫폼이거나 지워졌습니다",
+        }
+    if seen is None or seen[0] != 200 or not isinstance(seen[1], dict):
+        return {"state": "unknown", "result": {}, "message": "플랫폼에 닿지 않습니다"}
+    plan = seen[1]
+    found = str(plan.get("applied_by") or "").lower()
+    if found != apply_job_id.lower():
+        # 플랫폼은 실패 · 취소된 적용을 `applied_by` 에서 거둔다.
+        return {
+            "state": "failed",
+            "result": {},
+            "message": "다른 사람이 넣은 적용이 들어가지 않았습니다(실패 · 취소) — 다시 미리 "
+            "본 뒤 적용할 수 있습니다",
+        }
+    status = plan.get("applied_status")
+    if status in ("queued", "running"):
+        return {"state": "waiting", "status": status, "result": {}, "message": ""}
+    return {
+        "state": "applied",
+        "status": status or "",
+        "result": {"applied": True},
+        "message": "다른 사람이 넣은 적용이라 이 토큰으로는 그 작업이 안 보입니다 — 계획 "
+        "작업이 끝났다고 알린다",
+    }
+
+
+def apply_job_state(
+    server: str, token: str, apply_job_id: str, *, plan_job_id: str | None = None
+) -> dict[str, Any]:
+    """적용 작업 하나가 **어떻게 됐나** — `state`: `applied`(끝나 들어감) · `failed`(실패 ·
+    취소 · 끝났는데 안 들어감 · 플랫폼에 그 작업이 없음) · `waiting`(대기 · 도는 중) ·
+    `unknown`(못 닿음). `result` 는 끝난 작업의 결과.
+
+    `plan_job_id`(그 적용의 계획 작업)를 주면, 적용 작업이 이 토큰에 안 보일 때(화면에서 남이
+    넣은 적용) 계획 작업이 싣는 상태로 가른다(`_hidden_apply`)."""
+    seen = _probe_job(server, token, apply_job_id)
+    if seen is None:
+        return {"state": "unknown", "result": {}, "message": "플랫폼에 닿지 않습니다"}
+    status, job = seen
+    if status == 404 and plan_job_id:
+        return _hidden_apply(server, token, plan_job_id, apply_job_id)
+    if status == 404:
+        return {
+            "state": "failed",
+            "result": {},
+            "message": f"적용 작업({apply_job_id})이 플랫폼에 없습니다 — 지워졌거나 다른 "
+            "플랫폼입니다",
+        }
+    if status != 200 or not isinstance(job, dict):
+        return {
+            "state": "unknown",
+            "result": {},
+            "message": f"플랫폼이 답하지 않습니다({status})",
+        }
+    result = job.get("result") if isinstance(job.get("result"), dict) else {}
+    state = str(job.get("status") or "")
+    if state in ("queued", "running"):
+        return {"state": "waiting", "status": state, "result": {}, "message": ""}
+    if state == "done" and result.get("applied") is not False:
+        return {"state": "applied", "status": state, "result": result, "message": ""}
+    if state == "done":
+        return {
+            "state": "failed",
+            "status": state,
+            "result": result,
+            "message": "적용 작업이 끝났는데 들어가지 않았습니다(적용 때 다시 판정한 계획에 "
+            "오류)",
+        }
+    return {
+        "state": "failed",
+        "status": state,
+        "result": result,
+        "message": f"적용 작업이 {'실패했습니다' if state == 'failed' else '취소됐습니다'}: "
+        f"{job.get('error') or ''}",
+    }
+
+
+def waiting_message(server: str, apply_job_id: str, why: str = "") -> str:
+    """대기 중인 적용을 사람에게 — **받아들여졌고 거절된 것이 아니다**, 또 넣지 않는다."""
+    return (
+        f"적용을 넣었고 플랫폼이 받았는데 아직 끝나지 않았습니다(적용 작업 {apply_job_id}). "
+        "거절된 것이 아닙니다 — 워커가 집으면 그대로 적용됩니다. **다시 적용하지 않는다**"
+        "(플랫폼이 같은 계획을 두 번 넣지 않는다). 끝났는지는 work_status(문서 올리기면 "
+        f"document_apply 를 다시)로, 또는 그 플랫폼 화면 「작업」 에서 본다: "
+        f"{jobs_link(server, apply_job_id)}" + (f" — {why}" if why else "")
+    )
+
+
+def apply_plan(server: str, token: str, job_id: str) -> dict[str, Any]:
+    """플랫폼의 **그 계획 작업**을 적용한다 — 화면의 「적용」 과 같은 길(같은 파일 · 같은 지문,
+    계획을 세운 토큰의 주인으로). 사람이 대화에서 계획을 보고 「좋다」 한 뒤에만 부른다.
+
+    돌려주는 `state`: `applied`(이번에 적용함) · `already`(화면 등에서 먼저 적용해 끝남 — 그
+    적용 작업의 결과를 싣는다, JOBS-22) · `waiting`(**받아들여졌는데 아직 안 끝남** — 대기열 ·
+    도는 중, 또는 기다리는 사이 상태를 못 물음. 먼저 넣은 적용이 아직 대기 중인 `already` 도
+    이것) · `refused`(플랫폼이 받지 않음 — 오류가 있는 계획 · 권한 · 남의 계획) ·
+    `failed`(적용하다 멈춤 — 그 사이 누가 바꿔 지문이 다름 · 끝났는데 다시 판정한 계획에 오류가
+    있어 안 들어감 등). 멈추지 않고 돌려준다 — 여러 작업을 한 번에 적용하는 쪽이 줄마다
+    가른다.
+    """
+    job_id = job_uuid(job_id, "계획 작업의 번호")
     headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
-    url = f"{server.rstrip('/')}/api/jobs/{job_id}"
+    url = api_url(server, api_path("api", "jobs", job_id, "apply"))
+    status, answer = _send(server, "POST", url, headers, None, who="플랫폼")
+    if status != 202:
+        error = answer.get("error", {}) if isinstance(answer, dict) else {}
+        applied_by = str((error.get("details") or {}).get("applied_by") or "")
+        if applied_by:
+            earlier_id = job_uuid(applied_by)
+            # **대기 · 도는 중인 적용도 `already` 로 온다**(`counts_as_apply`) — 그것을
+            # 「적용함」 으로 적으면, 그 적용이 나중에 실패해도 실행이 영영 잠긴다
+            # (0.4.107 점검).
+            earlier = apply_job_state(server, token, earlier_id, plan_job_id=job_id)
+            if earlier["state"] == "applied":
+                return {
+                    "state": "already",
+                    "apply_job_id": earlier_id,
+                    "status": earlier.get("status", ""),
+                    "result": earlier["result"],
+                }
+            if earlier["state"] == "failed":
+                return {
+                    "state": "failed",
+                    "apply_job_id": earlier_id,
+                    "message": earlier["message"],
+                    "result": earlier["result"],
+                }
+            return {
+                "state": "waiting",
+                "apply_job_id": earlier_id,
+                "message": waiting_message(server, earlier_id, earlier["message"]),
+                "result": {},
+            }
+        return {
+            "state": "refused",
+            "message": f"[{error.get('code', status)}] {error.get('message', answer)}",
+            "result": {},
+        }
+    accepted = job_uuid((answer or {}).get("id") if isinstance(answer, dict) else "")
     try:
-        if SEND is _urllib_send:
-            status, answer = _urllib_send("GET", url, headers, None, timeout=PROBE_SECONDS)
-        else:
-            status, answer = SEND("GET", url, headers, None)
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
-    if status != 200 or not isinstance(answer, dict):
-        return None
-    return bool(answer.get("applied_by"))
+        finished = _wait_job(server, token, answer)
+    except Pending as pending:
+        # **받아들여졌는데 끝을 못 봤다** — 대기열(워커가 밤 계산으로 바쁨)이거나 기다리는
+        # 사이 못 닿았다. 거절로 적으면 사람은 다시 미리 보고 또 넣으려 하는데, 그사이 앞의
+        # 적용이 돌아 들어간다(0.4.107 점검).
+        return {
+            "state": "waiting",
+            "apply_job_id": accepted,
+            "message": waiting_message(server, accepted, str(pending)),
+            "result": {},
+        }
+    except Stop as failure:
+        return {
+            "state": "failed",
+            "apply_job_id": accepted,
+            "message": str(failure),
+            "result": {},
+        }
+    result = finished.get("result")
+    result = result if isinstance(result, dict) else {}
+    if result.get("applied") is False:
+        # 끝났는데 들어가지 않았다 — 적용 때 다시 판정한 계획에 오류(전부 아니면 무).
+        # 「적용함」 이라 말하지 않는다.
+        return {
+            "state": "failed",
+            "apply_job_id": accepted,
+            "message": "적용 때 다시 판정한 계획에 오류가 있어 들어가지 않았습니다 — 아무것도 "
+            "바뀌지 않았습니다",
+            "result": result,
+        }
+    return {"state": "applied", "apply_job_id": accepted, "result": result}
 
 
 def jobs_link(server: str, job_id: str) -> str:
@@ -732,7 +1490,7 @@ def jobs_link(server: str, job_id: str) -> str:
     적용은 사람이 거기서 「적용」 을 누른다. 명령 창보다 쉽고, **그 플랫폼의 화면에서** 누르니
     엉뚱한 곳에 넣을 일이 없다. 계획을 본 사람(이 토큰의 주인)만 적용할 수 있다.
     """
-    return f"{server.rstrip('/')}/jobs?job={job_id}"
+    return api_url(server, "/jobs", {"job": job_id})
 
 
 def command_line(*args: str) -> str:
@@ -788,12 +1546,12 @@ def _export_bundle(hub: str, hub_token: str, groups: list[str]) -> Any:
     }
     raw = json.dumps({"groups": groups}, ensure_ascii=False).encode("utf-8")
     status, answer = _send(
-        hub, "POST", f"{hub.rstrip('/')}/api/bundles/export", headers, raw, who="허브"
+        hub, "POST", api_url(hub, "/api/bundles/export"), headers, raw, who="허브"
     )
     if status != 202:
         _refused("허브", status, answer)
     job = _wait_job(hub, hub_token, answer, who="허브")
-    return _get_json(hub, hub_token, f"/api/jobs/{job['id']}/download")
+    return _get_json(hub, hub_token, api_path("api", "jobs", job_uuid(job["id"]), "download"))
 
 
 def resolve_names(
@@ -803,7 +1561,12 @@ def resolve_names(
 
     도구가 스스로 맞추지 않는 이유: 식별자 → 별칭 → 이름 순서와 겹침 규칙은 플랫폼의 것이고,
     두 벌로 두면 「도구는 된다는데 넣으면 안 되는」 상태가 생긴다.
+
+    slug 꼴이 아닌 타입은 **묻지 않고** None(플랫폼에 그런 타입은 있을 수 없다 — 404 와 같다)
+    — 그 값으로 주소를 만들면 다른 길(`x/../../jobs/<번호>/apply#`)이 된다.
     """
+    if not isinstance(type_slug, str) or not SLUG_RE.fullmatch(type_slug):
+        return None
     out: dict[str, dict[str, Any]] = {}
     headers = {
         "Authorization": f"Bearer {token}",
@@ -811,7 +1574,7 @@ def resolve_names(
         "X-Client": CLIENT,
     }
     unique = list(dict.fromkeys(one for one in names if one))
-    url = f"{server.rstrip('/')}/api/objects/{urllib.parse.quote(type_slug)}/resolve-many"
+    url = api_url(server, api_path("api", "objects", type_slug, "resolve-many"))
     for at in range(0, len(unique), 500):
         raw = json.dumps({"names": unique[at : at + 500]}, ensure_ascii=False).encode("utf-8")
         status, body = _send(server, "POST", url, headers, raw, who="플랫폼")
@@ -829,16 +1592,16 @@ def resolve_names(
 def fetch_keys(server: str, token: str, type_slug: str) -> set[str]:
     """플랫폼에서 그 타입의 식별자를 전부 받는다(쪽마다) — 원천의 코드가 코어에 붙나를
     볼 때."""
+    require_slug(type_slug, "코어 대조의 타입")
     keys: set[str] = set()
     offset = 0
     headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
     while True:
-        url = (
-            f"{server.rstrip('/')}/api/objects/{urllib.parse.quote(type_slug)}"
-            f"?limit=500&offset={offset}"
+        url = api_url(
+            server, api_path("api", "objects", type_slug), {"limit": 500, "offset": offset}
         )
         try:
-            status, body = SEND("GET", url, headers, None)
+            status, body = _transmit("GET", url, headers, None)
         except (urllib.error.URLError, OSError) as failure:
             reason = getattr(failure, "reason", failure)
             raise Stop(
@@ -874,6 +1637,15 @@ def summarize(result: dict[str, Any], *, limit: int = 20) -> str:
         "적용함" if result.get("applied") else ("괜찮음" if result.get("ok") else "오류 있음")
     )
     lines.append(f"결과: {state}")
+    if result.get("preview") == "plan" and not result.get("applied"):
+        # **가벼운 미리 보기(백필)에는 지문이 없다** — 적용이 그 시점에 다시 판정하므로, 그
+        # 사이 바뀐 것(지워진 참조 대상 등)을 플랫폼이 「미리 본 것과 다름」 으로 거절하지
+        # 않는다.
+        lines.append(
+            "가벼운 미리 보기(백필) — 지문이 없어 적용할 때 다시 판정합니다: 그 사이 바뀐 "
+            "것을 거절하지 않고 그때의 판정대로 넣습니다(전부 아니면 무는 그대로, 못 찾은 "
+            "참조는 missing_refs 대로). 사람에게 이것도 함께 말한다"
+        )
     ontology = result.get("ontology")
     if ontology:
         changed = [c for c in ontology.get("changes", []) if c.get("action") != "unchanged"]
@@ -999,6 +1771,16 @@ def cmd_pull(
     body = _export_bundle(hub, hub_token, groups)
     if not isinstance(body, dict) or body.get("format") != FORMAT:
         raise Stop(f"허브의 응답이 묶음이 아닙니다: {str(body)[:200]}")
+    # 파일 이름이 허브가 보낸 slug 에서 나온다 — slug 꼴만(밖의 경로를 가리키지 못하게). 실행
+    # 폴더를 만들기 전에 본다(반쯤 쓴 폴더를 남기지 않는다).
+    files: list[tuple[str, str, Any]] = []
+    for folder, listed in (
+        (OBJECTS_DIR, body.get("objects") or []),
+        (RELATIONS_DIR, body.get("relations") or []),
+    ):
+        for index, one in enumerate(listed, start=1):
+            slug = require_slug(one.get("type_slug"), "허브가 보낸 묶음의 타입")
+            files.append((folder, f"{index:03d}-{slug}", one))
     cmd_init(path, title=f"허브에서 받기 — {', '.join(groups)}")
     manifest = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
     manifest["source"] = source
@@ -1015,10 +1797,8 @@ def cmd_pull(
     manifest["notes"] = "\n".join(str(one) for one in body.get("warnings") or [])
     _write(path / MANIFEST, manifest)
     _write(path / ONTOLOGY, body.get("ontology") or {})
-    for index, batch in enumerate(batches, start=1):
-        _write(path / OBJECTS_DIR / f"{index:03d}-{batch['type_slug']}.json", batch)
-    for index, batch in enumerate(body.get("relations") or [], start=1):
-        _write(path / RELATIONS_DIR / f"{index:03d}-{batch['type_slug']}.json", batch)
+    for folder, name, batch in files:
+        _write(path / folder / f"{name}.json", batch)
     graves = body.get("tombstones") or {}
     if graves.get("objects") or graves.get("relations"):
         _write(path / TOMBSTONES, graves)
@@ -1223,6 +2003,22 @@ def check_endpoints(run: Run, server: str, token: str) -> Report:
     return report
 
 
+def known_on(server: str, token: str) -> KnownKeys:
+    """플랫폼에 이미 있는 식별자를 묻는 검사의 눈 — 검사 · 미리 보기 · 적용이 **같은 것**을
+    쓴다. 검사만 묻고 미리 보기가 안 물으면, 검사를 통과한 고치기 행(이름 없이 식별자만)이
+    미리 보기에서 「이름이 빈 행」 으로 막힌다(0.4.106)."""
+
+    def known(type_slug: str, keys: list[str]) -> set[str]:
+        found = resolve_names(server, token, type_slug, keys) or {}
+        return {
+            name
+            for name, one in found.items()
+            if one.get("match") == "exact" and (one.get("object") or {}).get("key") == name
+        }
+
+    return known
+
+
 def cmd_validate(
     path: Path,
     *,
@@ -1231,7 +2027,11 @@ def cmd_validate(
     token: str = "",
 ) -> tuple[bool, str]:
     run = load(path)
-    report = validate(run, allow_unresolved=allow_unresolved)
+    report = validate(
+        run,
+        allow_unresolved=allow_unresolved,
+        known=known_on(server, token) if server and token else None,
+    )
     asked = ""
     if server and token:
         remote = check_endpoints(run, server, token)
@@ -1250,6 +2050,71 @@ def cmd_validate(
     return not report.errors, "\n".join([head, *lines])
 
 
+def settle_pending(
+    path: Path, server: str, token: str, *, moved: bool = False
+) -> dict[str, Any] | None:
+    """넣었는데 끝을 못 본 적용(`applying.json`)을 **다시 묻는다** — 끝났으면 `applied.json`,
+    실패했으면 `apply_failed.json` 으로 옮긴다. 기록이 없으면 None, 있으면 `state`(`applied` ·
+    `failed` · `waiting`)와 `apply_job_id` · `message` · `result`.
+
+    `server` 는 그 적용을 넣은 곳이어야 한다 — 다르면 묻지 않고 대기로 둔다(다른 플랫폼의
+    토큰으로 남의 작업을 묻지 않는다). `moved` 는 **같은 이름의 플랫폼이 주소만 바뀐 것**
+    (`sp_work._settle`)이라 지금 주소로 묻는다."""
+    pending = _read_json(path / APPLYING, [])
+    if not isinstance(pending, dict):
+        return None
+    apply_id = str(pending.get("apply_job_id") or "")
+    base = {key: pending.get(key) for key in ("at", "server", "digest", "job_id", "via")}
+    if not moved and str(pending.get("server") or "").rstrip("/") != server.rstrip("/"):
+        return {
+            "state": "waiting",
+            "apply_job_id": apply_id,
+            "message": f"{pending.get('server')} 에 넣은 적용이 끝났는지 아직 모릅니다 — 그 "
+            "플랫폼으로 work_status 를 봅니다",
+            "result": {},
+        }
+    try:
+        outcome = apply_job_state(
+            server,
+            token,
+            job_uuid(apply_id),
+            plan_job_id=str(pending.get("job_id") or "") or None,
+        )
+    except Stop:
+        outcome = {
+            "state": "failed",
+            "result": {},
+            "message": f"적용 작업의 번호가 틀립니다: {apply_id!r}",
+        }
+    if outcome["state"] == "applied":
+        _write(
+            path / APPLIED,
+            base | {"at": _stamp(), "apply_job_id": apply_id, "result": outcome["result"]},
+        )
+        (path / APPLY_FAILED).unlink(missing_ok=True)
+        (path / APPLYING).unlink(missing_ok=True)
+    elif outcome["state"] == "failed":
+        # **실패한 적용은 잠그지 않는다** — 플랫폼도 그 계획을 다시 적용할 수 있게 둔다.
+        _write(
+            path / APPLY_FAILED,
+            base
+            | {
+                "at": _stamp(),
+                "apply_job_id": apply_id,
+                "result": outcome["result"],
+                "message": outcome["message"],
+            },
+        )
+        (path / APPLYING).unlink(missing_ok=True)
+    else:
+        outcome = {
+            **outcome,
+            "state": "waiting",
+            "message": waiting_message(server, apply_id, outcome.get("message", "")),
+        }
+    return {**outcome, "apply_job_id": apply_id}
+
+
 def preview_platform(run: Path) -> str:
     """미리 본 플랫폼의 이름 — **적용은 미리 본 곳으로만** 간다."""
     seen = _read_json(run / PREVIEW, [])
@@ -1260,13 +2125,41 @@ def cmd_preview(
     path: Path, *, server: str, token: str, platform: str = ""
 ) -> tuple[bool, str]:
     run = load(path)
-    report = validate(run)
+    report = validate(run, known=known_on(server, token))
     if report.errors:
         raise Stop(
             "검증을 먼저 통과하세요:\n" + "\n".join(f"오류: {e}" for e in report.errors)
         )
     body = payload(run)
+    if (path / APPLIED).exists():
+        raise Stop(
+            "이미 적용한 실행입니다 — 다시 미리 보면 같은 묶음의 적용 링크가 또 생깁니다. "
+            "바꿔 넣으려면 새 실행으로"
+        )
+    if (path / CLOSED).exists():
+        raise Stop("닫은 실행입니다(run_close) — 새 실행으로")
+    if (path / APPLYING).exists():
+        pending = settle_pending(path, server, token)
+        if pending and pending["state"] == "applied":
+            raise Stop(
+                "이미 적용한 실행입니다 — 넣은 적용이 그 사이 끝났습니다. 바꿔 넣으려면 "
+                "새 실행으로"
+            )
+        if pending and pending["state"] == "waiting":
+            raise Stop(
+                "이 실행의 적용이 아직 플랫폼의 대기열에 있습니다 — 다시 미리 보지 않습니다. "
+                + pending["message"]
+            )
     result = _post_bundle(server, token, {**body, "apply": False})
+    earlier = _read_json(path / PREVIEW, [])
+    if isinstance(earlier, dict) and (earlier.get("result") or {}).get("job_id"):
+        history = _read_json(path / PREVIEWS, [])
+        history = history if isinstance(history, list) else []
+        history.append(
+            {key: earlier.get(key) for key in ("at", "server", "platform", "digest")}
+            | {"job_id": (earlier.get("result") or {}).get("job_id")}
+        )
+        _write(path / PREVIEWS, history)
     _write(
         path / PREVIEW,
         {
@@ -1282,12 +2175,14 @@ def cmd_preview(
 
 def cmd_apply(path: Path, *, server: str, token: str) -> tuple[bool, str]:
     run = load(path)
-    report = validate(run)
+    report = validate(run, known=known_on(server, token))
     if report.errors:
         raise Stop(
             "검증을 먼저 통과하세요:\n" + "\n".join(f"오류: {e}" for e in report.errors)
         )
     body = payload(run)
+    if (path / APPLIED).exists():
+        raise Stop("이미 적용한 실행입니다 — 바꿔 넣으려면 새 실행으로")
     seen = _read_json(path / PREVIEW, [])
     # **미리 본 것만 넣는다.** 미리 본 뒤 파일을 고쳤으면 사람이 본 적 없는 것이 들어간다.
     if not isinstance(seen, dict):
@@ -1300,18 +2195,126 @@ def cmd_apply(path: Path, *, server: str, token: str) -> tuple[bool, str]:
         )
     if not (seen.get("result") or {}).get("ok"):
         raise Stop("미리 보기에서 오류가 있었습니다 — 고치고 preview 를 다시 하세요")
-    result = _post_bundle(server, token, {**body, "apply": True})
-    _write(
-        path / APPLIED,
-        {"at": _stamp(), "server": server, "digest": digest(body), "result": result},
-    )
+    if (path / APPLYING).exists():
+        pending = settle_pending(path, server, token)
+        if pending and pending["state"] == "applied":
+            raise Stop("이미 적용한 실행입니다 — 앞서 넣은 적용이 그 사이 끝났습니다")
+        if pending and pending["state"] == "waiting":
+            raise Stop(
+                "앞서 넣은 적용이 아직 끝나지 않아 또 보내지 않습니다 — " + pending["message"]
+            )
+    try:
+        result = _post_bundle(server, token, {**body, "apply": True})
+    except Pending as pending:
+        # 받아들여진 적용 — 또 보내면 같은 묶음이 두 번 든다. 번호를 두고 다음에 묻는다.
+        if pending.job_id:
+            _write(
+                path / APPLYING,
+                {
+                    "at": _stamp(),
+                    "server": server,
+                    "digest": digest(body),
+                    "job_id": "",
+                    "apply_job_id": pending.job_id,
+                    "via": "command",
+                },
+            )
+            (path / APPLY_FAILED).unlink(missing_ok=True)
+        raise Stop(waiting_message(server, pending.job_id, str(pending))) from pending
+    record = {"at": _stamp(), "server": server, "digest": digest(body), "result": result}
+    if result.get("applied"):
+        _write(path / APPLIED, record)
+        (path / APPLY_FAILED).unlink(missing_ok=True)
+    else:
+        # **적용이 안 됐으면 잠그지 않는다** — `applied.json` 이 있으면 실행이 「적용함」 이
+        # 되어
+        # 다시 미리 보지도 닫지도 못한다. 적용 때 다시 판정해 거절된 것(그새 지워진 참조 대상 ·
+        # 권한)은 고친 뒤 다시 미리 보고 적용한다.
+        _write(path / APPLY_FAILED, record)
     return bool(result.get("applied")), summarize(result)
+
+
+def cmd_apply_plan(path: Path, *, server: str, token: str) -> dict[str, Any]:
+    """미리 본 **그 계획**(`preview.json` 의 작업)을 적용한다 — 키트 MCP 의 `run_apply`.
+
+    `cmd_apply`(명령 창)는 묶음을 다시 보내 새 작업으로 넣는다. 여기는 화면의 「적용」 과 같은
+    길이다: 사람이 본 계획의 지문으로 넣고(그 사이 누가 바꿨으면 거절된다), 화면에서 먼저
+    적용했으면 또 넣지 않는다. 미리 본 뒤 파일이 바뀌었거나 미리 보기에 오류가 있었으면 보내지
+    않는다.
+    """
+    run = load(path)
+    body = payload(run)
+    if (path / APPLIED).exists():
+        raise Stop("이미 적용한 실행입니다 — 바꿔 넣으려면 새 실행으로")
+    if (path / CLOSED).exists():
+        raise Stop("닫은 실행입니다(run_close) — 새 실행으로")
+    if (path / APPLYING).exists():
+        # **앞서 넣은 적용이 끝을 못 봤다** — 또 넣지 않고 그 적용에 묻는다. 끝났으면
+        # 「적용함」, 실패했으면 「거절됨」 으로 옮겨 그대로 전한다(다시 넣는 것은 그다음
+        # 일이다).
+        pending = settle_pending(path, server, token)
+        if pending is not None:
+            return _apply_answer(pending)
+    read = _read_json(path / PREVIEW, [])
+    seen: dict[str, Any] = read if isinstance(read, dict) else {}
+    job = str((seen.get("result") or {}).get("job_id") or "")
+    if not job:
+        raise Stop("먼저 run_preview 로 미리 보고, 그 요약을 사람에게 보여 확인받으세요")
+    if seen.get("digest") != digest(body):
+        raise Stop(
+            "미리 본 뒤에 묶음이 바뀌었습니다 — run_preview 를 다시 하고 그 요약을 사람에게 "
+            "다시 보이세요"
+        )
+    if str(seen.get("server") or "").rstrip("/") != server.rstrip("/"):
+        raise Stop(
+            f"미리 본 플랫폼({seen.get('server')})과 다른 곳입니다 — 그 플랫폼으로 다시 "
+            "미리 보세요"
+        )
+    if not (seen.get("result") or {}).get("ok"):
+        raise Stop("미리 보기에 오류가 있었습니다 — 고쳐 새 실행으로 다시 미리 보세요")
+    outcome = apply_plan(server, token, job)
+    result = outcome["result"]
+    state = outcome["state"]
+    record = {
+        "at": _stamp(),
+        "server": server,
+        "digest": digest(body),
+        "job_id": job,
+        "apply_job_id": outcome.get("apply_job_id", ""),
+        "via": "kit" if state in ("applied", "waiting") else "screen",
+        "result": result,
+    }
+    if state in ("applied", "already") and result.get("applied"):
+        # **끝나 들어간 것만 「적용함」 으로 잠근다** — 대기 · 도는 중인 화면의 적용(`already`
+        # 의 대기)을 적용함으로 적으면 그 적용이 실패해도 실행이 영영 잠겼다(0.4.107 점검).
+        _write(path / APPLIED, record)
+        (path / APPLY_FAILED).unlink(missing_ok=True)
+    elif state == "waiting":
+        record.pop("result")
+        _write(path / APPLYING, record | {"message": outcome.get("message", "")})
+        (path / APPLY_FAILED).unlink(missing_ok=True)
+    elif state in ("applied", "already", "failed"):
+        # **적용이 안 됐으면 잠그지 않는다**(`cmd_apply` 와 같다) — 까닭을 고쳐 다시 미리 본다.
+        _write(path / APPLY_FAILED, record | {"message": outcome.get("message", "")})
+    return _apply_answer(outcome)
+
+
+def _apply_answer(outcome: dict[str, Any]) -> dict[str, Any]:
+    result = outcome.get("result") or {}
+    done = outcome["state"] in ("applied", "already") and bool(result.get("applied"))
+    return {
+        **outcome,
+        "result": result,
+        "applied": done,
+        "summary": summarize(result) if result else outcome.get("message", ""),
+        "run_id": str(result.get("run_id") or ""),
+    }
 
 
 def cmd_runs(*, server: str, token: str, limit: int = 20) -> tuple[bool, str]:
     """넣은 판들 — **되돌릴 번호를 여기서 찾는다.**"""
     headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
-    url = f"{server.rstrip('/')}/api/bundles/runs?limit={max(1, min(limit, 100))}"
+    url = api_url(server, "/api/bundles/runs", {"limit": max(1, min(int(limit), 100))})
     status, answer = _send(server, "GET", url, headers, None, who="플랫폼")
     if status != 200:
         _refused("플랫폼", status, answer)
@@ -1334,14 +2337,27 @@ def cmd_undo(run_id: str, *, server: str, token: str, apply: bool = False) -> tu
     **계획을 사람이 읽은 뒤** `--apply` 로 되돌린다. 그 사이 남이 고친 줄은 되돌리지 않고
     이유가 줄에 적혀 온다 — 남의 변경을 조용히 덮지 않는다.
     """
+    ok, text, _ = undo_job(run_id, server=server, token=token, apply=apply)
+    return ok, text
+
+
+def undo_job(
+    run_id: str, *, server: str, token: str, apply: bool = False
+) -> tuple[bool, str, str]:
+    """`cmd_undo` 와 같고 **계획 작업의 번호**도 — 키트 MCP 의 `run_undo_apply` 가 사람이 본
+    그 계획을 적용한다."""
+    # **번호 자리에 주소를 이어 붙이지 못하게** — `<uuid>/undo?apply=true#` 를 주면 계획만 볼
+    # 자리에서 되돌리기가 곧장 적용됐다(0.4.107 점검).
+    run_id = job_uuid(run_id, "되돌릴 판의 번호")
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "X-Client": CLIENT,
     }
-    url = (
-        f"{server.rstrip('/')}/api/bundles/runs/{run_id}/undo"
-        f"?apply={'true' if apply else 'false'}"
+    url = api_url(
+        server,
+        api_path("api", "bundles", "runs", run_id, "undo"),
+        {"apply": "true" if apply else "false"},
     )
     status, answer = _send(server, "POST", url, headers, b"", who="플랫폼")
     if status != 202:
@@ -1350,6 +2366,48 @@ def cmd_undo(run_id: str, *, server: str, token: str, apply: bool = False) -> tu
     result = job.get("result")
     if not isinstance(result, dict):
         raise Stop(f"플랫폼 응답을 읽을 수 없습니다: {job!r}")
+    return bool(result.get("ok")), undo_summary(result), str(job.get("id") or "")
+
+
+def cmd_undo_apply(run_id: str, plan_job: str, *, server: str, token: str) -> dict[str, Any]:
+    """**사람이 본 되돌리기 계획**(`run_undo` 의 `plan_job`)을 적용한다 — 사람이 대화에서
+    「되돌려」 한 뒤에만. 그 계획이 이 판의 되돌리기 계획인지 먼저 본다(다른 작업을 이 길로
+    적용하지 않는다). 그 사이 누가 고쳐 계획과 달라졌으면 플랫폼이 거절한다(지문)."""
+    try:
+        plan_job = job_uuid(plan_job)
+    except Stop:
+        raise Stop(
+            f"계획 작업의 번호가 아닙니다: {plan_job!r} — run_undo 가 준 plan_job 을 주세요"
+        ) from None
+    # 판 번호는 **표준 꼴로 견준다** — 대문자로 적은 같은 번호를 「다른 판」 으로 거절했다.
+    run_id = job_uuid(run_id, "되돌릴 판의 번호")
+    plan = _get_json(server, token, api_path("api", "jobs", plan_job), who="플랫폼")
+    params = (plan.get("params") or {}) if isinstance(plan, dict) else {}
+    try:
+        planned_run = job_uuid(params.get("run_id"))
+    except Stop:
+        planned_run = ""
+    if (
+        not isinstance(plan, dict)
+        or plan.get("kind") != "bundle_undo"
+        or planned_run != run_id
+        or params.get("apply")
+    ):
+        raise Stop(
+            f"{plan_job} 은(는) 판 {run_id} 의 되돌리기 계획이 아닙니다 — run_undo 로 계획을 "
+            "다시 보고 그 plan_job 을 주세요"
+        )
+    outcome = apply_plan(server, token, plan_job)
+    result = outcome["result"]
+    return {
+        **outcome,
+        "undone": outcome["state"] in ("applied", "already") and bool(result.get("applied")),
+        "summary": undo_summary(result) if result else outcome.get("message", ""),
+    }
+
+
+def undo_summary(result: dict[str, Any]) -> str:
+    """되돌리기 계획 · 결과를 사람이 읽는 말로 — 건너뛰는 줄의 이유까지."""
     counts = result.get("counts") or {}
     did = "되돌렸습니다" if result.get("applied") else "계획입니다 — 아무것도 안 바뀌었습니다"
     head = (
@@ -1364,7 +2422,7 @@ def cmd_undo(run_id: str, *, server: str, token: str, apply: bool = False) -> tu
         if one.get("action") == "unchanged" and one.get("message")
     ][:20]
     errors = [f"  오류: {one}" for one in (result.get("errors") or [])]
-    return bool(result.get("ok")), "\n".join([head, *errors, *skipped])
+    return "\n".join([head, *errors, *skipped])
 
 
 def _chosen(args: argparse.Namespace, platform: str) -> Target:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""로컬 정제 MCP 서버 — Claude Desktop · Gemini CLI 가 **사용자 PC 에서** 파이프라인을 돌린다.
+"""로컬 정제 MCP 서버 — Claude Desktop · Claude Code · Gemini CLI 가 **사용자 PC 에서**
+파이프라인을 돌린다.
 
 Claude Desktop 은 PC 의 명령을 직접 못 돌리고, Gemini CLI 는 돌리지만 사람마다 부르는 법이
 달라진다. 둘 다 말하는 MCP 로 도구를 한 벌 두면 **같은 절차 · 같은 멈춤 자리**로 일한다. 원천
@@ -13,8 +14,11 @@ Claude Desktop 은 PC 의 명령을 직접 못 돌리고, Gemini CLI 는 돌리�
     SP_SERVER      플랫폼 주소(미리 보기 · 코어 대조)
     SP_TOKEN       개인 토큰(read · objects:write, 정의까지 넣으려면 ontology:write)
 
-**적용(apply)은 도구로 두지 않는다.** AI 는 미리 보기 요약까지 보이고, 넣는 것은 사람이
-명령으로 한다 — 「사람이 확인한 뒤에만 넣는다」 를 말이 아니라 도구의 모양으로 지킨다.
+**적용은 사람이 대화에서 확인한 뒤에만**(ADR 0100). 적용하는 도구(`run_apply` ·
+`run_undo_apply` · `document_apply`)는 **미리 본 그 계획 작업**만 넣는다 — 계획 없이는 부를
+길이 없고, 사람이 본 뒤 그 사이 누가 바꿨으면 플랫폼이 거절한다(지문 — 백필의 가벼운 미리
+보기는 지문이 없어 적용 때 다시 판정한다). AI 는 요약을 보이고 묻고, 사람이 「좋다 ·
+적용해」 라고 한 뒤에 부른다. 화면 「작업」 의 「적용」 · 명령 창도 그대로다.
 
 절차의 정본은 같은 폴더의 `AGENTS.md` 이고 `pipeline_guide` 가 그것을 그대로 내려준다. 여기에
 절차를 옮겨 적지 않는다.
@@ -30,6 +34,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import sp_docpush
 import sp_docx
 import sp_pipeline as pipeline
 import sp_profile
@@ -62,9 +67,11 @@ mcp = FastMCP(
         "사용자 PC 의 작업 폴더에서 원천 데이터(표 · 문서)를 "
         "StandardPlatform 에 넣을 묶음으로 "
         "만든다. **처음에 `pipeline_guide()` 를, 작업마다 `work_status` 를 먼저 부르고 그 "
-        "「다음」 을 따른다.** 정의 확정 · 미해결의 답 · 적용은 사람이 한다 — "
-        "그 자리에서 멈추고 "
-        "묻는다. 통계를 스스로 세지 말고 `source_profile` 결과를 쓴다. "
+        "「다음」 을 따른다.** 정의 확정 · 미해결의 답은 사람이 한다 — 그 자리에서 멈추고 "
+        "묻는다. **적용 · 되돌리기는 계획(미리 보기)을 사람에게 보이고, 사람이 「좋다 · "
+        "적용해」 라고 한 뒤에만** `run_apply` · `run_undo_apply` · `document_apply` 를 "
+        "부른다 — 짐작으로 · 묻지 않고 부르지 않는다. "
+        "통계를 스스로 세지 말고 `source_profile` 결과를 쓴다. "
         "**이 PC 는 플랫폼 여럿에 넣을 수 있다** — 작업 폴더가 넣을 곳을 기억하고"
         "(`work_list` 에 보인다), 여럿인데 정해지지 않았으면 짐작하지 말고 사람에게 묻는다. "
         "Word 를 객체의 문서 속성(마크다운 본문)에 넣을 때는 글만 뽑지 말고 `docx_extract` 로 "
@@ -98,10 +105,8 @@ def _work(work: str, *, exists: bool = True) -> Path:
 
 
 def _run(folder: Path, run: str) -> Path:
-    path = sp_work.inside(folder, run)
-    if path.parent != folder / sp_work.RUNS or not (path / pipeline.MANIFEST).exists():
-        raise Stop(f"실행 폴더가 아닙니다: {run} — runs/<이름> 이어야 합니다")
-    return path
+    """`runs/<이름>` · `<이름>` · 날짜를 뺀 이름 모두 받는다(`sp_work.find_run`)."""
+    return sp_work.find_run(folder, run)
 
 
 def _source(folder: Path, source: str) -> Path:
@@ -317,14 +322,22 @@ def decision_record(
 
 @mcp.tool()
 def source_profile(
-    work: str, source: str, show_values: bool = False, match: list[str] | None = None
+    work: str,
+    source: str,
+    show_values: bool = False,
+    match: list[str] | None = None,
+    sheet: str = "",
 ) -> str:
-    """원천 표(CSV) 조사를 **계산**한다 — 행 단위 · 몇 대 몇 · 갈리는 열 · 형식 · 이름의 조각 ·
-    고를 값 · 날짜 · 코어 대조. 결과는 `01-조사/<이름>.profile.txt · .json` 에도 남는다.
+    """원천 표(CSV · 엑셀 .xlsx) 조사를 **계산**한다 — 행 단위 · 몇 대 몇 · 갈리는 열 · 형식 ·
+    이름의 조각 · 고를 값 · 날짜 · 코어 대조. 결과는 `01-조사/<이름>.profile.txt · .json`
+    에도 남는다. **정의 초안**(`<이름>.draft.json` — 식별자 · 이름 열, 칸마다 종류 · 단위 ·
+    고를 값 · 근거 `_why`, 잇는 표 후보 `_bridge`)도 함께 쓴다 — 정의(`ontology.json`)는
+    여기서 시작한다.
 
     - `show_values=true` 면 고를 값 · 조각 값을 그대로 — 정의에 고를 값을 적을 때
     - `match=["열=<type_slug>"]` 플랫폼의 그 타입 식별자와 대조,
-      `"열=@01-조사/keys.txt"` 는 파일과"""
+      `"열=@01-조사/keys.txt"` 는 파일과
+    - `sheet` 엑셀의 시트(비면 첫 보이는 시트) — 결과 파일 이름에 시트가 붙는다"""
     folder = _work(work)
     path = _source(folder, source)
     for one in match or []:
@@ -341,6 +354,7 @@ def source_profile(
             out_dir=folder / sp_work.SURVEY,
             show_values=show_values,
             matches=match or [],
+            sheet=sheet,
             server=server,
             token=token,
         )
@@ -350,16 +364,18 @@ def source_profile(
 
 
 @mcp.tool()
-def source_head(work: str, source: str, rows: int = 20) -> str:
-    """원천 표의 머리글과 앞 몇 행(최대 50) — 규칙을 세울 때 실제 모양을 보려고."""
+def source_head(work: str, source: str, rows: int = 20, sheet: str = "") -> str:
+    """원천 표의 머리글과 앞 몇 행(최대 50) — 규칙을 세울 때 실제 모양을 보려고. 엑셀은
+    `sheet`(비면 첫 보이는 시트)."""
     path = _source(_work(work), source)
-    table = sp_table.read_table(path)
+    table = sp_table.read_table(path, sheet=sheet)
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["행", *table.header])
     for number, row in table.rows[: max(1, min(rows, HEAD_LIMIT))]:
         writer.writerow([number, *(row[name] for name in table.header)])
-    return f"{table.name} · {len(table.rows)}행 · {table.encoding}\n{buffer.getvalue()}"
+    where = f"{table.name} 「{table.sheet}」" if table.sheet else table.name
+    return f"{where} · {len(table.rows)}행 · {table.encoding}\n{buffer.getvalue()}"
 
 
 @mcp.tool()
@@ -373,10 +389,11 @@ def docx_extract(work: str, source: str, name: str = "") -> dict[str, Any]:
     못 옮긴 것과 이유). `name` 을 비우면 원천 이름 — 같은 이름으로 다시 부르면 새로 꺼낸다.
 
     돌려주는 것: `files`(올릴 파일 — 같은 그림은 한 번, 셸에서 보이는 `local_path`) ·
-    `figures`(그림 자리마다 초안의 줄과 그 파일) · `not_moved`(못 옮긴 것과 이유).
-    그 뒤(`pipeline_guide("docx")`): 플랫폼 MCP `attachment_upload_prepare(local_path=[files 의
-    local_path 들])` → `curl` → 그림 줄의 경로를 그 파일의 `photo:<첨부 id>` 로 → 다듬어
-    `document_write`. 셸이 없으면 그림은 사람이 화면에서 올린다."""
+    `figures`(그림 자리마다 초안의 줄과 그 파일) · `not_moved`(못 옮긴 것과 이유). 그
+    뒤(`pipeline_guide("docx")`): 초안을 다듬고(`work_read` · `work_write`)
+    **`document_push`** — 키트가 초안 · 그림을 파일 그대로 올려 계획을 보이고, 사람이
+    「좋다」 하면 `document_apply`. 본문을 플랫폼 MCP `document_write` 의 인자로 옮겨 적지
+    않는다(여러 건이면 토큰이 들고 옮기다 틀린다)."""
     folder = _work(work)
     path = _source(folder, source)
     out = sp_work.inside(folder / sp_work.DOCS, sp_docx.folder_name(name or path.stem))
@@ -410,17 +427,138 @@ def docx_extract(work: str, source: str, name: str = "") -> dict[str, Any]:
         "not_moved": result.not_moved,
         "notes": result.notes,
         "next": [
-            f'초안을 읽고 원본과 맞춰 다듬는다 — work_read(work, "{shown}/{sp_docx.DRAFT}")',
-            "플랫폼 MCP attachment_upload_prepare(type_slug, object_id, local_path=[files 의 "
-            "local_path 를 그 차례대로], field=<문서 키>) → 돌아온 script 를 셸에서 바로 한 번"
-            "(표는 5분) — 줄마다 첨부 id 가 같은 차례로",
-            "그림 줄 `![캡션](media/imageN.png?w=60)` 의 경로를 그 파일의 "
-            "`photo:<첨부 id>` 로 — `![캡션](photo:<id>?w=60)`",
-            "document_read 로 판을 읽고 document_write",
-            "셸이 없는 클라이언트면 그림 줄을 `> 그림: <캡션>` 으로 두고 사람에게 화면에서 "
-            "올려 달라고 한다(not_moved 도 함께 알린다)",
+            f'초안을 읽고 원본과 맞춰 다듬는다 — work_read(work, "{shown}/{sp_docx.DRAFT}") · '
+            "고칠 곳만 work_write(그림 줄 `![캡션](media/imageN.png?w=60)` 은 그대로 둔다)",
+            f'document_push(work, type_slug, object_id, key=<문서 키>, path="{shown}/'
+            f'{sp_docx.DRAFT}") — 여러 건이면 manifest 하나로. 초안 · 그림을 파일 그대로 '
+            "올려 계획만 세운다",
+            "계획(counts · 문제 줄)을 사람에게 보이고 묻는다 — 「좋다」 하면 "
+            "document_apply(work): 그림이 붙고 그림 줄이 photo:<첨부 id> 로 바뀌며, 곧바로 "
+            "서버 본문과 sha256 으로 견준다(화면이 편하면 jobs[].link 에서 「적용」 뒤 "
+            "document_check)",
+            "not_moved(못 옮긴 그림)는 사람에게 알린다",
         ],
     }
+
+
+@mcp.tool()
+def document_push(
+    work: str,
+    manifest: str = "",
+    type_slug: str = "",
+    object_id: str = "",
+    key: str = "",
+    path: str = "",
+    base_revision: int | None = None,
+    note: str = "",
+    allow_empty: bool = False,
+) -> dict[str, Any]:
+    """**로컬 마크다운을 파일 그대로** 플랫폼 객체의 문서 칸에 넣는 미리 보기 — 본문이 도구
+    인자를 거치지 않는다(Word 수백 건을 옮겨 적지 않는다).
+    그림(`![캡션](media/image3.png?w=60)`)도 함께 싣는다. **플랫폼에 아무것도 쓰지 않는다** —
+    플랫폼이 계획(새로 · 고침 · 그대로 · 오류, 판 · 글자 수)을 세운다. **그 계획을 사람에게
+    보이고 묻는다** — 「좋다」 하면 `document_apply(work)`(화면이 편하면 `jobs[].link` 에서
+    「적용」). 적용하면 그림을 붙이고(같은 그림이 그 문서 칸에 이미 있으면 그것) 그림 자리를
+    `photo:<첨부 id>` 로 바꿔 쓴다.
+
+    - 한 건이면 `type_slug` · `object_id` · `key`(문서 칸) · `path`(작업 폴더에서 본 마크다운 —
+      `docx_extract` 의 `draft` 등) · `base_revision`(읽고 고친 판, 비우면 지금 판).
+    - 여러 건이면 **`manifest`** — 작업 폴더의 JSON 파일(`work_write` 로 쓴다) `[{"type_slug",
+      "object_id", "key", "path", "base_revision"?, "note"?, "allow_empty"?}, …]`. 수백 건도 한
+      번에 (크면 키트가 나눠 작업 여럿으로 올린다 — 링크도 여럿, 적용은 함께 본 뒤 차례로).
+    - **빈 본문(공백뿐)은 막는다** — 올리면 그 문서가 빈 판으로 덮인다. `allow_empty`(목록이면
+      그 줄의 `"allow_empty": true`)는 **사람이 그 문서의 본문을 비우라고 말했을 때만** 켠다 —
+      짐작으로 켜지 않는다.
+    - 올리기 전에 키트가 막는 것: 없는 파일 · 폴더 밖 · 100만 자 넘음 · 빈 본문 · NUL 문자 ·
+      개인 정보 꼴 · 없는 그림 · 그림으로 못 읽는 그림 자리(제목 · 경로의 빈칸 · `/` 로
+      시작하는 경로 · `data:` — 그대로면 로컬 경로가 본문에 남는다) · 같은 칸 둘. 플랫폼이 막는
+      것: 없는 객체 · 문서 칸 아님 · 권한 · 원천 잠금 · 판이 다름 · 이미지 아님. **한 줄이라도
+      오류면 적용되지 않는다** — 그 줄을 목록에서 빼거나 고쳐 다시 올린다.
+    - 돌려주는 것: `counts` · `jobs`(작업 · 화면 링크) · `rows`(문제 줄 먼저 30줄) ·
+      `record`(올린 기록 — `document_check` 가 쓴다). 적용 뒤의 새 판 · sha256 은
+      `document_apply` 가 대조까지 해서 돌려준다(화면에서 적용했으면 `document_check`)."""
+    folder = _work(work)
+    if manifest:
+        listed = _inside_file(folder, manifest)
+        items = sp_docpush.items_of(pipeline._read_json(listed, []))
+    else:
+        if not (type_slug and object_id and key and path):
+            raise Stop(
+                "한 건이면 type_slug · object_id · key · path 를, 여러 건이면 manifest 를 "
+                "줍니다"
+            )
+        items = [
+            sp_docpush.Item(type_slug, object_id, key, path, base_revision, note, allow_empty)
+        ]
+    chosen = _target(folder)
+    out = sp_docpush.push(
+        folder, items, server=chosen.server, token=chosen.token, platform=chosen.name
+    )
+    return {
+        "platform": chosen.shown,
+        **out,
+        "note": "계획(counts · 문제 줄)을 사람에게 보이고 묻는다 — 사람이 「좋다」 고 하면 "
+        "document_apply(work) 로 적용하고 곧바로 대조한다. 화면에서 보고 싶다면 jobs[].link "
+        "(그 플랫폼 「작업」 — 이 토큰의 주인으로 로그인)에서 「적용」 을 눌러도 된다.",
+    }
+
+
+@mcp.tool()
+def document_apply(work: str, record: str = "") -> dict[str, Any]:
+    """`document_push` 의 계획을 **적용한다** — **사람이 대화에서 계획(`counts` · 문제 줄 ·
+    화면의 `jobs[].link`)을 보고 「좋다 · 적용해」 라고 한 뒤에만** 부른다. 사람의 말 없이,
+    짐작으로, 또는 오류가 있는 계획에 부르지 않는다(묶음의 `run_apply` 와 같은 규칙, ADR 0100).
+    문서는 판이 남아 사람이 옛 판으로 되돌릴 수 있다.
+
+    `record` 를 비우면 마지막으로 올린 기록(`docs/.push/<때>/push.json` 만 받는다). 작업이
+    여럿이면(크면 나눠 올렸다) **먼저 전부를 함께 본다** — 문서 올리기의 계획인가 · 오류 줄이
+    없나. 하나라도 틀리면 아무것도 넣지 않고, 다 깨끗하면 **차례로** 넣는다. 그 사이 플랫폼이
+    뒤의 작업을 거절하면(누가 그 문서를 고침 — `failed`) 거기서 멈추고 어느 작업은 들어갔고
+    어느 것은 안 들어갔는지 `message` 로 말한다 — 그대로 사람에게 전한다. 적용이 대기열에
+    있으면(`waiting` — 받아들여졌고 거절이 아니다) 다시 부르면 그 적용에 묻고 이어서 넣는다.
+    끝나면 **곧바로 대조한다**(`check` — `document_check` 와 같다, 본문을 다시 받지 않는다).
+    사람이 화면에서 먼저 적용한 작업은 건너뛴다(`already`). 돌려주는 것: `applied`(작업마다
+    `applied` · `already` · `unchanged` · `waiting` · `refused` · `failed` · `not_applied`) ·
+    `all_applied` · `waiting` · `message` · `check`(`counts` · `all_same` · 다른 줄)."""
+    folder = _work(work)
+    path = sp_docpush.record_path(folder, record)
+    chosen = _target(folder)
+    pushed = pipeline._read_json(path, [])
+    went = str((pushed or {}).get("platform") or "") if isinstance(pushed, dict) else ""
+    if went and chosen.name and went != chosen.name:
+        raise Stop(
+            f"올린 플랫폼({went})과 이 작업의 지금 플랫폼({chosen.name})이 다릅니다 — "
+            f"{chosen.name} 에 넣으려면 document_push 로 다시 올려 계획을 사람에게 다시 보인다"
+        )
+    return {
+        "platform": chosen.shown,
+        **sp_docpush.apply(folder, path, server=chosen.server, token=chosen.token),
+    }
+
+
+@mcp.tool()
+def document_check(work: str, record: str = "") -> dict[str, Any]:
+    """`document_push` 로 올린 것과 **서버의 지금 본문이 같은가** — 본문을 다시 받지 않는다(판
+    · sha256 · 붙은 그림만). 로컬 파일을 플랫폼이 쓰는 꼴(그림 자리 → 붙은 첨부의
+    `photo:<id>`)로 바꿔 sha256 을 견준다.
+
+    `record` 를 비우면 마지막 기록. 줄마다 `same`(같음) · `different`(다름 — 적용 전 · 그 뒤
+    누가 고침 · 그림이 안 붙음) · `not_written`(판 0) · `local_changed`(올린 뒤 로컬 파일이
+    바뀜) · `error`. `all_same` 이 참이면 전부 같다."""
+    folder = _work(work)
+    path = sp_docpush.record_path(folder, record)
+    chosen = _target(folder)
+    return {
+        "platform": chosen.shown,
+        **sp_docpush.check(folder, path, server=chosen.server, token=chosen.token),
+    }
+
+
+def _inside_file(folder: Path, relative: str) -> Path:
+    path = (folder / relative).resolve()
+    if folder.resolve() not in path.parents or not path.is_file():
+        raise Stop(f"작업 폴더 안의 파일이 아닙니다: {relative}")
+    return path
 
 
 # --------------------------------------------------------------------------
@@ -437,7 +575,9 @@ def table_convert(work: str, mapping: str, source: str, name: str = "") -> dict[
     source_path = _source(folder, source)
     run = sp_work.new_run(folder, name or source_path.stem)
     server, token = _maybe(folder)
-    ok, report = sp_table.convert(mapping_path, source_path, run, server=server, token=token)
+    ok, report = sp_table.convert(
+        mapping_path, source_path, run, server=server, token=token, root=folder
+    )
     return {
         "run": run.relative_to(folder).as_posix(),
         "unresolved_empty": ok,
@@ -463,7 +603,8 @@ def run_init(work: str, name: str, title: str = "", backfill: bool = False) -> s
 @mcp.tool()
 def hub_pull(work: str, group: str | list[str], name: str = "") -> str:
     """허브가 내보낸 사이드바 묶음(PLM 기준정보면 `plm`)을 **새 실행 폴더로** 받는다 — 이 PC 가
-    쌍둥이 플랫폼에 넣을 때. 그 뒤는 `run_validate` → `run_preview` → 사람이 적용. 받은 타입은
+    쌍둥이 플랫폼에 넣을 때. 그 뒤는 `run_validate` → `run_preview` → 사람이 「좋다」 하면
+    `run_apply`. 받은 타입은
     받는 플랫폼에서 허브 관리가 되어 거기서는 못 고친다. env 에 SP_HUB_SERVER · SP_HUB_TOKEN 이
     있어야 한다.
 
@@ -486,9 +627,13 @@ def hub_pull(work: str, group: str | list[str], name: str = "") -> str:
 def run_validate(work: str, run: str, ask_platform: bool = True) -> dict[str, Any]:
     """보내기 전 검사 — 식별자 겹침 · 관계 행의 칸 · 확신도 · 출처 · 미해결.
 
+    `run` 은 `runs/<이름>` · 그 이름 · 날짜를 뺀 이름(하나뿐이면) 모두 된다. 플랫폼 칸과 겹친
+    속성 키(`status` 등) · 수명이 아닌 `status` 값 · 이름이 빈 새 객체 행도 오류로 잡는다.
+
     `ask_platform` 이면(기본) **끝점이 풀리는지도 플랫폼에 묻는다** — 가리키는 것이 없거나
-    이름이 여럿과 맞는 것을 여기서 잡는다. 예전에는 미리 보기에서야 알았고, 미리 보기는
-    계획을 세우느라 몇 분이 걸린다. `SP_SERVER` · `SP_TOKEN` 이 없으면 모양만 본다.
+    이름이 여럿과 맞는 것을 여기서 잡는다. 이름이 빈 행이 이미 있는 객체를 고치는 것인지도.
+    예전에는 미리 보기에서야 알았고, 미리 보기는 계획을 세우느라 몇 분이 걸린다. `SP_SERVER` ·
+    `SP_TOKEN` 이 없으면 모양만 본다.
     """
     folder = _work(work)
     server, token = _maybe(folder) if ask_platform else ("", "")
@@ -498,12 +643,13 @@ def run_validate(work: str, run: str, ask_platform: bool = True) -> dict[str, An
 
 @mcp.tool()
 def run_preview(work: str, run: str) -> dict[str, Any]:
-    """플랫폼에 **아무것도 저장하지 않고** 미리 본다. 요약을 사람에게 보이고, 괜찮으면 **사람이
-    직접** 적용하게 안내한다 — 이 도구들에는 적용이 없다.
+    """플랫폼에 **아무것도 저장하지 않고** 미리 본다. **요약을 사람에게 보이고 묻는다** —
+    어느 플랫폼에(`platform` 먼저), 정의 변경 · 경고(「비슷한 정의」 · 「같은 칸 다른 모양」
+    이면 따로 묻는다), 타입마다 새로 · 고침 · 그대로 · 오류, 끊을 선 · 사라질 것.
 
-    적용하는 길은 **`apply_on_screen` 이 먼저다**: 그 플랫폼 화면 「작업」 에 이 계획이 펼쳐진
-    채로 열리고, 사람이 「적용」 을 누른다(명령 창이 필요 없다 · 그 플랫폼의 화면이니 엉뚱한
-    곳에 안 들어간다). 명령 창이 편한 사람에게는 `apply_command`.
+    사람이 **「좋다 · 적용해」** 라고 하면 `run_apply(work, run)` — 이 계획 그대로 넣는다.
+    사람이 화면에서 보겠다면 `apply_on_screen`(그 플랫폼 화면 「작업」 에 이 계획이 펼쳐진 채로
+    열린다 — 「적용」 을 누른다), 명령 창이 편하면 `apply_command`.
     """
     folder = _work(work)
     path = _run(folder, run)
@@ -524,9 +670,48 @@ def run_preview(work: str, run: str) -> dict[str, Any]:
         "summary": summary,
         "apply_on_screen": pipeline.jobs_link(chosen.server, job) if ok and job else None,
         "apply_command": (pipeline.command_line("apply", f'"{path}"') if ok else None),
-        "note": "사람이 apply_on_screen 을 열어 「적용」 을 누른다(계획을 본 사람 — 이 토큰의 "
-        "주인 — 으로 로그인해 있어야 한다). 명령 창이면 apply_command 를 아무 창에나.",
+        "note": "요약을 사람에게 보이고 묻는다 — 「좋다 · 적용해」 면 run_apply(work, run). "
+        "화면에서 하겠다면 apply_on_screen 에서 「적용」(계획을 본 사람 — 이 토큰의 주인 — "
+        "으로 로그인해 있어야 한다), 명령 창이면 apply_command.",
     }
+
+
+@mcp.tool()
+def run_apply(work: str, run: str) -> dict[str, Any]:
+    """`run_preview` 로 미리 본 계획을 **적용한다** — **사람이 대화에서 그 요약을 보고 「좋다 ·
+    적용해」 라고 한 뒤에만** 부른다. 사람의 말 없이, 짐작으로, 앞선 다른 실행의 「좋다」 로,
+    또는 오류가 있는 미리 보기에 부르지 않는다(ADR 0100).
+
+    **미리 본 그 계획 작업**을 넣는다 — 화면의 「적용」 과 같은 길(같은 파일 · 같은 지문).
+    넣는 곳은 미리 본 플랫폼이다. 보내지 않는 것: 미리 본 뒤 파일이 바뀜 · 미리 보기 오류 ·
+    정의 확정 전(확정 뒤 바뀜) · **실행이 싣는 정의가 지금 확정한 정의가 아님**(확정 뒤 다시
+    변환) · **미리 본 뒤 이 작업의 넣을 곳을 바꿈**(`work_platform` — 그곳에서 다시 미리
+    본다) · 이미 적용한 실행 · 같은 묶음을 다른 실행에서 이미 적용함 · 닫은 실행. 그 사이 누가
+    바꿔 계획과 달라졌으면 플랫폼이 거절한다(`failed` — 다시 미리 보고 다시 묻는다). 단
+    **백필(가벼운 미리 보기)은 지문이 없어** 적용할 때 다시 판정한다 — 그 사이 바뀐 것을
+    거절하지 않는다. 화면에서 먼저 적용했으면 또 넣지 않는다(`already`).
+
+    돌려주는 것: `state`(`applied` · `already` · `waiting` · `refused` · `failed`) ·
+    `applied` · `summary` · `run_id`(넣은 판 — 되돌릴 때 `run_undo` 에). **`waiting` 은
+    거절이 아니다** — 플랫폼이 받았고 대기열에 있다(워커가 바쁨). 다시 적용하지 말고 그 말을
+    그대로 전한다 — `work_status` 가 끝나면 「적용함」(실패면 「적용 거절됨」)으로 바꾼다."""
+    folder = _work(work)
+    path = _run(folder, run)
+    sp_work.before_apply(folder, path)
+    seen = pipeline.preview_platform(path)
+    chosen = pipeline.target(seen) if seen else _target(folder)
+    out = pipeline.cmd_apply_plan(path, server=chosen.server, token=chosen.token)
+    out.pop("result", None)
+    return {"platform": chosen.shown, **out}
+
+
+@mcp.tool()
+def run_close(work: str, run: str, reason: str) -> str:
+    """**쓰지 않을 실행을 닫는다** — 작업 상태의 할 일에서 빠지고 다시 미리 보지 않는다. 지우지
+    않는다(무엇을 했는지 남는다). 고쳐서 새 실행을 만든 뒤의 옛 실행 · 같은 묶음을 이미 적용한
+    실행에 쓴다. `reason` 에 왜 닫는지. 적용한 실행은 닫지 않는다(되돌리려면 `run_undo`)."""
+    folder = _work(work)
+    return sp_work.close(folder, _run(folder, run), reason=reason)
 
 
 @mcp.tool()
@@ -543,21 +728,43 @@ def runs_list(limit: int = 20, platform: str = "") -> dict[str, Any]:
 def run_undo(run_id: str, platform: str = "") -> dict[str, Any]:
     """넣은 판 하나를 되돌리면 **무엇이 되돌아가나** — 계획만. 아무것도 안 바뀐다.
 
-    요약을 사람에게 보이고, 되돌릴지는 사람이 `undo_command` 를 실행해 정한다(이 서버에는
-    되돌리는 도구가 없다 — 적용과 같은 규칙이다). 건너뛰는 줄의 이유도 함께 보인다.
+    **요약을 사람에게 보이고 묻는다**(건너뛰는 줄의 이유도 함께). 사람이 「되돌려」 라고 하면
+    `run_undo_apply(run_id, plan_job)` — 이 계획 그대로 되돌린다(적용과 같은 규칙이다).
+    명령 창이 편하면 `undo_command`, 화면이면 `on_screen`.
     """
     chosen = _target(platform=platform)
-    ok, summary = pipeline.cmd_undo(run_id, server=chosen.server, token=chosen.token)
+    # 판 번호는 uuid 꼴만 — 번호 자리에 주소를 이어 붙여 계획 대신 적용을 부르지 못하게.
+    run_id = pipeline.job_uuid(run_id, "되돌릴 판의 번호")
+    ok, summary, job = pipeline.undo_job(run_id, server=chosen.server, token=chosen.token)
     where = f" --platform {chosen.name}" if chosen.name else ""
     return {
         "ok": ok,
         "platform": chosen.shown,
         "summary": summary,
+        "plan_job": job if ok else None,
+        "on_screen": pipeline.jobs_link(chosen.server, job) if ok and job else None,
         "undo_command": (
             pipeline.command_line("undo", f"{run_id}{where}", "--apply") if ok else None
         ),
-        "note": "사람이 아무 명령 창에서 undo_command 를 실행한다.",
+        "note": "요약을 사람에게 보이고 묻는다 — 「되돌려」 면 run_undo_apply(run_id, "
+        "plan_job). 명령 창이면 undo_command, 화면이면 on_screen.",
     }
+
+
+@mcp.tool()
+def run_undo_apply(run_id: str, plan_job: str, platform: str = "") -> dict[str, Any]:
+    """`run_undo` 가 보인 되돌리기 계획을 **적용한다** — **사람이 대화에서 그 요약을 보고
+    「되돌려」 라고 한 뒤에만** 부른다. 사람의 말 없이 · 짐작으로 부르지 않는다(ADR 0100).
+
+    `plan_job` 은 `run_undo` 가 준 그 계획 — 그 판의 되돌리기 계획이 아니면 보내지 않는다.
+    그 사이 누가 고쳐 계획과 달라졌으면 플랫폼이 거절한다(`failed` — `run_undo` 로 다시 보고
+    다시 묻는다). 이미 되돌렸으면 `already`. 대기열에 있으면 `waiting`(거절이 아니다 — 다시
+    부르지 말고 그 플랫폼 화면 「작업」 에서 끝났는지 본다). 그 사이 남이 고친 줄은 되돌리지
+    않고 이유가 줄에 온다. 돌려주는 것: `state` · `undone` · `summary`."""
+    chosen = _target(platform=platform)
+    out = pipeline.cmd_undo_apply(run_id, plan_job, server=chosen.server, token=chosen.token)
+    out.pop("result", None)
+    return {"platform": chosen.shown, **out}
 
 
 if __name__ == "__main__":

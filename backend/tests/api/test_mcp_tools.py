@@ -363,3 +363,27 @@ def test_토큰이_거절되면_게이트웨이가_다시_받는_신호로_실�
     with pytest.raises(server.BackendUnauthorized) as caught:
         asyncio.run(server.jobs_list(stale.ctx))
     assert str(caught.value).startswith("GET /api/simulations/items → HTTP 401: ")
+
+
+def test_도구_인자로_다른_엔드포인트를_불러_해석을_취소하지_못한다(
+    client: TestClient, member: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**게시 도구에 `<id>/cancel#` 을 주면 해석 취소가 불렸다**(v0.40.0 까지). httpx 가 `#`
+    뒤를 버려 `POST /api/simulations/<id>/cancel` 로 갔고, HWAX 게이트웨이는 위험 도구를
+    **이름**(`job_cancel`)으로 막으므로 그대로 지나갔다 — 작업 이름 · 결과에 심은 글로도 닿는
+    길이다. 이제 인자는 마디 하나이고, 주소를 바꾸는 꼴은 보내기 전에 막힌다(Standard Platform
+    ADR 0102 §5 와 같은 규칙)."""
+    from tests.api.test_simulations import _create
+
+    monkeypatch.setattr(get_settings(), "jobs_inline", False)  # 대기 중으로 남겨 둔다
+    made = _create(client, member, workspace=member.workspace)
+    assert made.status_code == 201, made.text
+    job_id = made.json()["id"]
+    bot = _bot(client, member, ["read", "simulations:write"])
+
+    for attack in (f"{job_id}/cancel#", f"{job_id}/cancel?x=1", f"../{job_id}/cancel"):
+        assert bot.refused(server.job_publish, attack).startswith("부를 수 없는 경로입니다")
+    # `#` 만 붙인 것은 마디 하나(`<id>%23`)로 가서 없는 작업이 된다 — 취소로 가지 않는다.
+    assert bot.refused(server.job_retry, f"{job_id}#")
+    status = client.get(f"/api/simulations/{job_id}", headers=member.headers).json()
+    assert status["status"] == "queued", status

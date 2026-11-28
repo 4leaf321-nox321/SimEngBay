@@ -841,6 +841,92 @@ def test_패널_자료도_401_이면_게이트웨이가_다시_받는_모양으�
         _run(server.panel_data, "/simulations/j1")
 
 
+#: 도구 인자로 주소를 바꾸려는 꼴 — 작업 이름 · 결과 · 문서에 심은 글(프롬프트 주입)로 닿는다.
+ATTACKS = (
+    "j1/cancel#",
+    "j1/cancel?x=1",
+    "../j2/cancel",
+    "j1/../j2",
+    "..",
+    ".",
+    "j1#",
+    "j1\\cancel",
+    "j1%2Fcancel",
+    "j1%2e%2e",
+    "j1\x00",
+)
+
+
+def test_도구_인자는_경로의_마디_하나라_다른_엔드포인트를_부르지_못한다() -> None:
+    """**인자가 주소를 바꾸지 못한다**(Standard Platform ADR 0102 §5 와 같은 규칙). httpx 는
+    `..` 를 접고 `#` 뒤를 버리고 `?` 뒤를 쿼리로 읽는다 — 고치기 전에는
+    `job_publish("<id>/cancel#")` 가 `POST /api/simulations/<id>/cancel`, 곧 위험 도구
+    `job_cancel` 이 됐다(HWAX 게이트웨이는 도구 **이름**으로 막는다). 이제 인자는 마디 하나로
+    인용되고(`_seg`), 그래도 주소를 바꾸는 꼴은 보내기 전에 막혀 보통 오류로 끝난다."""
+    seen = _serve(lambda _r: httpx.Response(200, json={"id": "j1", "status": "done"}))
+    for attack in ATTACKS:
+        before = len(seen)
+        got = _run(server.job_publish, attack)
+        sent = seen[before:]
+        if isinstance(got, dict) and got.get("unsafe_path"):
+            assert sent == [], attack
+            assert got["error"].startswith("부를 수 없는 경로입니다"), got
+            continue
+        # 보냈다면 인자는 마디 하나다 — 늘 그 작업의 게시 자리로 간다.
+        assert [one.method for one in sent] == ["POST"], attack
+        parts = sent[0].url.raw_path.decode("ascii").split("/")
+        assert parts[:3] == ["", "api", "simulations"] and parts[4:] == ["publish"], (
+            attack,
+            parts,
+        )
+    assert not any(one.url.path.endswith(("/cancel", "/retry")) for one in seen)
+    # 고치기 전에 해석 취소를 부르던 바로 그 꼴은 보내기 전에 막힌다.
+    assert _run(server.job_publish, "j1/cancel#").get("unsafe_path") is True
+    # 보통 id 는 그대로 간다.
+    _run(server.job_publish, "j1")
+    assert seen[-1].url.raw_path == b"/api/simulations/j1/publish"
+
+
+def test_스터디_인자도_같고_패널은_쿼리를_떼어_보낸다() -> None:
+    seen = _serve(lambda _r: httpx.Response(200, json={"ok": True}))
+    for tool in (server.study_publish, server.study_cancel):
+        got = _run(tool, "s1/../../j1/cancel")
+        assert got.get("unsafe_path") is True, tool
+    assert seen == []
+    # 패널의 쪽 · 거르기는 쿼리로 — 경로를 지키는 자리를 지나도록 `params=` 로 떼어 보낸다.
+    _run(server.panel_data, "/simulations/studies?scope=mine&limit=20")
+    assert seen[-1].url.raw_path == b"/api/simulations/studies?scope=mine&limit=20"
+    assert dict(seen[-1].url.params) == {"scope": "mine", "limit": "20"}
+
+
+def test_경로를_지키는_자리는_주소를_바꾸는_꼴을_보내기_전에_막는다() -> None:
+    """도구마다 따로 보면 새 도구를 넣은 사람이 그 한 줄을 잊는다 — **모든 요청이 지나는 한
+    자리**(`_GuardedClient`)가 본다. 그래서 인용(`_seg`)을 잊은 경로도 여기서 걸린다."""
+    for path in (
+        "/api/simulations/j1/cancel#/publish",
+        "/api/simulations/j1?x=1",
+        "/api/simulations/../auth/me",
+        "/api/simulations/./j1",
+        "/api/simulations/j1%2Fcancel",
+        "/api/simulations/%2e%2e/auth/me",
+        "/api/simulations/j1%5Ccancel",
+        "/api/simulations/j1\\cancel",
+        "/api/simulations/j1\x7f",
+        "/auth/me",
+    ):
+        assert server._path_refusal(path), path
+    for path in (
+        "/api/simulations/j1/publish",
+        "/api/simulations/studies/%EC%8A%A4%ED%84%B0%EB%94%94",  # 한글 slug
+        "/api/simulations/j1%252Fcancel",  # 인자의 `%` 는 `%25` — 마디 하나 그대로
+    ):
+        assert server._path_refusal(path) is None, path
+    seen = _serve(lambda _r: httpx.Response(200, json={}))
+    with pytest.raises(server.UnsafePath):
+        asyncio.run(server._post(_ctx("Bearer t"), "/api/simulations/j1/cancel#/publish"))
+    assert seen == []
+
+
 def test_서버_상태는_누구나_솔버_요약_관리자는_워커까지() -> None:
     solvers = [{"solver": "calculix", "workers_alive": 0, "queued": 3}]
     _route({("GET", "/api/simulations/solvers"): solvers})

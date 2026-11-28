@@ -291,33 +291,66 @@ def test_확장마다_하는_일_한_줄이_있고_목록이_싣는다(
 
 
 def test_꺼진_확장의_범위는_토큰_발급_목록에서_빠진다(
-    client: TestClient, admin: Signed
+    admin: Signed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`caegroup:write` 는 caegroup 을 켰을 때만 고른다. 꺼진 확장의 경로는 404 라 그 범위로
-    열 문이 없는데, 목록에 남아 있으면 켜져 있는 기능으로 읽힌다(2026-10-23)."""
+    """확장이 연 범위(`gamma:write`)는 그 확장을 켰을 때만 고른다. 꺼진 확장의 경로는 404 라 그
+    범위로 열 문이 없는데, 목록에 남아 있으면 켜져 있는 기능으로 읽힌다(2026-10-23).
 
-    def listed() -> list[str]:
-        got = client.get("/api/auth/token-scopes", headers=admin.headers)
-        assert got.status_code == 200, got.text
-        return list(got.json()["scopes"])
+    SimEngBay 는 범위를 여는 확장을 들이지 않았다(SP 의 `caegroup` 은 뺐다, ADR 0015) — 그래서
+    가짜 확장으로 본다. 범위 목록은 프로세스 전역이라 이 시험 동안만 바꾼다."""
+    import sys
+    import types
 
-    def issue() -> Any:
-        return client.post(
-            "/api/auth/tokens",
-            json={"name": "디지털 트윈", "scopes": ["read", "caegroup:write"]},
-            headers=admin.headers,
-        )
+    from fastapi import APIRouter
 
-    toggle = "/api/server/extensions/caegroup"
-    assert client.patch(toggle, json={"enabled": False}, headers=admin.headers).is_success
-    assert "caegroup:write" not in listed()
-    # 코어의 범위는 그대로다.
-    assert {"read", "objects:write", "ontology:write"} <= set(listed())
-    refused = issue()
-    assert refused.status_code == 400
-    message = refused.json()["error"]["message"]
-    assert "비활성 확장 모듈" in message and "caegroup" in message
+    from app import extensions as loader
+    from app.shared import scopes
 
-    assert client.patch(toggle, json={"enabled": True}, headers=admin.headers).is_success
-    assert "caegroup:write" in listed()
-    assert issue().status_code == 201, "켜면 다시 고를 수 있다"
+    monkeypatch.setattr(scopes, "_known", list(scopes._known))
+    monkeypatch.setattr(scopes, "_owners", {k: set(v) for k, v in scopes._owners.items()})
+    monkeypatch.setattr(scopes, "_write", list(scopes._write))
+
+    module = types.ModuleType("app.extensions.gamma")
+    made = APIRouter(prefix="/ext/gamma")
+    made.add_api_route("/ping", lambda: {"extension": "gamma"}, methods=["GET"])
+
+    def register(api: APIRouter) -> None:
+        api.include_router(made)
+        scopes.register_write_scope("/api/ext/gamma", "gamma:write")
+
+    module.register = register  # type: ignore[attr-defined]
+    module.DESCRIPTION = "범위를 여는 가짜 확장"  # type: ignore[attr-defined]
+    sys.modules["app.extensions.gamma"] = module
+    monkeypatch.setattr(loader, "available", lambda: ("gamma", "sample"))
+    try:
+        with TestClient(_app_with(monkeypatch, "gamma")) as web:
+
+            def listed() -> list[str]:
+                got = web.get("/api/auth/token-scopes", headers=admin.headers)
+                assert got.status_code == 200, got.text
+                return list(got.json()["scopes"])
+
+            def issue() -> Any:
+                return web.post(
+                    "/api/auth/tokens",
+                    json={"name": "디지털 트윈", "scopes": ["read", "gamma:write"]},
+                    headers=admin.headers,
+                )
+
+            assert "gamma:write" in listed()
+            toggle = "/api/server/extensions/gamma"
+            assert web.patch(toggle, json={"enabled": False}, headers=admin.headers).is_success
+            assert "gamma:write" not in listed()
+            # 코어의 범위는 그대로다.
+            assert {"read", "objects:write", "ontology:write"} <= set(listed())
+            refused = issue()
+            assert refused.status_code == 400
+            message = refused.json()["error"]["message"]
+            assert "비활성 확장 모듈" in message and "gamma" in message
+
+            assert web.patch(toggle, json={"enabled": True}, headers=admin.headers).is_success
+            assert "gamma:write" in listed()
+            assert issue().status_code == 201, "켜면 다시 고를 수 있다"
+    finally:
+        sys.modules.pop("app.extensions.gamma", None)
+        get_settings.cache_clear()

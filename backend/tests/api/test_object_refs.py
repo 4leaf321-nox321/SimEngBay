@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 
-import importlib.util
 import uuid
-from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -22,8 +20,6 @@ from app.modules.ontology.models import ObjectType
 from app.modules.workspaces.models import Workspace
 from tests.api.conftest import Signed
 from tests.api.test_ontology import _make_object, _make_property, _make_type
-
-MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "versions"
 
 
 def _refs(db: Session, src: str) -> set[tuple[str, str]]:
@@ -178,25 +174,18 @@ def test_일괄_입력과_부서를_가리키는_칸도_색인에_든다(
     assert any(key == "owner" for key, _ in refs), "원 표(부서)를 가리키는 칸도 든다"
 
 
-def _old_updated_function() -> str:
-    """0049 가 걸었던 고치기 트리거(되돌리면 0075 가 거는 것) — 견줄 기준."""
-    spec = importlib.util.spec_from_file_location("m0049", MIGRATIONS / "0049_object_refs.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    text_ = str(module.FUNCTIONS)
-    start = text_.index("CREATE OR REPLACE FUNCTION object_refs_updated()")
-    return text_[start : text_.index("END $$;", start) + len("END $$;")]
-
-
-def test_고치기_트리거는_옛_트리거와_같은_색인을_남긴다(
+def test_고치기_트리거는_갱신마다_처음부터_다시_뽑은_색인과_같다(
     client: TestClient, admin: Signed, db: Session
 ) -> None:
-    """옛 트리거(0049 — 속성이 바뀐 행의 줄을 통째로 다시 씀)와 새 트리거(0075 — 달라진 줄만)를
-    **같은 갱신들**에 돌려 색인을 견준다. 한 줄 문장(정적 SQL)과 70줄 문장(그때 계획하는
-    `EXECUTE`)을 모두, 그리고 한 줄 문장이 먼저 계획을 굳힌 같은 연결에서. 타입을 바꿔도 같은
-    (누가 · 칸 · 누구를)이 남는 경우(두 타입이 같은 키의 참조 칸을 가진다)까지.
-    한 트랜잭션 안에서 하고 되돌린다 — 함수 바꿔치기도 함께 사라진다."""
+    """고치기 트리거(달라진 줄만 지우고 넣는다)를 **갱신마다** 처음부터 다시 뽑은 색인
+    (`refindex.rows_of`)과 견준다. 한 줄 문장(정적 SQL)과 70줄 문장(그때 계획하는 `EXECUTE`)을
+    모두, 그리고 한 줄 문장이 먼저 계획을 굳힌 같은 연결에서. 타입을 바꿔도 같은
+    (누가 · 칸 · 누구를)이 남는 경우(두 타입이 같은 키의 참조 칸을 가진다)까지. 한 트랜잭션
+    안에서 하고 되돌린다.
+
+    SP 는 이것을 옛 트리거(0049 — 바뀐 행의 줄을 통째로 다시 씀)와 견줬다. SimEngBay 는 마지막
+    판(0075)만 `0015_sp_ontology` 로 들였다 — 견줄 옛 판이 없어 다시 뽑은 것을 기준으로
+    둔다."""
     w = _world(client, admin)
     other = _make_type(client, admin, label="다른 기록")
     _make_property(
@@ -255,40 +244,32 @@ def test_고치기_트리거는_옛_트리거와_같은_색인을_남긴다(
             )
         ]
 
-    results: dict[str, list[list[tuple[Any, ...]]]] = {}
+    seen: list[list[tuple[Any, ...]]] = []
     try:
-        for name, function in (
-            ("옛", _old_updated_function()),
-            ("새", refindex.UPDATED_FUNCTION),
-        ):
-            nested = db.begin_nested()
-            db.execute(text(function))
-            seen: list[list[tuple[Any, ...]]] = []
-            # 한 줄(정적 SQL) 다음에 70줄(EXECUTE) — 한 줄짜리 계획이 먼저 굳은 연결이다.
-            for part in (ids[:1], ids[1:]):
-                args = {
-                    "ids": part,
-                    "half": part[: max(1, len(part) // 2)],
-                    "one": w["one"],
-                    "two": w["two"],
-                    "three": three,
-                    "other": other_id,
-                    "case": case.id,
-                }
-                for step in steps:
-                    db.execute(text(step), args)
-                    seen.append(snapshot(part))
-                # 끝 상태는 처음부터 다시 뽑은 것과 같다.
+        nested = db.begin_nested()
+        # 한 줄(정적 SQL) 다음에 70줄(EXECUTE) — 한 줄짜리 계획이 먼저 굳은 연결이다.
+        for part in (ids[:1], ids[1:]):
+            args = {
+                "ids": part,
+                "half": part[: max(1, len(part) // 2)],
+                "one": w["one"],
+                "two": w["two"],
+                "three": three,
+                "other": other_id,
+                "case": case.id,
+            }
+            for step in steps:
+                db.execute(text(step), args)
+                now = snapshot(part)
                 again = db.execute(
                     text(refindex.rows_of("(SELECT * FROM objects WHERE id = ANY(:ids))")),
                     {"ids": part},
                 )
-                assert sorted(tuple(one) for one in again) == sorted(seen[-1])
-            results[name] = seen
-            nested.rollback()
+                assert sorted(tuple(one) for one in again) == sorted(now), step
+                seen.append(now)
+        nested.rollback()
     finally:
         db.rollback()
-    assert results["새"] == results["옛"]
     # 빈 것끼리 같다는 시험이 아니다 — 한 줄은 참조 칸을 비우기 전까지, 70줄은 끝까지(절반만
     # 비우고 지운다) 줄이 남아 있다.
-    assert all(results["새"][:3]) and all(results["새"][len(steps) :])
+    assert all(seen[:3]) and all(seen[len(steps) :])

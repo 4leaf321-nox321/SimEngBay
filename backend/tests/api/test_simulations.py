@@ -166,11 +166,12 @@ def test_전역_작업은_시스템_관리자만(
 def test_남의_닫힌_부서_작업은_보이지_않는다(
     client: TestClient, db: Session, member: Signed, admin: Signed
 ) -> None:
-    """남의 작업은 게시 전에는 안 보인다(ADR 0008) — 닫힌 부서든 아니든. 없는 것과 같게
-    답한다(403 으로 가르면 id 가 존재한다는 사실이 샌다)."""
+    """남의 작업은 게시 전에는 안 보인다(ADR 0008) — 내가 멤버가 아닌 부서의 것이라도. 없는
+    것과 같게 답한다(403 으로 가르면 id 가 존재한다는 사실이 샌다). (부서의 「멤버만」 칸
+    `restricted` 는 SP 를 들이며 지웠다 — 부르는 조회가 없었다, `shared/permissions.py`.)"""
     from app.modules.workspaces.models import Workspace
 
-    other = Workspace(slug="closed-lab", name="닫힌 연구소", restricted=True)
+    other = Workspace(slug="closed-lab", name="닫힌 연구소")
     db.add(other)
     db.commit()
     created = _create(client, admin, workspace="closed-lab")

@@ -78,7 +78,8 @@ def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def vehicle(client: TestClient, admin: Signed) -> Iterator[tuple[str, str]]:
     """우리 온톨로지에 「차종 X」 가 있다 — CompCore 가 이은 것과 같은 식별자. (slug, id)."""
-    slug = _make_type(client, admin, "vehicle_model", label="차종")
+    # 식별자로 잇는다 — SP 의 타입은 기본이 「식별자 안 씀」(`key_policy="none"`)이다.
+    slug = _make_type(client, admin, "vehicle_model", label="차종", key_policy="required")
     made = _make_object(client, admin, slug, key="VM-001", label="차종 X")
     yield slug, str(made["id"])
 

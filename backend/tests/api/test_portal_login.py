@@ -712,26 +712,27 @@ def test_진단은_시스템_관리자만_보고_공개_키가_닿는지_말한�
     assert any("MCP_PUBLIC_URL" in one for one in body["problems"])
 
 
-def test_발급자를_못_정하면_로그인을_거절하고_진단이_말한다(
-    browser: TestClient,
+def test_발급자를_안_적어도_설치돼_온_포털의_기본값으로_읽고_진단도_그렇게_말한다(
     fake_portal: FakePortal,
     client: TestClient,
     admin: Signed,
-    db: Session,
-    workspace: Workspace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """사내 주소를 코드에 두지 않으므로 `PORTAL_ISSUER` · `PORTAL_LAUNCH_URL` · `PUBLIC_URL` 이
-    다 없으면 발급자를 모른다 — 「iss 가 빈 토큰만 받는다」 로 조용히 튕기지 않고 그렇다고
-    말한다."""
+    """SP 는 사내 주소를 코드에 두지 않아 `PORTAL_ISSUER` · `PORTAL_LAUNCH_URL` ·
+    `PUBLIC_URL` 이 다 없으면 발급자를 비우고 로그인을 거절한다. SimEngBay 는
+    `DEFAULT_PORTAL_ISSUER` 로 설치돼 왔다(`PORTAL_JWKS_URL` 만 적은 설치) — 셋 다 없어도 그
+    값으로 읽고, 진단은 「정하지 못했다」 를 말하지 않는다(말하면 멀쩡한 설치에 고칠 일이
+    있다고 읽힌다)."""
+    from app.config import DEFAULT_PORTAL_ISSUER
+
     for key in ("PORTAL_ISSUER", "PORTAL_LAUNCH_URL", "PUBLIC_URL"):
         monkeypatch.setenv(key, "")
     get_settings.cache_clear()
-    user = _person(db, workspace)
-    assert _reason(_arrive(browser, fake_portal.mint(user.email))) == portal.INVALID
     body = client.get("/api/auth/portal-status", headers=admin.headers).json()
-    assert body["issuer"] == ""
-    assert any(one.startswith("발급자(iss)를 정하지 못했습니다") for one in body["problems"])
+    assert body["issuer"] == DEFAULT_PORTAL_ISSUER
+    assert not any(
+        one.startswith("발급자(iss)를 정하지 못했습니다") for one in body["problems"]
+    )
 
 
 def test_진단은_꺼진_것도_말한다(client: TestClient, admin: Signed, portal_off: None) -> None:

@@ -1793,11 +1793,10 @@ def rename_interface_option(
             f"「{payload.to_value}」 은 이미 있는 값입니다. 둘을 합치려면 먼저 저장된 값을 "
             "옮기세요."
         )
-    implementers = [
-        one
-        for one in db.scalars(select(ObjectType))
-        if one.slug in interfaces.implementers(interfaces.load(db), slug)
-    ]
+    # 구현 타입 이름은 **한 번** 읽는다 — 타입마다 인터페이스 전부를 다시 읽으면 타입 수의
+    # 제곱이 된다(SP 3196156 그대로였다, 타입이 수천 개 쌓인 시험 DB 에서 한 번에 87초).
+    names = interfaces.implementers(interfaces.load(db), slug)
+    implementers = [one for one in db.scalars(select(ObjectType)) if one.slug in names]
     total = 0
     for one in implementers:
         prop = db.scalar(

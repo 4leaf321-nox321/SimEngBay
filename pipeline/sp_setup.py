@@ -6,7 +6,7 @@
     python sp_setup.py --work-root "D:\\온톨로지작업" --platform rootdesign \\
                        --server http://<서버>:3030/rootdesign --token spt_... \\
                        --write-claude --write-claude-code
-    python sp_setup.py --platform simengbay --server http://<서버>:8040/simengbay \\
+    python sp_setup.py --platform simengbay --server http://<서버>:8070/simengbay \\
                        --token spt_... --no-install  # 두 번째 플랫폼 — 앞의 것은 남는다
     python sp_setup.py --forget simengbay           # 등록을 뺀다
 

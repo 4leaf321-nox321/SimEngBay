@@ -602,6 +602,97 @@ in_container() {
         "$INSTALL_DIR/app.sif" "$@"
 }
 
+# ───────────────────────── pgvector — 온톨로지의 뜻 칸(SP ADR 0050) ─────────────────────────
+# **pgvector** — 임베딩(글의 뜻을 숫자 1,024개로 적은 것)을 DB 에 담고 가까운 것을 찾는 확장. 온톨로지의
+# `object_embeddings` 표(0015)가 그 형식을 쓴다 — 뜻으로 찾기 자체는 기본으로 꺼져 있어도(`EMBEDDING_BACKEND=off`)
+# 표는 선다. pg_trgm 과 달리 「신뢰된 확장」 이 아니라 superuser 만 만든다 — 그래서 마이그레이션이 아니라 여기서
+# postgres 계정으로 만든다(SP 판 그대로).
+#
+# **못 갖추면 멈춘다**(`require_vector`) — update 는 서비스를 **내리기 전에**(옛 판이 그대로 돈다), install · reset
+# 은 마이그레이션 앞에서. prepare 는 경고하고 이어 간다. 고친 뒤 `sudo ./deploy.sh pgvector` 로 이것만 다시.
+# **폐쇄망을 전제한다** — 번들의 `pgvector_debs/`(build_bundle.sh 가 빌드 머신 = 운영과 같은 우분투 24.04 에서
+# 받는다)가 1순위, 없으면 apt.
+#
+# `extensions` 스키마에 둔다 — 앱의 표(public)와 섞이지 않고, 시험이 public 을 통째로 지웠다 세워도 남는다.
+# 앱은 `extensions.vector` 로 적는다(search_path 에 기대지 않는다 — 복구한 DB 에는 그 설정이 따라오지 않는다).
+VECTOR_SQL="SET client_min_messages = warning;
+CREATE SCHEMA IF NOT EXISTS extensions;
+GRANT USAGE ON SCHEMA extensions TO PUBLIC;
+DO \$\$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+        CREATE EXTENSION vector SCHEMA extensions;
+    ELSIF (SELECT extnamespace::regnamespace::text FROM pg_extension WHERE extname = 'vector') <> 'extensions' THEN
+        ALTER EXTENSION vector SET SCHEMA extensions;
+    END IF;
+END \$\$;
+ALTER EXTENSION vector UPDATE;"
+PG_SHARE="${PG_SHARE:-/usr/share/postgresql}"
+
+# apt 는 **묻지 않게** — 스크립트로 도는 갱신에서 needrestart 의 「어느 서비스를 다시 띄울까」 창이 기다리면
+# 갱신이 거기서 멈춘다. 다른 서비스를 다시 띄우지도 않는다(그것이 이 서버의 PostgreSQL 일 수 있다).
+apt_quiet() { DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get "$@"; }
+
+# 패키지 — **대기 서버에도 깐다.** 확장은 복제로 오지만 그것을 읽는 라이브러리는 서버마다 있어야 하고,
+# 승격하는 날 없으면 그 표를 못 읽는다. 번들의 .deb(빌드 머신 = 운영과 같은 우분투 24.04)가 1순위 —
+# 폐쇄망에서도 되고 두 서버의 판이 같다. 없으면 apt.
+ensure_vector_package() {  # $1=PostgreSQL 주 판(16)
+    local major="$1" debs
+    [[ -f "$PG_SHARE/$major/extension/vector.control" ]] && return 0
+    info "pgvector 설치 (postgresql-$major-pgvector)"
+    debs="$(compgen -G "${HERE:-.}/pgvector_debs/postgresql-$major-pgvector_*.deb" || true)"
+    if [[ -n "$debs" ]]; then
+        # apt 가 닿으면 의존성까지 함께 풀고, 완전 차단이면 dpkg 로 바로(의존성은 PostgreSQL 자신뿐이다).
+        # shellcheck disable=SC2086
+        apt_quiet install -y $debs 2>/dev/null || dpkg -i $debs 2>/dev/null || true
+    fi
+    [[ -f "$PG_SHARE/$major/extension/vector.control" ]] && return 0
+    apt_quiet install -y --no-install-recommends "postgresql-$major-pgvector" && return 0
+    warn "pgvector 를 깔지 못했습니다 — 저장소에 닿지 않고 번들에도 postgresql-$major-pgvector .deb 가 없습니다. 닿는 PC 에서 'apt-get download postgresql-$major-pgvector' 로 받아 옮겨 'sudo dpkg -i' 로 깐 뒤 sudo ./deploy.sh pgvector"
+    return 1
+}
+
+ensure_vector() {
+    local version major found
+    version="$(sudo -u postgres psql -X -tAqc 'SHOW server_version_num' 2>/dev/null)" || version=""
+    if [[ -z "$version" ]]; then
+        warn "이 서버의 PostgreSQL 에 붙지 못해 pgvector 를 건너뜁니다 — DB 가 다른 서버면 그 서버에서 postgresql-<판>-pgvector 를 깔고: sudo -u postgres psql -d $DB_NAME -c 'CREATE SCHEMA IF NOT EXISTS extensions; GRANT USAGE ON SCHEMA extensions TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector SCHEMA extensions'"
+        return 2   # 이 서버에서는 모른다 — 있는지는 마이그레이션이 본다(require_vector)
+    fi
+    major=$(( version / 10000 ))
+    ensure_vector_package "$major" || return 1
+    if pg_in_recovery; then
+        # 대기는 만들 수 없다 — 주에서 만든 것이 복제로 온다. 아직 없으면 주 서버의 갱신이 만든다(B 먼저인
+        # 이중화 갱신에서 B 가 여기 온다). 패키지는 깔았으니 그것으로 이 서버의 몫은 끝났다.
+        found="$(sudo -u postgres psql -X -tAqd "$DB_NAME" -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'" 2>/dev/null)" || found=""
+        if [[ -n "$found" ]]; then
+            info "pgvector: $found (주 DB 에서 복제로 왔다)"
+        else
+            info "pgvector: 패키지만 — 확장은 주 서버의 갱신이 만들어 복제로 온다"
+        fi
+        return 0
+    fi
+    if ! sudo -u postgres psql -X -v ON_ERROR_STOP=1 -q -d "$DB_NAME" -c "$VECTOR_SQL" >/dev/null; then
+        warn "pgvector 확장을 만들지 못했습니다($DB_NAME) — 위의 psql 출력을 보세요"
+        return 1
+    fi
+    found="$(sudo -u postgres psql -X -tAqd "$DB_NAME" -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'")"
+    info "pgvector: $found (extensions 스키마 · $DB_NAME)"
+}
+
+# **0015 부터 pgvector 를 쓰는 표가 있다**(`object_embeddings`) — 마이그레이션 앞에서 못 갖추면 여기서 멈춘다.
+# update 는 서비스를 **내리기 전에** 부른다 — 내린 뒤 마이그레이션에서 멈추면 서비스가 꺼진 채 남는다(여기서
+# 멈추면 옛 판이 그대로 돈다). DB 가 다른 서버라 이 서버에서 모르면(2) 지나간다 — 없으면 마이그레이션이 할
+# 일을 말하며 멈춘다. 대기 서버는 패키지만 깔면 된다(확장은 주에서 복제로 온다 — ensure_vector 가 0).
+require_vector() {
+    local rc=0
+    ensure_vector || rc=$?
+    case "$rc" in
+        0) ;;
+        2) warn "pgvector 를 이 서버에서 확인하지 못했습니다 — DB 서버에 확장이 있어야 합니다(없으면 마이그레이션이 할 일을 말하며 멈춥니다)" ;;
+        *) err "pgvector 를 갖추지 못해 멈춥니다 — 온톨로지의 뜻 칸 표(object_embeddings)가 확장을 씁니다. 위의 경고대로 고친 뒤 같은 명령을 다시 실행하세요(갱신이면 옛 판이 그대로 돕니다)" ;;
+    esac
+}
+
 run_migrations() {
     info "마이그레이션 적용"
     in_container sh -c 'cd /opt/app/backend && /opt/app/venv/bin/python -m alembic upgrade head'
@@ -947,6 +1038,7 @@ cmd_prepare() {
 
     if pg_in_recovery; then
         info "이 서버의 DB 는 대기(복제본) — 역할 · 데이터베이스는 주에서 만든 것이 넘어온다. 건너뜁니다."
+        ensure_vector_package "$PG_VERSION" || true
         ensure_apptainer
         cat <<MSG
 
@@ -973,6 +1065,8 @@ MSG
         info "데이터베이스가 이미 있습니다: $DB_NAME"
     fi
 
+    ensure_vector || warn "pgvector 를 갖추지 못했습니다 — install · update 가 마이그레이션 앞에서 다시 갖추고, 그때도 못 갖추면 멈춥니다. 고친 뒤: sudo ./deploy.sh pgvector"
+
     # **맨 끝에 둔다.** PPA 에 닿지 않는 서버에서 여기서 멈춰도 DB·폴더는 이미 서 있고,
     # apptainer 만 따로 깐 뒤 prepare 를 다시 돌리면 된다(앞 단계는 멱등하다).
     ensure_apptainer
@@ -995,6 +1089,7 @@ cmd_install() {
     sync_env_portal
     sync_env_paths
     place_sif
+    require_vector
     run_migrations
     run_seed
     run_notices
@@ -1039,6 +1134,9 @@ cmd_update() {
     sync_env_public_path
     sync_env_portal
     sync_env_paths
+
+    # 내리기 전에 — 여기서 멈추면 옛 판이 그대로 돈다(내린 뒤 마이그레이션에서 멈추면 꺼진 채 남는다).
+    require_vector
 
     info "$SERVICE_NAME 중지"
     systemctl stop "$SERVICE_NAME" || true
@@ -1101,6 +1199,7 @@ SQL
     info "첨부 삭제"
     as_op find "$FILESTORE_HOST_DIR" -mindepth 1 -delete 2>/dev/null || true
 
+    require_vector
     run_migrations
     run_seed
     run_notices
@@ -1421,6 +1520,9 @@ $APP_NAME 배포 스크립트 ($VERSION)
   db-status               역할 · 복제 지연 · VIP
   lb                      메인 서버용 nginx 조각 · keepalived(DB VIP)를 지금 설정으로 다시 만들고 반영
 
+  pgvector                온톨로지의 뜻 칸 확장(pgvector)만 — 패키지(번들의 pgvector_debs/ 먼저) + 확장.
+                          install · update 가 마이그레이션 앞에서 돈다(못 갖추면 멈춤). 고친 뒤 이것만 다시
+
 지금 설정 (env 로 덮을 수 있음):
   APP_SLUG    = $APP_SLUG   (APP_NAME="$APP_NAME" EXTENSIONS=${EXTENSIONS:-없음}) — 다른 인스턴스는 APP_SLUG=<slug>
   OPERATOR    = $OPERATOR
@@ -1453,6 +1555,7 @@ case "${1:-}" in
     db-demote)      cmd_db demote ;;
     db-status)      cmd_db status ;;
     lb)             ensure_dirs; setup_lb ;;
+    pgvector)       ensure_vector || err "pgvector 를 갖추지 못했습니다 — 위의 경고를 보세요" ;;
     render)         cmd_render ;;
     hwax-request)   cmd_hwax_request ;;
     ""|auto)        cmd_auto    ;;

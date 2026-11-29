@@ -237,7 +237,8 @@ def _piece(text: str, name: str) -> str:
     one_line = re.search(rf"^{name}\(\)\s*\{{[^\n]*\}}$", text, re.M)
     if one_line:
         return one_line.group(0)
-    block = re.search(rf"^{name}\(\)\s*\{{\n.*?^\}}$", text, re.M | re.S)
+    # 여는 괄호 뒤의 주석(`ensure_vector_package() {  # $1 = …`)도 받는다.
+    block = re.search(rf"^{name}\(\)\s*\{{[^\n]*\n.*?^\}}$", text, re.M | re.S)
     assert block, f"deploy.sh 에 {name} 이 없습니다"
     return block.group(0)
 
@@ -353,10 +354,13 @@ def test_번들에_deb_가_있으면_그것을_먼저_깐다(tmp_path: Path) -> 
 
 
 def test_번들이_apptainer_deb_를_동봉한다() -> None:
-    """build_bundle.sh 가 빌드 머신에서 받아 넣고, deploy.sh 가 그 폴더를 본다."""
+    """build_bundle.sh 가 빌드 머신에서 받아 넣고(PPA 가 잠깐 멎어도 세 번까지 — SP v0.4.96 의
+    번들이 그 한 번에 .deb 없이 섰다), deploy.sh 가 그 폴더를 본다."""
     builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
     installer = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
-    assert "apt-get download apptainer" in builder and "apptainer_debs" in builder
+    assert 'fetch_debs "$STAGE/apptainer_debs" apptainer' in builder
+    assert "for attempt in 1 2 3" in _piece(builder, "fetch_debs")
+    assert 'apt-get download "$@"' in _piece(builder, "fetch_debs")
     assert "apptainer_debs" in _piece(installer, "ensure_apptainer")
 
 
@@ -522,3 +526,231 @@ def test_문서는_env_를_sudo_뒤에_쓴다() -> None:
                 continue
             found.append(f"{name}: {match.group(0)} … → sudo {match.group(0)[:-4].strip()} …")
     assert not found, "env 를 sudo 뒤로 옮깁니다:\n" + "\n".join(found)
+
+
+# --- pgvector — 온톨로지의 뜻 칸(0015 의 object_embeddings) ------------------------------
+#
+# 확장은 superuser 만 만든다 — 그래서 마이그레이션이 아니라 deploy.sh 가 postgres 계정으로
+# 만든다. 대기 서버는 만들 수 없고(이중화의 갱신은 B 먼저), 폐쇄망은 번들의 .deb 로 깐다.
+# 못 갖추면 마이그레이션 앞에서 멈춘다(갱신은 서비스를 내리기 전 — 옛 판이 그대로 돈다).
+# SP 의 시험을 옮겼다.
+
+
+def _vector_sql(text: str) -> str:
+    found = re.search(r'^VECTOR_SQL=".*?"$', text, re.M | re.S)
+    assert found, "deploy.sh 에 VECTOR_SQL 이 없습니다"
+    return found.group(0)
+
+
+def _ensure_vector(
+    tmp_path: Path,
+    *,
+    package: bool = True,
+    bundled: bool = False,
+    apt_ok: bool = True,
+    recovery: bool = False,
+    primary_has: bool = True,
+    version: str | None = "160004",
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    ha = (DEPLOY / "ha.sh").read_text(encoding="utf-8")
+    pieces = [
+        _piece(text, name)
+        for name in (
+            "err",
+            "info",
+            "warn",
+            "apt_quiet",
+            "ensure_vector_package",
+            "ensure_vector",
+        )
+    ]
+    pieces.append(_piece(ha, "pg_in_recovery"))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    share = tmp_path / "share"
+    control = share / "16" / "extension" / "vector.control"
+    control.parent.mkdir(parents=True)
+    if package:
+        control.write_text("", encoding="utf-8")
+    here = tmp_path / "bundle"
+    (here / "pgvector_debs").mkdir(parents=True)
+    if bundled:
+        (here / "pgvector_debs" / "postgresql-16-pgvector_0.6.0-1_amd64.deb").write_bytes(
+            b"deb"
+        )
+    log = tmp_path / "calls.log"
+    answer_version = f"echo {version}" if version else "exit 2"
+    has = "echo 0.6.0" if primary_has or not recovery else ":"
+    _stub(
+        bin_dir / "sudo",
+        # SQL 이 여러 줄이라 한 줄로 적는다.
+        f'echo "sudo $*" | tr "\\n" " " >> "{log}"; echo >> "{log}"\n'
+        'case "$*" in\n'
+        f"  *pg_is_in_recovery*) echo {'t' if recovery else 'f'} ;;\n"
+        f"  *server_version_num*) {answer_version} ;;\n"
+        f"  *extversion*) {has} ;;\n"
+        "esac\n",
+    )
+    # 저장소 — 닿으면 깔린다. 번들의 .deb 는 apt 가 못 닿아도 dpkg 가 깐다.
+    _stub(
+        bin_dir / "apt-get",
+        # 묻지 않게 불렸는지도 적는다.
+        f'echo "apt-get $DEBIAN_FRONTEND:$NEEDRESTART_SUSPEND $*" >> "{log}"\n'
+        + (f'touch "{control}"\n' if apt_ok else "exit 100\n"),
+    )
+    _stub(bin_dir / "dpkg", f'echo "dpkg $*" >> "{log}"\ntouch "{control}"\n')
+    script = (
+        "set -euo pipefail\nDB_NAME=appdb\n"
+        f'HERE="{here}"\nPG_SHARE="{share}"\n{_vector_sql(text)}\n'
+        + "\n".join(pieces)
+        + "\nensure_vector\n"
+    )
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done, calls
+
+
+@_no_bash
+def test_주_DB_에_pgvector_를_extensions_스키마로_만든다(tmp_path: Path) -> None:
+    done, calls = _ensure_vector(tmp_path)
+    assert done.returncode == 0, done.stderr
+    made = [one for one in calls if "CREATE EXTENSION vector SCHEMA extensions" in one]
+    assert made and "-d appdb" in made[0]
+    assert "GRANT USAGE ON SCHEMA extensions TO PUBLIC" in made[0]
+    assert not any(one.startswith("apt-get") for one in calls)
+    assert "pgvector: 0.6.0" in done.stdout
+
+
+@_no_bash
+def test_폐쇄망이면_번들의_deb_로_깐다(tmp_path: Path) -> None:
+    done, calls = _ensure_vector(tmp_path, package=False, bundled=True, apt_ok=False)
+    assert done.returncode == 0, done.stderr
+    assert any(
+        one.startswith("dpkg -i") and "pgvector_debs/postgresql-16-pgvector_" in one
+        for one in calls
+    )
+
+
+@_no_bash
+def test_apt_는_묻지_않고_다른_서비스를_다시_띄우지_않는다(tmp_path: Path) -> None:
+    """우분투 24.04 의 needrestart 는 패키지를 깔면 「어느 서비스를 다시 띄울까」 를 묻는다 —
+    스크립트로 도는 갱신이 거기서 선다. 고르는 쪽(자동)은 그 서버의 PostgreSQL 을 다시 띄울 수
+    있다."""
+    done, calls = _ensure_vector(tmp_path, package=False)
+    assert done.returncode == 0, done.stderr
+    installs = [one for one in calls if one.startswith("apt-get")]
+    assert installs and all(one.startswith("apt-get noninteractive:1 ") for one in installs)
+    body = _piece((DEPLOY / "deploy.sh").read_text(encoding="utf-8"), "ensure_vector_package")
+    assert "apt_quiet install" in body and "apt-get install" not in body
+
+
+@_no_bash
+def test_번들도_저장소도_없으면_할_일을_말하고_실패를_알린다(tmp_path: Path) -> None:
+    """할 일을 말하고 1 — 갱신 · 설치는 `require_vector` 가 거기서 멈춘다."""
+    done, calls = _ensure_vector(tmp_path, package=False, apt_ok=False)
+    assert done.returncode != 0
+    assert "apt-get download postgresql-16-pgvector" in done.stderr
+    assert "sudo ./deploy.sh pgvector" in done.stderr
+    assert not any("CREATE EXTENSION" in one for one in calls)
+
+
+@_no_bash
+def test_대기_서버는_패키지만_깔고_확장은_주의_갱신에_맡긴다(tmp_path: Path) -> None:
+    """이중화의 갱신은 B(대기) 먼저다 — 대기는 확장을 못 만든다. 주에 아직 없어도 B 의 갱신은
+    지나가고, A 의 갱신이 만들어 복제로 온다. 스크립트가 돌리는 갱신에 사람 손이 끼지
+    않는다."""
+    for primary_has, said in ((True, "복제로 왔다"), (False, "주 서버의 갱신이 만들어")):
+        (tmp_path / str(primary_has)).mkdir()
+        done, calls = _ensure_vector(
+            tmp_path / str(primary_has), package=False, recovery=True, primary_has=primary_has
+        )
+        assert done.returncode == 0, done.stderr
+        assert any(one.startswith("apt-get") and "pgvector" in one for one in calls)
+        assert not any("CREATE EXTENSION vector" in one for one in calls)
+        assert said in done.stdout
+
+
+@_no_bash
+def test_PostgreSQL_에_못_붙으면_거기서_할_일을_말한다(tmp_path: Path) -> None:
+    """DB 가 다른 서버 — 그 서버에서 칠 한 줄을 주고 2(「이 서버에서는 모른다」 — 있는지는
+    마이그레이션이 본다)."""
+    done, calls = _ensure_vector(tmp_path, version=None)
+    assert done.returncode == 2
+    assert "CREATE EXTENSION IF NOT EXISTS vector SCHEMA extensions" in done.stderr
+    assert not any(one.startswith(("apt-get", "dpkg")) for one in calls)
+
+
+def test_갱신은_pgvector_를_못_갖추면_내리기_전에_멈춘다() -> None:
+    """뜻 칸 표(0015)가 확장을 쓴다 — 내린 뒤 마이그레이션에서 멈추면 서비스가 꺼진 채 남는다.
+    그래서 update 는 서비스를 **내리기 전에**, install · reset 은 마이그레이션 앞에서
+    `require_vector`(못 갖추면 멈춤). prepare 는 경고하고 이어 간다(뒤의 apptainer)."""
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    update = _piece(text, "cmd_update")
+    assert update.index("require_vector") < update.index('systemctl stop "$SERVICE_NAME"')
+    for command in ("cmd_install", "cmd_reset"):
+        body = _piece(text, command)
+        assert body.index("require_vector") < body.index("run_migrations"), command
+    for command in ("cmd_install", "cmd_update", "cmd_reset"):
+        assert "ensure_vector ||" not in _piece(text, command), command
+    prepare = _piece(text, "cmd_prepare")
+    assert prepare.count('ensure_vector || warn "') == 1
+    standby = prepare[: prepare.index("        ensure_apptainer\n")]
+    assert 'ensure_vector_package "$PG_VERSION" || true' in standby
+    # 따로 부를 때는 실패가 실패다.
+    assert '    pgvector)       ensure_vector || err "' in text
+
+
+@_no_bash
+@pytest.mark.parametrize(
+    ("rc", "stops", "said"),
+    [(0, False, ""), (1, True, "멈춥니다"), (2, False, "확인하지 못했습니다")],
+)
+def test_require_vector_는_못_갖추면_멈추고_모르면_마이그레이션에_맡긴다(
+    rc: int, stops: bool, said: str
+) -> None:
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    pieces = [_piece(text, name) for name in ("err", "info", "warn", "require_vector")]
+    script = (
+        "set -euo pipefail\n"
+        + "\n".join(pieces)
+        + f"\nensure_vector() {{ return {rc}; }}\nrequire_vector\necho 이어감\n"
+    )
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (done.returncode != 0) is stops, done.stderr
+    assert ("이어감" in done.stdout) is not stops
+    assert said in done.stderr
+
+
+def test_번들이_pgvector_deb_를_우분투_판으로_동봉한다() -> None:
+    builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
+    assert "pgvector_debs" in builder
+    # PGDG 만 뺀다 — 러너는 우분투 저장소를 미러 목록으로 가리켜 주소로는 못 고른다.
+    assert "apt-cache madison" in builder and "$3 !~ /pgdg/" in builder
+    assert "pgvector_debs" in _piece(
+        (DEPLOY / "deploy.sh").read_text(encoding="utf-8"), "ensure_vector_package"
+    )
+
+
+def test_번들은_서버와_같은_우분투에서_만들고_deb_가_빠지면_멈춘다() -> None:
+    """`ubuntu-latest` 가 26.04 로 바뀌자 서버(24.04)용 .deb 를 못 받아, 빌드는 경고만 하고
+    .deb 없는 번들이 나갔다(v0.40.1 에 apptainer .deb 가 없다) — 폐쇄망 서버는 그것으로
+    apptainer · pgvector 를 깐다."""
+    release = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    # 일 하나씩(들여쓰기 두 칸의 `<이름>:` 줄에서 자른다).
+    jobs = re.split(r"\n  (?=[\w-]+:\s*\n)", release)
+    build = next(job for job in jobs if "./deploy/build_bundle.sh" in job)
+    assert "runs-on: ubuntu-24.04" in build
+    assert "apptainer_debs/apptainer_" in build
+    assert "pgvector_debs/postgresql-16-pgvector_" in build

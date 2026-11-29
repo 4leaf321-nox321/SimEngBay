@@ -802,3 +802,45 @@ def test_유닛이_부르는_스크립트와_모듈이_있다() -> None:
             if not (path.with_suffix(".py").is_file() or (path / "__main__.py").is_file()):
                 missing.append(f"{template.name}: -m {module}")
     assert not missing, "유닛이 없는 것을 부릅니다:\n" + "\n".join(missing)
+
+
+def test_릴리스_본문은_번들의_판_기록이고_게시된_마지막_릴리스부터_센다() -> None:
+    """판 기록(`CHANGES.md`)이 번들과 릴리스 본문에 같은 글로 간다. 출발점은 **게시된** 마지막
+    릴리스다 — CI 가 떨어져 게시하지 못한 태그(v0.38.0)를 앞 판으로 세면 그 판의 변경이
+    빠진다. 이력이 없으면(얕은 체크아웃) 「앞 릴리스를 몰라」 로 비므로 이력 전부를 받는다."""
+    release = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    jobs = re.split(r"\n  (?=[\w-]+:\s*\n)", release)
+    build = next(job for job in jobs if "./deploy/build_bundle.sh" in job)
+    assert "fetch-depth: 0" in build
+    assert "gh release list" in build and "select(.isDraft | not)" in build
+    assert "RELEASE_SINCE: ${{ steps.since.outputs.since }}" in build
+    assert 'cat "$changes"' in build and " CHANGES.md " in build
+    # 옮길 때 체크섬도 함께 — 본문의 scp 가 tar 만 옮기면 서버의 `sha256sum -c` 가 파일이 없다.
+    assert "scp %s %s.sha256 " in build
+    builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
+    assert 'release_notes.py notes --since "$since"' in builder
+    assert '"$STAGE/CHANGES.md"' in builder
+
+
+def test_정제_키트는_번들보다_먼저_만들어_이미지와_릴리스에_같은_파일로_간다() -> None:
+    """서버 화면 「내 정보」 가 내려주는 키트와 릴리스의 zip 이 같은 파일이어야 한다 — 사내망은
+    GitHub 에 못 닿아 서버에서 받는 길이 정본이다. 없으면 화면의 키트 단추가 안 선다."""
+    release = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    jobs = re.split(r"\n  (?=[\w-]+:\s*\n)", release)
+    build = next(job for job in jobs if "./deploy/build_bundle.sh" in job)
+    assert build.index("./deploy/build_pipeline_kit.sh") < build.index(
+        "./deploy/build_bundle.sh"
+    )
+    assert '"$kit" "$kit.sha256"' in build
+    builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
+    assert builder.index('cp "$KIT" deploy/pipeline-kit.zip') < builder.index(
+        "apptainer build"
+    )
+    definition = (DEPLOY / "apptainer.def").read_text(encoding="utf-8")
+    assert "deploy/pipeline-kit.zip /opt/app/deploy/pipeline-kit.zip" in definition
+    # 앱이 찾는 자리와 같다(`config.pipeline_kit` = <저장소>/deploy/pipeline-kit.zip,
+    # 이미지는 /opt/app).
+    config = (REPO / "backend" / "app" / "config.py").read_text(encoding="utf-8")
+    assert 'pipeline_kit: Path = REPO_DIR / "deploy" / "pipeline-kit.zip"' in config
+    ignored = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "deploy/pipeline-kit.zip" in ignored

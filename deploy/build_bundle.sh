@@ -6,7 +6,9 @@
 #
 # 산출물: release/<slug>-<버전>.tar.gz
 #   app.sif · deploy.sh · ha.sh · pg-ha.sh · backup.sh · restore.sh · *.template · .env.example
-#   · BUILD_INFO · README.md · mcp_server/ (서버 + 오프라인 설치용 휠) · apptainer_debs/ · pgvector_debs/ (폐쇄망용)
+#   · BUILD_INFO · README.md · CHANGES.md(판 기록) · mcp_server/ (서버 + 오프라인 설치용 휠)
+#   · apptainer_debs/ · pgvector_debs/ (폐쇄망용)
+#   그리고 release/sp-pipeline-<버전>.zip — 정제 도구 키트(이미지 안에도 같은 파일이 든다)
 #
 # **배포 스크립트를 번들에 함께 담는다.** 서버가 릴리스만 받는 환경이어도 tar 하나로
 # 그다음 배포가 돌아야 한다 — 빠뜨리면 첫 배포에 저장소를 클론하는 수밖에 없고,
@@ -89,6 +91,24 @@ if grep -rlqs -e '127.0.0.1:80' -e 'localhost:80' frontend/dist/assets 2>/dev/nu
 fi
 echo "    API 주소 검사 통과"
 
+# ── 1b. 정제 도구 키트 — 같은 판을 이미지 안에 넣는다(SP 판) ─────────────────────
+# 사용자 PC 에 푸는 zip(`sp-pipeline`)이다. 서버가 들고 있다가 화면(내 정보)에서 내려준다.
+# **따로 받게 두면** 사내망에서는 GitHub 에 못 닿아 받을 길이 없다. 서버와 **같은 판**이어야 한다 —
+# 어긋나면 키트가 보내는 칸을 서버가 모른다. 없으면 서버 화면의 키트 단추가 안 선다.
+#
+# 릴리스는 키트를 먼저 만들어 두므로(`release.yml`) 그것을 그대로 쓴다 — 릴리스에 올라가는
+# zip 과 서버가 내려주는 zip 이 **같은 파일**이다. 없으면 여기서 만든다(python.org · PyPI 에 닿아야 한다).
+echo
+echo "==> [1b/4] 정제 도구 키트 (이미지에 넣는다)"
+KIT="${OUT_DIR}/sp-pipeline-${VERSION}.zip"
+if [[ ! -f "$KIT" ]]; then
+    ./deploy/build_pipeline_kit.sh "$VERSION"
+fi
+[[ -f "$KIT" ]] || { echo "오류: 정제 도구 키트를 만들지 못했습니다: $KIT"; exit 1; }
+# .def 의 %files 가 집는 자리 — 이름에 판을 안 넣는다(.def 는 고정 경로만 받는다).
+cp "$KIT" deploy/pipeline-kit.zip
+echo "    $(basename "$KIT") ($(du -h "$KIT" | cut -f1))"
+
 # ── 2. SIF ────────────────────────────────────────────────────────────────────
 echo
 echo "==> [2/4] Apptainer SIF 빌드 (처음에는 5~10분)"
@@ -141,6 +161,16 @@ cp deploy/pg-ha.sh                   "$STAGE/"
 cp deploy/.env.production.example    "$STAGE/.env.example"
 cp deploy/README_OPERATOR.md         "$STAGE/README.md"
 cp deploy/쉬운-설치.md               "$STAGE/쉬운-설치.md"
+# **판 기록** — 앞 릴리스 이후 바뀐 것 · DB 마이그레이션(데이터를 지우는 것 표시) · 새 .env 값 · 되돌리기(SP 판).
+# 운영자가 갱신 **전에** 「이번 판은 DB 가 바뀌나 · 되돌릴 수 있나」 를 볼 자리다. 릴리스 본문도 이 글이다.
+# 앞 릴리스는 RELEASE_SINCE(릴리스 워크플로가 게시된 마지막 릴리스를 넘긴다), 없으면 이 커밋 앞의 마지막
+# 태그 — 얕은 체크아웃이라 그것도 없으면 「모른다」 고 적는다.
+since="${RELEASE_SINCE:-$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)}"
+if ! python3 backend/scripts/release_notes.py notes --since "$since" --version "$VERSION" \
+        > "$STAGE/CHANGES.md"; then
+    echo "경고: 판 기록을 만들지 못했습니다(앞 릴리스 ${since:-모름}) — 빈 기록을 넣습니다" >&2
+    python3 backend/scripts/release_notes.py notes --since "" --version "$VERSION" > "$STAGE/CHANGES.md"
+fi
 # HWAX 포털 연동 요청서의 틀 — `deploy.sh hwax-request` 가 이 설치의 값으로 채운다(ADR 0009 · 0010).
 # 정본은 docs/ 에 있고 번들에는 이름만 바꿔 담는다 — 없으면 서버에서 요청서를 못 만든다.
 cp "docs/[참고] HWAX포탈_연동_요청서.md" "$STAGE/HWAX-연동요청서.template.md"

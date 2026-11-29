@@ -111,7 +111,7 @@ jobs:
           set -euo pipefail
           tar tzf release/*.tar.gz | sed 's|^[^/]*/||' | sort > /tmp/have.txt
           cat /tmp/have.txt
-          for f in app.sif deploy.sh ha.sh pg-ha.sh backup.sh restore.sh \
+          for f in app.sif deploy.sh ha.sh pg-ha.sh backup.sh restore.sh env-check.sh \
                    app.service.template worker.service.template dataworker.service.template \
                    backup.service.template backup.timer.template sync.service.template sync.timer.template \
                    metrics.service.template metrics.timer.template \

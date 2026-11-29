@@ -141,6 +141,8 @@ cp deploy/deploy.sh                  "$STAGE/"
 # 서버에서는 「저장소에서 마저 가져오기」 가 성립하지 않는다.
 cp deploy/backup.sh                  "$STAGE/"
 cp deploy/restore.sh                 "$STAGE/"
+# .env 점검(읽기만) — 갱신 전 · 고친 뒤 `sudo ./env-check.sh`.
+cp deploy/env-check.sh               "$STAGE/"
 cp deploy/app.service.template       "$STAGE/"
 # 해석 작업 워커 유닛 — 없으면 deploy.sh 가 건너뛰고, 그러면 작업이 queued 에 쌓이기만 한다.
 cp deploy/worker.service.template    "$STAGE/"

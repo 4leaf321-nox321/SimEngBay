@@ -31,13 +31,15 @@ sha256sum -c <slug>-<태그>.tar.gz.sha256    # sha256 파일도 함께 옮겼�
 tar xzf <slug>-<태그>.tar.gz
 cd <slug>-<태그>
 ls
-#  app.sif  deploy.sh  ha.sh  pg-ha.sh  backup.sh  restore.sh
-#  app.service.template  worker.service.template  mcp.service.template
+#  app.sif  deploy.sh  ha.sh  pg-ha.sh  backup.sh  restore.sh  env-check.sh
+#  app.service.template  worker.service.template  dataworker.service.template  mcp.service.template
+#  sync.service.template  sync.timer.template  metrics.service.template  metrics.timer.template
 #  backup.service.template  backup.timer.template
-#  sync.service.template  sync.timer.template   (온톨로지 수신 타이머)
-#  .env.example  BUILD_INFO  README.md  쉬운-설치.md  HWAX-연동요청서.template.md(9절 — hwax-request 가 채운다)
+#  .env.example  BUILD_INFO  README.md  CHANGES.md(판 기록 — 갱신 전에 읽는다)  쉬운-설치.md
+#  HWAX-연동요청서.template.md(9절 — hwax-request 가 채운다)
 #  mcp_server/   (Claude 연동 MCP 서버 + 오프라인 설치용 휠 — 5b)
 #  apptainer_debs/  (폐쇄망용 apptainer .deb — prepare 가 먼저 본다)
+#  pgvector_debs/   (폐쇄망용 pgvector .deb — 온톨로지의 뜻 칸 확장, 1절)
 ```
 
 > `/home` 에서 실행이 막히는 서버가 있다(noexec 마운트). 그때는 `/tmp` 에 풀어
@@ -135,6 +137,19 @@ sudo ./deploy.sh prepare      # 앞 단계는 이미 서 있어 건너뛴다
 우분투가 아니면 PPA 를 쓸 수 없다 — https://apptainer.org/docs/admin/main/installation.html 대로
 먼저 깔고 `prepare` 를 돌린다.
 
+**pgvector** — 온톨로지의 뜻 칸 표(마이그레이션 0015 의 `object_embeddings`)가 쓰는 PostgreSQL 확장이다.
+superuser 만 만들 수 있어 마이그레이션이 아니라 `deploy.sh` 가 postgres 계정으로 만든다(`extensions` 스키마).
+`prepare` 가 함께 갖춘다 — 패키지(`postgresql-16-pgvector`)는 **번들의 `pgvector_debs/` 가 1순위**(빌드 머신 =
+서버와 같은 우분투 24.04 에서 받은 것 — 폐쇄망은 여기서 끝난다), 없으면 닿는 저장소.
+
+- 못 갖추면 `prepare` 는 경고하고 이어 가지만, **`install` · `update` 는 마이그레이션 앞에서 멈춘다**(`update` 는
+  서비스를 내리기 **전에** — 옛 판이 그대로 돈다). 고친 뒤 이것만 다시: `sudo ./deploy.sh pgvector`.
+- 번들에도 저장소에도 없으면 닿는 PC 에서 `apt-get download postgresql-16-pgvector` 로 받아 옮기고
+  `sudo dpkg -i postgresql-16-pgvector_*.deb` 뒤 `sudo ./deploy.sh pgvector`.
+- DB 가 다른 서버면 그 서버에서 패키지를 깔고 `sudo -u postgres psql -d <slug> -c 'CREATE SCHEMA IF NOT EXISTS
+  extensions; GRANT USAGE ON SCHEMA extensions TO PUBLIC; CREATE EXTENSION IF NOT EXISTS vector SCHEMA extensions'`
+  — 이 서버의 `deploy.sh` 는 그 줄을 찍고 지나간다(없으면 마이그레이션이 할 일을 말하며 멈춘다).
+
 ---
 
 ## 2. 설치
@@ -149,10 +164,12 @@ sudo ./deploy.sh install
 2. `.env` 생성 — **JWT 비밀키를 난수로 만들고 DB 비밀번호를 돌린다**
    (이미 있으면 손대지 않는다. 덮으면 전원이 다시 로그인한다)
 3. `app.sif` 배치
-4. 마이그레이션 → 설치 시드
+4. pgvector 확인(1절 — 못 갖추면 여기서 멈춘다) → 마이그레이션 → 설치 시드 → 업데이트 안내(공지 초안)
 5. systemd 유닛 렌더 → `enable` → `start`
-6. `/api/health` 확인
-7. MCP 서버 설치(별도 venv + `<slug>-mcp` 유닛) — 아래 「5b. MCP 서버」. 실패해도 백엔드 배포는 그대로다
+6. 준비됨(`/api/health/ready`) 확인
+7. 워커 · 타이머 — 해석 워커(`<slug>-worker@N`) · 데이터 작업 워커(`<slug>-dataworker`, 아래 「데이터 작업
+   워커」) · 동기화(`<slug>-sync.timer`) · 지표(`<slug>-metrics.timer`) · 백업(백업 폴더를 알 때) 타이머
+8. MCP 서버 설치(별도 venv + `<slug>-mcp` 유닛) — 아래 「5b. MCP 서버」. 실패해도 백엔드 배포는 그대로다
 
 > 관리자 **임시 비밀번호가 화면에 한 번만** 찍힌다. 받아 적어 전달한다.
 > 첫 로그인에서 변경이 강제된다.
@@ -170,6 +187,8 @@ sudo journalctl -u <slug> -f
 # HWAX 포털의 /<id>/ 와도 같다). 접두어 없이(http://<서버>:<포트>/) 들어와도 앱이 받는다.
 # 해석 작업 워커 — 이것이 안 돌면 작업이 「대기」 에서 움직이지 않는다.
 systemctl status '<slug>-worker@1'
+# 데이터 작업 워커 — 온톨로지의 일괄 입력 · 내보내기 · 코어 구독이 여기서 돈다.
+systemctl status <slug>-dataworker
 ```
 
 **워커가 살아 있는지는 화면에서 본다** — 관리 → 서버의 「워커 · 솔버」 카드(v0.3.0). 워커마다
@@ -284,42 +303,53 @@ sudo mount -a && mount | grep exchange
 > **공유 스토리지가 없는 배치라면** 폴더로는 주고받을 수 없다. 그때는 CAD 쪽에 번들 내려받기
 > API 를 두고 이 서버가 받아 오는 방식이 필요하다 — 아직 없다(정해지면 이 자리에 설정이 는다).
 
-### 온톨로지 — Standard Platform 에서 기준정보를 받으려면
+### 온톨로지 — Standard Platform 허브를 코어 구독으로 받는다
 
-Standard Platform(SP)이 정의하고 **코어로 공개한** 타입 · 객체 · 관계를 이 서버가 주기적으로 받아
-「온톨로지」 화면에 둔다. 규약은 SP 의 `docs/외부-시스템-연동-지침서.md` §4.2(코어 API)다.
+이 판(마이그레이션 0015)부터 온톨로지는 **Standard Platform(SP)의 온톨로지 모듈 그대로다**(ADR 0015) — 타입 ·
+객체 · 관계를 여기서도 만들고 고칠 수 있고, SP 허브가 **코어로 공개한** 타입은 **코어 구독**(SP ADR 0085)으로
+받는다. **`.env` 에 적지 않는다** — 화면에서 한 번 넣는다.
 
-1. SP 시스템 관리자에게 **이 서버 전용** 개인 접근 토큰을 받는다 — 범위는 `core:read` 하나.
+1. SP 시스템 관리자에게 **이 서버 전용** 개인 접근 토큰을 받는다 — 범위는 `core:read`.
    (토큰은 시스템마다 따로 — 한 곳을 끊어도 나머지가 산다.)
-2. 서버의 `.env`(`/etc/platform-instances/<slug>.env` 가 아니라 설치 폴더의 `.env`)에 적는다:
+2. 시스템 관리자로 **관리 › 데이터 소스 › 「코어 구독」** 에서 허브 주소와 토큰을 넣는다.
+3. 동기화 타이머(`<slug>-sync.timer`, 5분마다 — 돌리는 것은 아래 데이터 작업 워커)가 차례가 된 구독을 **먼저
+   확인한다** — 허브의 공개 타입 정의를 맞추고(새 타입 · 새 칸은 자동, 저장값을 잃을 수 있는 변경은 화면의
+   「정의 검토 대기」 로), 공개 타입마다 소스를 두고 받는다. 허브에 공개 타입이 늘어도 토큰을 다시 넣지 않는다.
+4. 첫 받기가 끝나면 **건수 · 표본을 SP 화면과 대조한다.**
 
-   ```bash
-   ONTOLOGY_SOURCE_URL=https://sp.example.com/api        # …/api/core 도 된다
-   ONTOLOGY_SOURCE_TOKEN=standardplatform_pat_xxxxxxxx
-   # ONTOLOGY_SYNC_MINUTES=1440   # 몇 분마다(기본 하루 1회). 0 이면 화면의 「지금 받기」 로만
-   # ONTOLOGY_FULL_DAYS=7         # 며칠마다 전량 대조(사라진 것을 찾는다)
-   ```
+- 확인이 실패하면(허브에 닿지 못함 · 토큰 거절) 그 구독에 「확인 실패」 와 까닭이 남고 다음 차례에 다시 본다.
+- **0015 는 옛 수신 표 넷(`ontology_*`)을 지운다** — 구독으로 다시 받기 전까지 받던 기준정보(DOE 의 차종 이름
+  등)가 빈다. **갱신한 날 구독을 걸고 첫 받기까지 끝낸다.**
+- **옛 수신 설정은 이제 읽지 않는다** — `.env` 의 `ONTOLOGY_SOURCE_URL` · `ONTOLOGY_SOURCE_TOKEN` ·
+  `ONTOLOGY_SYNC_MINUTES` · `ONTOLOGY_FULL_DAYS` 는 지워도 되고 남겨도 된다(앱이 무시한다). 그 토큰이 `core:read`
+  면 코어 구독에 그대로 넣어도 된다.
+- 상태 `systemctl list-timers <slug>-sync.timer` · 로그 `journalctl -u <slug>-sync` · 끄기
+  `sudo SYNC_ENABLED=0 ./deploy.sh update` · 손으로 한 번 `sudo systemctl start <slug>-sync`(차례가 된 것만).
+  결과는 화면 「작업」 과 소스의 「최근 동기화」 에 남는다.
+- **뜻으로 찾기 · 리랭커는 기본으로 끈다**(`EMBEDDING_BACKEND=off` · `RERANK_BACKEND=off` — 이 배포는 Ollama ·
+  리랭커를 깔지 않는다). 켜려면 서버에 Ollama 를 따로 세워 임베딩 모델(`bge-m3`, 1,024차원)을 받고 `.env` 에
+  `EMBEDDING_BACKEND=ollama` · `OLLAMA_BASE_URL` 을 적은 뒤 `sudo systemctl restart <slug> <slug>-dataworker`.
+  서버 화면의 「뜻으로 찾기」 가 닿는지 · 모델 · 차원을 보인다.
 
-3. 앱을 다시 띄우고(`sudo systemctl restart <slug>`), 「온톨로지」 화면에서 시스템 관리자가 **「지금
-   받기」** 로 첫 적재를 한다. **건수 · 표본을 SP 화면과 대조한 뒤** 주기에 맡긴다(지침서 §12-A 5).
+### 데이터 작업 워커 — 일괄 입력 · 내보내기 · 코어 구독 · 지표 세기
 
-| | |
-| --- | --- |
-| 주기 | 타이머(`<slug>-sync.timer`, `install` · `update` 가 깐다)가 5분마다 「차례가 됐나」 를 묻고, 차례(`ONTOLOGY_SYNC_MINUTES`)가 되면 받는다. 설정이 없으면 아무것도 안 하고 끝난다 |
-| 수동 | 화면의 「지금 받기」 · 「처음부터 전량 받기」(시스템 관리자). 명령으로는 컨테이너 안에서 `python scripts/sync_ontology.py --now` |
-| 기록 | 화면의 「수신 기록」 탭 — 타입마다 받은 · 만든 · 고친 · 끈 행과 막힌 까닭. SP 쪽 **코어 › 「최근 조회 이력」** 과 맞대 본다 |
-| 여기서 고치나 | **못 고친다**(공개한 쪽이 이긴다). 고칠 것은 SP 에서 고치고 다음 수신을 기다린다 |
-| 지운 것 | 행을 지우지 않고 「꺼짐」 으로 둔다(사유: SP 에서 지움 · 합쳐짐 · 토큰으로 안 보임 · 전량 대조에서 안 옴) |
-| 이중화 | 두 서버의 타이머가 같은 시각에 돌아도 DB 잠금이 한 대만 받게 한다 |
+`<slug>-dataworker` 하나가 온톨로지의 오래 걸리는 일(일괄 입력 · 내보내기 · 코어 구독 · 지표 세기 · 지식 그래프
+지도 · 오래된 것 정리)을 돌린다 — **해석 워커와 다른 프로세스 · 다른 표**다. 안 돌면 그 일들이 화면 「작업」 에서
+「대기」 에 머문다. 두 서버에 하나씩 떠도 같은 작업을 두 번 안 집는다.
 
-**안 받힐 때** — 「수신 기록」 의 까닭을 먼저 본다:
-
-- 「SP 가 거절했습니다(인증 · 범위)」 → 토큰이 만료됐거나 범위에 `core:read` 가 없다. SP 의 코어 ›
-  「액세스 토큰」 탭에서 확인한다.
-- 「코어 창구를 못 찾았습니다」 → 주소가 SP 의 `/api` 가 아니다.
-- 「전량 대조에서 … 절반이 넘어 끄지 않았습니다」 → 토큰 주인의 부서 · 공개 범위가 바뀌었다. 끄지
-  않았으니 데이터는 그대로다 — SP 쪽을 확인한 뒤 「처음부터 전량 받기」.
-- 타이머 자체는 `systemctl list-timers '<slug>-sync*'` · `journalctl -u <slug>-sync -n 50`.
+- **해석 묶음 밖에서 제 칸을 쓴다** — 앱 · DB · 운영체제 몫 안에서 코어 하나(CPU 100%)와 그 몫의 1/4 메모리(최소
+  1G — 64 GB 서버면 약 3.2G, 8 GB 면 1G), 스왑 없음. 묶음 안에 두면 솔버가 칸을 채운 동안 구독 · 일괄 입력이
+  기다리고, 이 워커가 메모리를 늘리면 묶음 안의 **솔버**가 끊긴다. 넘으면 운영체제가 이 워커만 끊는다 — 하던
+  작업은 다시 뜬 워커가 되살린다.
+- **큰 일괄 입력 · 내보내기가 상한에 닿으면 올린다**(한 번 주면 기억한다):
+  `sudo DATAWORKER_MEMORY_MAX=6G ./deploy.sh update` · CPU 는 `DATAWORKER_CPU_PERCENT=200`(코어 둘).
+  지금 값은 `sudo ./deploy.sh status` 의 「데이터 워커」 줄.
+- **꺼 둘 수 있다** — `sudo systemctl disable --now <slug>-dataworker`. `update` 는 꺼 둔 워커를 다시 켜지 않는다
+  (켜기: `sudo systemctl enable --now <slug>-dataworker`).
+- 상태 · 로그: `systemctl status <slug>-dataworker` · `journalctl -u <slug>-dataworker -n 50`.
+- **지표 타이머**(`<slug>-metrics.timer`) — 매시간(:30) 차례가 된 지표마다 작업을 넣는다(세는 것은 이 워커).
+  「매일 밤」 지표는 `.env` 의 `METRICS_NIGHT_HOUR`(기본 2시, 서버 현지 시각)에만 센다. 상태
+  `systemctl list-timers <slug>-metrics.timer` · 끄기 `sudo METRICS_ENABLED=0 ./deploy.sh update`.
 
 > **워커 수는 한 번 정하면 기억한다** — `sudo WORKER_COUNT=4 ./deploy.sh update`(기본 1).
 > 워커 하나가 한 번에 작업 하나를 돌린다. 1.5단계에서 진짜 Mechanical 이 붙으면
@@ -332,12 +362,56 @@ Standard Platform(SP)이 정의하고 **코어로 공개한** 타입 · 객체 �
 
 ```bash
 # 새 번들을 풀고 그 안에서
+cat CHANGES.md          # 판 기록 — 먼저 읽는다
 sudo ./deploy.sh update
 ```
+
+**먼저 번들의 `CHANGES.md`(판 기록)를 읽고, `sudo ./env-check.sh` 로 운영 `.env` 를 본다**(읽기만 한다 — 이 서버의
+설치 전부를, 문제마다 한 줄). 판 기록에는 앞 릴리스 이후 바뀐 것, DB 마이그레이션(⚠ 는 데이터를 지우는 것), 새로 생긴
+`.env` 값, 되돌리기가 되는지가 있다. 릴리스 본문도 같은 글이다. 서버가 판을 건너뛰어 왔으면 그 사이 판의
+것은 각 릴리스의 기록에 있고, update 가 **지금 DB 기준으로** 다시 센다(아래 4).
 
 **스크립트도 새 번들의 것을 쓴다** — 옛 `deploy.sh` 로 새 SIF 를 깔면 그 릴리스가
 기대하는 단계가 통째로 안 돌고, 안 돌았다는 사실은 아무 데도 안 적힌다. 번들
 안에서 실행하면 저절로 그렇게 된다.
+
+**서비스를 내리기 전에 이것들을 본다** — 여기서 멈추면 서비스는 그대로 돈다.
+
+1. pgvector(1절) — 못 갖추면 멈춘다.
+2. 판이 내려가지 않나 — 깔린 이미지의 판보다 이 번들이 옛 판이면 멈춘다(옛 번들 폴더에서 친 것). 정말 내리려면
+   `sudo ALLOW_DOWNGRADE=1 APP_SLUG=<slug> ./deploy.sh update`.
+3. 새 이미지를 설치 폴더 옆(`app.sif.new`)에 놓고, 그 이미지가 지금 DB 를 아는지(`alembic current`) 본다 — DB 가
+   이 번들보다 앞선 판이면 멈춘다.
+4. 이번 갱신의 DB 마이그레이션 — **지금 DB 부터** 끝까지를 세어 보인다(「DB 마이그레이션 n개(지금 … 부터)」).
+   데이터를 지우는 것(⚠ 표 · 칸 지우기)이 있으면:
+   - 백업 폴더를 알면(`DATA_DIR` · `BACKUP_HOST_DIR`) **옛 판이 도는 동안 백업을 한 번 받는다**(번들의 `backup.sh`,
+     밤 백업 뒤에 바뀐 것까지). 못 받으면 멈춘다. 받지 않고 가려면 `SKIP_UPDATE_BACKUP=1`.
+   - 백업 폴더를 모르면 최근 백업을 보이고 「계속할까요? [y/N]」 을 묻는다 — 터미널이 아니면 멈춘다. 백업을
+     확인했고 묻지 않고 가려면 `sudo CONFIRM_DROPS=1 APP_SLUG=<slug> ./deploy.sh update`.
+5. 이 설치의 타이머(동기화 · 지표 · 백업)를 **잠시 멈추고**, 그중 지금 도는 것이 있으면 끝나기를 기다린다(기본
+   300초 — `UPDATE_WAIT_SECONDS=<초>`). 백업의 `pg_dump` 는 표마다 읽기 잠금을 쥐어 그 사이 마이그레이션이 서비스를
+   내린 채 기다린다. 멈춘 타이머는 update 가 **끝나는 모든 길에서** 다시 켠다(성공 · 실패 · Ctrl-C · ssh 끊김).
+6. **도는 해석** — 갱신은 해석 워커를 다시 띄운다. 도는 것이 있으면 목록을 보이고 고르게 한다:
+   - `sudo UPDATE_RUNNING=wait APP_SLUG=<slug> ./deploy.sh update` — **도는 해석이 끝날 때까지 기다린 뒤** 갱신한다
+     (기다리는 동안 워커가 대기 작업을 새로 집을 수 있다. 상한은 `UPDATE_WAIT_SOLVES=<초>`, 기본 끝까지).
+   - `sudo UPDATE_RUNNING=requeue APP_SLUG=<slug> ./deploy.sh update` — 지금 멈춘다. 워커가 그 해석을 **다시 대기**로
+     돌리고(실패가 아니다, 시도로 세지 않는다) 다시 켠 뒤 처음부터 다시 푼다(ADR 0016). **지금 깔린 판이 이 기능
+     앞의 판이면**(이 기능이 든 판으로 올리는 첫 갱신) 옛 워커가 하던 해석을 끝내려다 5분 뒤 끊기고, 다른 워커가
+     되살린다(시도 한 번으로 센다) — 그때는 `wait` 가 낫다.
+   - 고르지 않으면 터미널에서는 묻고, 스크립트로 돌면 **멈춘다**(서비스는 그대로).
+
+그다음 앱 · 데이터 작업 워커 · 해석 워커를 내리고(해석 워커는 새 유닛으로 한꺼번에), 이미지를 갈고, 마이그레이션 →
+업데이트 안내(공지 초안)를 넣고 다시 켠다.
+
+**마이그레이션은 잠금을 60초까지만 기다린다**(`lock_timeout`) — 넘으면 실패하고 아래처럼 되돌린다. 남이 표를 쥐고
+있던 것이다(백업 · 긴 작업) — 그것이 끝난 뒤 다시 친다.
+
+**내린 뒤에 실패하면**(마이그레이션 오류 등) 직전 이미지로 되돌리고 워커까지 다시 켠다 — 마이그레이션은 한
+트랜잭션이라 실패했으면 DB 는 그대로다. 같은 판을 다시 칠 때는 `app.sif.prev` 를 덮지 않는다.
+
+**다시 켠 뒤 준비됨(`/api/health/ready`)이 설 때까지** 되돌리기를 쥔다(기본 약 120초 — `UPDATE_READY_SECONDS=<초>`).
+기동하다 죽거나 503 이면 「새 판(…)이 준비되지 않았습니다」 를 찍고 직전 이미지로 되돌려 다시 켠 뒤 **0 이 아닌 값으로
+끝난다.** 이때 마이그레이션은 이미 적용돼 있다(옛 판이 새 DB 구조 위에서 돈다). 원인은 `journalctl -u <slug> -n 80`.
 
 **배포 뒤 공지 화면에서 업데이트 안내를 읽고 발행한다.** 판마다의 안내 글이 번들에
 실려 와 공지 **초안**으로 들어온다(`run_notices` — 마이그레이션 뒤, 실패해도 배포는
@@ -346,16 +420,17 @@ sudo ./deploy.sh update
 두 번 안 들어오고, 지운 초안도 다음 배포에 되살아나지 않는다. 처음 이 판으로 올리면
 지난 판들의 안내가 한꺼번에 초안으로 들어온다.
 
-직전 이미지는 `app.sif.prev` 로 남는다. 롤백:
+직전 이미지는 `app.sif.prev` 로 남는다. 갱신은 끝났는데 새 판에 문제가 있어 손으로 되돌릴 때:
 
 ```bash
-sudo systemctl stop <slug>
+sudo systemctl stop <slug> <slug>-dataworker '<slug>-worker@*'
 sudo mv ~/apps/<slug>/app.sif.prev ~/apps/<slug>/app.sif
-sudo systemctl start <slug>
+sudo systemctl start <slug> <slug>-dataworker <slug>-worker@1   # 워커 수만큼(@1 @2 …)
 ```
 
 **파일만 되돌아간다 — 마이그레이션은 취소되지 않는다.** 파괴적 마이그레이션
-(컬럼 삭제·이름 변경)을 적용했다면 DB 는 백업에서 따로 복구해야 한다.
+(표 · 칸 지우기 · 이름 바꾸기)을 적용했다면 DB 는 갱신 전 백업에서 따로 복구해야 한다(4절 「실제로 되돌릴 때」).
+이번 판이 그런 판인지는 `CHANGES.md` 의 「갱신 전에 볼 것」 과 update 의 「DB 마이그레이션」 줄이 말한다.
 
 ---
 
@@ -366,6 +441,19 @@ sudo systemctl start <slug>
 ```
 
 **DB 와 첨부를 같은 시각에 함께 받는다.** 둘 중 하나만 받으면 복구되지 않는다.
+
+첨부는 미러 한 벌(`<백업>/filestore/`)이지만 **미러에서 바로 지우지 않는다** — 원본에서 사라진 파일(첨부 정리 ·
+실수로 지움 · 빈 폴더로 다시 마운트)은 그날 밤 `<백업>/filestore-deleted/<YYYYmmdd>/` 로 **같은 경로 그대로** 옮기고
+14일(`KEEP_DELETED_DAYS`) 뒤에 지운다. 데이터 작업의 파일(`_jobs/`) · 받다 만 업로드(`_incoming/`) · 작업 파일의
+내용(DB 의 `job_files.data`)은 담지 않는다(임시물이다).
+
+**한 번에 미러의 절반 넘게(그리고 100개 넘게) 지우게 되면 그날은 안 지운다** — 새 파일만 복사하고 `LAST_BACKUP.txt` 에
+「경고 : 첨부 미러의 삭제를 건너뜀 …」 을 남긴다(`sudo ./deploy.sh status` 가 보인다). 원본(`FILESTORE_DIR`)이 비었거나
+다른 곳을 가리키는지 먼저 본다. 정말 지운 것(대량 정리)이면 한 번만 허락한다 — 지운 것은 그 칸으로 간다:
+
+```bash
+sudo -u <계정> ALLOW_MASS_DELETE=1 ~/apps/<slug>/backup.sh -e <.env> -f <첨부 폴더> -o <백업 폴더>
+```
 
 매일 받게 하려면 systemd 타이머로 건다 — `deploy.sh` 가 백업 폴더를 알면(`DATA_DIR`, 또는
 `sudo BACKUP_HOST_DIR=<폴더> ./deploy.sh update`) `<slug>-backup.timer` 를 스스로 건다(매일 03:00,
@@ -384,11 +472,46 @@ BACKUP_DIR=/home/<계정>/backup/<slug>
 ### 한 번은 실제로 복구해 본다
 
 ```bash
-./restore.sh -b ~/backup/<slug> -d <slug>_restore_check
+sudo ./restore.sh -b ~/backup/<slug> -d <slug>_restore_check
 ```
+
+**DB 가 있는 서버에서 `sudo` 로** 돌린다 — DB 를 만들고 이름을 바꾸는 일과 pgvector 확장은 그 서버의
+postgres 계정이 한다(앱 계정에 `CREATEDB` 를 주지 않는다). 그 전에 그 postgres 가 앱이 쓰는 바로 그
+클러스터인지 견주고, 다르거나 DB 가 대기(복제본)면 아무것도 안 바꾸고 멈춘다. 표를 푸는 것(pg_restore)은
+앱 계정이다.
 
 받아만 두고 복구를 해 본 적이 없는 백업은 백업이 아니다. `restore.sh` 는 되돌린 뒤
 **DB 가 가리키는 파일이 실제로 있는지 세어 본다** — 하나라도 없으면 거기서 멈춘다.
+확인용에 `-i` · `-F` 는 붙이지 않는다 — 첨부는 백업 안의 것으로 견준다.
+
+### 실제로 되돌릴 때
+
+```bash
+# DB 에 붙는 것을 먼저 멈춘다(타이머도) — 붙어 있으면 이름을 못 바꾼다
+sudo systemctl stop <slug> '<slug>-worker@*' <slug>-dataworker <slug>-mcp <slug>-sync.timer <slug>-metrics.timer
+sudo ./restore.sh -b ~/backup/<slug> -d <slug> -i ~/apps/<slug> -f
+sudo systemctl start <slug> <slug>-dataworker <slug>-mcp <slug>-sync.timer <slug>-metrics.timer <slug>-worker@1   # 워커 수만큼
+```
+
+**지워진 첨부 몇 개만 되살릴 때**(DB 는 그대로) — 그 파일이 미러에서 빠진 날의 칸에서 같은 경로로 되돌린다.
+14일 안이어야 한다:
+
+```bash
+ls ~/backup/<slug>/filestore-deleted/                  # 날짜마다 그날 미러에서 빠진 것
+sudo -u <계정> rsync -a ~/backup/<slug>/filestore-deleted/<YYYYmmdd>/ ~/apps/<slug>/filestore/
+```
+
+운영 DB 를 먼저 지우지 않는다. 순서는 이렇다:
+
+1. 덤프를 읽어 본다(`pg_restore -l`) — 못 읽거나 표의 행이 없으면 **아무것도 안 바꾸고** 멈춘다.
+2. 임시 DB `<slug>__restoring` 에 푼다 — 정렬(LC_COLLATE · LC_CTYPE · ICU)은 지금 DB 와 같게 만든다. 덤프가 pgvector 를
+   들고 있으면 그 확장을 먼저 만든다(postgres 계정). 중간에 멈췄거나 표 · 행 · 색인 · 제약을 못 넣었으면 임시 DB 를
+   지우고 멈춘다. 운영 DB 는 그대로다.
+3. 그때서야 이름을 바꾼다 — 지금 DB 는 `<slug>__before_restore_<시각>` 으로 **남기고** 임시 DB 를 `<slug>` 로. 끝에 옛
+   DB 를 지우는 `dropdb` 와 되돌리는 명령이 찍힌다 — 앱을 띄워 확인한 뒤에 지운다(디스크를 운영 DB 한 벌만큼 더 쓴다).
+
+DB 에 접속이 남아 있으면 이름을 못 바꾼다 — 풀기 전에 멈추고 누가 붙어 있는지 적는다(끊지 않는다). 첨부는 백업의
+것을 더하고 덮을 뿐 **백업 뒤에 올린 파일을 지우지 않는다**.
 
 ---
 
@@ -468,6 +591,12 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
 | 운영이 development 로 뜬다 | `.env` 에 BOM 이 붙어 **첫 줄 키만 조용히 무시**됐다 |
 | 기동 거부: `JWT_SECRET` | 기본값 그대로다. 그것이 의도다 — `.env` 에 난수를 넣는다 |
 | `connection refused` (DB) | `systemctl status postgresql`, `.env` 의 포트 확인 |
+| `install` · `update` 가 「pgvector 를 갖추지 못해 멈춥니다」 | 1절 「pgvector」 — 번들의 `pgvector_debs/` 나 저장소에서 패키지를 깔고 `sudo ./deploy.sh pgvector`. `update` 는 서비스를 내리기 전에 멈춘 것이라 옛 판이 그대로 돈다 |
+| `update` 가 「도는 해석이 N개 있어 멈춥니다」 | 스크립트로 돌린 갱신이라 묻지 못했다 — 3절 6: 끝날 때까지 기다리려면 `UPDATE_RUNNING=wait`, 지금 멈추고 다시 대기로 돌리려면 `UPDATE_RUNNING=requeue` |
+| 해석 단계에 「워커가 멈춰(갱신 · 다시 띄움) 이 단계에서 내렸습니다 — 다시 대기합니다」 | 실패가 아니다 — 갱신 · `systemctl restart` 때 워커가 그 해석을 다시 대기로 돌렸다(ADR 0016). 다음 워커가 처음부터 다시 푼다 |
+| **일괄 입력 · 내보내기 · 코어 구독이 「대기」 에서 안 움직인다** | 데이터 작업 워커가 안 돈다 — `systemctl status <slug>-dataworker`(꺼 둔 것이면 `is-enabled` 가 `disabled` — `sudo systemctl enable --now <slug>-dataworker`). 큰 작업에서 되풀이해 끊기면 메모리 상한이다(`journalctl -u <slug>-dataworker` 에 oom) — `sudo DATAWORKER_MEMORY_MAX=6G ./deploy.sh update` |
+| 갱신 뒤 온톨로지의 기준정보(DOE 의 차종 이름 등)가 비었다 | 0015 가 옛 수신 표를 지웠다 — 2절 「온톨로지」 대로 코어 구독을 걸고 첫 받기를 한다. `.env` 의 옛 `ONTOLOGY_SOURCE_*` 는 더 읽지 않는다 |
+| 서버 화면의 「뜻으로 찾기」 가 꺼짐 | 기본이다(이 배포는 Ollama 를 깔지 않는다) — 켜려면 2절 「온톨로지」 의 마지막 줄 |
 | 화면이 500, 로그에 "없는 컬럼" | 마이그레이션이 안 돌았다. `sudo ./deploy.sh update` |
 | **해석 작업이 「대기」 에서 안 움직인다** | 먼저 서버 화면의 「워커 · 솔버」 카드 — **그 솔버를 집는 워커가 있나**(CalculiX 작업인데 워커가 전부 `SIMULATION_SOLVERS=ansys` 면 영원히 대기한다). 워커가 아예 없으면 `systemctl status '<slug>-worker@1'` · `journalctl -u '<slug>-worker@1' -n 50`. 번들에 `worker.service.template` 이 없으면 설치가 건너뛴다(설치 로그에 「워커 유닛 건너뜀」) |
 | **워커가 10초마다 다시 뜬다**(`journalctl` 에 `No module named app`) | v0.5.0 이하의 워커 유닛이 `/opt/app/backend` 로 옮기지 않고 띄웠다. v0.5.1 이상 번들로 `sudo ./deploy.sh update` — 유닛을 다시 그린다. 손으로 고친 유닛(`--pwd`)도 그때 덮이는데, 새 템플릿이 같은 일을 하므로 괜찮다. 지금은 install · update 끝에 「워커 N 이 떠 있지 않습니다」 와 마지막 기록이 찍힌다 |
@@ -490,8 +619,12 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
 ### `.env` 를 고친 뒤에는
 
 ```bash
-sudo systemctl restart <slug>
+sudo ./env-check.sh                       # 읽기만 한다 — 문제마다 한 줄, 오류가 있으면 종료 코드 1
+sudo systemctl restart <slug> <slug>-dataworker '<slug>-worker@*'
 ```
+
+`.env` 는 프로세스가 **뜰 때 한 번만** 읽는다 — 앱 · 데이터 작업 워커 · 해석 워커가 같은 `.env` 를 쓰므로 함께
+다시 띄운다(해석 워커는 도는 해석을 다시 대기로 돌리고 멈춘다 — ADR 0016).
 
 포트를 바꿨으면 그것으로 충분하다 — **Apptainer 는 호스트 네트워크를 그대로 쓴다**
 (포트 매핑이 없다).

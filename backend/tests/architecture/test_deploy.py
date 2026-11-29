@@ -1549,3 +1549,64 @@ def test_해석_워커는_새_유닛을_먼저_렌더해_TERM_이_워커에만_�
     )
     unit = (DEPLOY / "worker.service.template").read_text(encoding="utf-8")
     assert "\nKillMode=mixed\n" in unit and "\nKillSignal=SIGTERM\n" in unit
+
+
+# --- .env 점검(env-check.sh, SP 판 + 해석 키) ----------------------------------------
+
+
+def _env_check(tmp_path: Path, text: str | bytes) -> subprocess.CompletedProcess[str]:
+    env_file = tmp_path / ".env"
+    if isinstance(text, bytes):
+        env_file.write_bytes(text)
+    else:
+        env_file.write_text(text, encoding="utf-8")
+    return subprocess.run(
+        [shutil.which("bash") or "bash", str(DEPLOY / "env-check.sh"), str(env_file)],
+        env={**os.environ, "ETC": str(tmp_path / "etc")},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+_GOOD_ENV = (
+    "APP_ENV=production\nAPP_SLUG=testapp\nAPP_NAME=시험\nPORT=8070\n"
+    "DATABASE_URL=postgresql+psycopg://testapp:pw@localhost:5432/testapp\n"
+    f"JWT_SECRET={'x' * 64}\nSIMULATION_EXECUTOR=local\n"
+)
+
+
+@_no_bash
+def test_env_check_는_멀쩡한_env_를_통과시킨다(tmp_path: Path) -> None:
+    done = _env_check(tmp_path, _GOOD_ENV)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "오류 없음" in done.stdout
+
+
+@_no_bash
+def test_env_check_는_틀린_값을_오류로_옛_수신_키와_가짜_실행기를_경고로(
+    tmp_path: Path,
+) -> None:
+    text = (
+        _GOOD_ENV.replace("SIMULATION_EXECUTOR=local", "SIMULATION_EXECUTOR=fake")
+        + "EMBEDDING_BACKEND=on\nONTOLOGY_SOURCE_URL=https://sp.example/api\n"
+    )
+    done = _env_check(tmp_path, text)
+    assert done.returncode == 1
+    assert "EMBEDDING_BACKEND=on — ollama|off 만 된다" in done.stdout
+    assert "ONTOLOGY_SOURCE_URL — 더 읽지 않는다" in done.stdout and "코어 구독" in done.stdout
+    assert "SIMULATION_EXECUTOR=fake" in done.stdout
+
+
+@_no_bash
+def test_env_check_는_BOM_과_CRLF_를_잡는다(tmp_path: Path) -> None:
+    done = _env_check(tmp_path, b"\xef\xbb\xbf" + _GOOD_ENV.replace("\n", "\r\n").encode())
+    assert done.returncode == 1
+    assert "BOM" in done.stdout and "CRLF" in done.stdout
+
+
+def test_env_check_는_번들에_든다() -> None:
+    builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
+    assert 'cp deploy/env-check.sh               "$STAGE/"' in builder
+    release = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert " env-check.sh " in release

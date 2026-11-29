@@ -63,15 +63,16 @@ atexit.register(shutil.rmtree, _SCRATCH, ignore_errors=True)
 os.environ["SIMULATION_EXECUTOR"] = "fake"
 os.environ["FAKE_STAGE_SECONDS"] = "0"
 
+# **뜻으로 찾기 · 리랭커는 시험에서 켠다** — 운영 기본은 둘 다 끔(ADR 0015)이지만, SP 에서
+# 옮긴 시험은 켠 설치를 본다(Ollama · 리랭커는 `_no_real_ollama` 가 가짜로 막는다). 끈 꼴은
+# 그 시험이 `embedding_backend="off"` 로 따로 본다. 기본이 끔인지는 `test_config_defaults` 가
+# 본다.
+os.environ["EMBEDDING_BACKEND"] = "ollama"
+os.environ["RERANK_BACKEND"] = "llamacpp"
+
 # **DOE 공용 폴더도 시험이 정한다.** 가져오기는 이 아래만 볼 수 있으므로(서버의 모든 폴더를
 # 여는 문이 되지 않게), 붙박이 폴더가 있는 자리를 뿌리로 준다.
 os.environ["DOE_ROOTS"] = str(Path(__file__).resolve().parent / "fixtures" / "doe")
-
-# **온톨로지 수신원도 시험이 정한다 — 비운다.** 개발 `.env` 에 SP 개발 서버 주소 · 토큰을 적어
-# 두면(실제로 받아 보려고 그렇게 한다) 시험이 「설정이 있다」 로 읽고, 받는 시험은 진짜 SP 에
-# 붙을 수 있다(2026-10-16). 수신 시험은 가짜 SP 를 끼운다(`tests/ontology_fake.py`).
-os.environ["ONTOLOGY_SOURCE_URL"] = ""
-os.environ["ONTOLOGY_SOURCE_TOKEN"] = ""
 
 
 def _test_database_url() -> str:

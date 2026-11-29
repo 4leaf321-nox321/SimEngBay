@@ -96,13 +96,15 @@ def test_모델이_없거나_차원이_다르면_무엇이_빠졌는지_말한�
     assert said in shown["problem"]
 
 
-def test_Ollama_에_닿지_않으면_깔_명령을_말한다(client: TestClient, admin: Signed) -> None:
-    """시험의 기본 — 진짜 Ollama 에 닿지 않는다(`_no_real_ollama`)."""
+def test_Ollama_에_닿지_않으면_할_일을_말한다(client: TestClient, admin: Signed) -> None:
+    """시험의 기본 — 진짜 Ollama 에 닿지 않는다(`_no_real_ollama`). 이 플랫폼의 배포는
+    Ollama 를 깔지 않으므로(SP 의 `deploy.sh ollama` 가 없다) 따로 세울 자리와 끄는 길을
+    말한다."""
     shown = _status(client, admin)
     assert shown["state"] == "problem"
-    assert (
-        "닿지 않습니다" in shown["problem"] and "sudo ./deploy.sh ollama" in shown["problem"]
-    )
+    assert "닿지 않습니다" in shown["problem"] and "OLLAMA_BASE_URL" in shown["problem"]
+    assert "EMBEDDING_BACKEND=off" in shown["problem"]
+    assert "deploy.sh ollama" not in shown["problem"]
 
 
 def test_끈_설치는_묻지_않고_끔이라_말한다(

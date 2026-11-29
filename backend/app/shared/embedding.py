@@ -100,7 +100,8 @@ def embed(texts: list[str], *, seconds: float = BATCH_SECONDS) -> list[list[floa
         ) from caught
     except (httpx.HTTPError, ValueError) as caught:
         raise Unavailable(
-            f"Ollama 에 닿지 않습니다({url}) — sudo ./deploy.sh ollama 가 깔고 띄운다"
+            f"Ollama 에 닿지 않습니다({url}) — 이 설치의 배포는 Ollama 를 깔지 않는다: "
+            "서버에 따로 세우고 OLLAMA_BASE_URL 을 적거나, 끄려면 EMBEDDING_BACKEND=off"
         ) from caught
     if not isinstance(found, list) or len(found) != len(texts):
         raise Unavailable("Ollama 의 답에 뜻의 자리가 없거나 수가 다릅니다")
@@ -141,7 +142,7 @@ def readiness(db: Session) -> Readiness:
         if caught.response.status_code == 404:
             return answer(
                 "problem",
-                f"Ollama 에 모델 {model} 이 없습니다 — sudo ./deploy.sh ollama 가 받는다",
+                f"Ollama 에 모델 {model} 이 없습니다 — 그 서버에서 ollama pull {model}",
             )
         return answer(
             "problem", f"Ollama 가 {caught.response.status_code} 로 답했습니다({url})"
@@ -149,7 +150,8 @@ def readiness(db: Session) -> Readiness:
     except (httpx.HTTPError, ValueError):
         return answer(
             "problem",
-            f"Ollama 에 닿지 않습니다({url}) — sudo ./deploy.sh ollama 가 깔고 띄운다",
+            f"Ollama 에 닿지 않습니다({url}) — 이 설치의 배포는 Ollama 를 깔지 않는다: "
+            "서버에 따로 세우고 OLLAMA_BASE_URL 을 적거나, 끄려면 EMBEDDING_BACKEND=off",
         )
     dim = _dim(shown)
     if dim != vectors.DIM:

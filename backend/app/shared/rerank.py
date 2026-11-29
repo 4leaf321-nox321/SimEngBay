@@ -124,7 +124,8 @@ def score(query: str, documents: list[str], *, seconds: float | None = None) -> 
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as caught:
         _pause("닿지 않음")
         raise Unavailable(
-            f"리랭커에 닿지 않습니다({url}) — sudo ./deploy.sh rerank"
+            f"리랭커에 닿지 않습니다({url}) — 이 설치의 배포는 리랭커를 깔지 않는다"
+            "(RERANK_URL)"
         ) from caught
     if any(one is None for one in raw):
         _pause("답에 빠진 글이 있음")
@@ -183,7 +184,8 @@ def readiness() -> Readiness:
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
         return answer(
             "problem",
-            f"리랭커에 닿지 않습니다({url}) — sudo ./deploy.sh rerank 가 깔고 띄운다",
+            f"리랭커에 닿지 않습니다({url}) — 이 설치의 배포는 리랭커를 깔지 않는다: "
+            "따로 세우고 RERANK_URL 을 적거나, 끄려면 RERANK_BACKEND=off",
         )
     resume()
     return answer("ready", ms=round((time.perf_counter() - started) * 1000))

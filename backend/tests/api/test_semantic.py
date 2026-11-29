@@ -751,7 +751,9 @@ def test_리랭커의_점수는_시그모이드로_펴고_넣은_차례대로() 
 
 def test_서버_화면이_리랭커를_보인다(client: TestClient, admin: Signed) -> None:
     down = client.get("/api/server/status", headers=admin.headers).json()["rerank"]
-    assert down["state"] == "problem" and "deploy.sh rerank" in down["problem"]
+    # 이 플랫폼의 배포는 리랭커를 깔지 않는다(SP 의 `deploy.sh rerank` 가 없다).
+    assert down["state"] == "problem" and "RERANK_URL" in down["problem"]
+    assert "deploy.sh rerank" not in down["problem"]
 
     rerank.transport = httpx.MockTransport(
         lambda request: httpx.Response(

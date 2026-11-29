@@ -409,10 +409,14 @@ class Settings(BaseSettings):
     적는다 —
     전부 없으면 무리 · 다리 역할만 건너뛴다(ADR 0098, 전에는 계산 전체가 실패했다)."""
 
-    embedding_backend: Literal["ollama", "off"] = "ollama"
-    """글을 뜻의 자리(숫자 1,024개)로 바꾸는 임베딩 모델을 어디서 돌리나(ADR 0050).
-    `ollama` 면 서버 안의 Ollama — 글이 서버 밖으로 나가지 않는다. `off` 면 뜻으로 찾기를 끈
-    설치이고 배포도 Ollama 를 깔지 않는다."""
+    embedding_backend: Literal["ollama", "off"] = "off"
+    """글을 뜻의 자리(숫자 1,024개)로 바꾸는 임베딩 모델을 어디서 돌리나(SP ADR 0050).
+    **이 플랫폼은 기본 `off`** — 코드만 들이고 끈다(ADR 0015, 사용자 결정 2026-11-19). 배포는
+    Ollama 를 깔지 않는다. 켜려면 서버에 Ollama 를 따로 세워 임베딩 모델을 받고
+    `EMBEDDING_BACKEND=ollama` · `OLLAMA_BASE_URL` 을 적는다 — 글이 서버 밖으로 나가지 않게
+    이 서버(127.0.0.1)의 것을 쓴다. Ollama 가 없는 서버에서 켜 두면 검색 · 비슷한 정의
+    알리기 · 작업이 부를 때마다 닿기를 시도하고, 서버 화면의 「뜻으로 찾기」 가 「문제」 로
+    보인다."""
     ollama_base_url: str = "http://127.0.0.1:11434"
     """Ollama 의 주소. 배포는 이것이 이 서버(127.0.0.1 · localhost)일 때만 Ollama 를 깐다 —
     서버의 플랫폼들(다른 제품 포함)이 하나를 함께 쓴다. 앱 · 워커는 컨테이너 안에서 이 주소로
@@ -421,10 +425,11 @@ class Settings(BaseSettings):
     """Ollama 의 임베딩 모델. 뜻의 자리를 담는 칸이 1,024차원이라 **차원이 같은 모델만** 된다 —
     서버 화면이 모델이 말하는 차원을 견줘 다르면 말한다. 바꾸면 담아 둔 것을 다시 만들어야 한다
     (다른 모델의 자리끼리는 견줄 수 없다)."""
-    rerank_backend: Literal["llamacpp", "off"] = "llamacpp"
+    rerank_backend: Literal["llamacpp", "off"] = "off"
     """뜻으로 찾은 후보를 **질문과 함께 읽고** 관련도로 다시 매기는 리랭커(ADR 0072).
-    `llamacpp` 면 서버 안의 llama.cpp 서버(bge-reranker-v2-m3, GPU) — 배포가 깐다. `off` 면
-    지금처럼 거리(코사인)로만 고른다. 리랭커가 꺼졌거나 닿지 않으면 그 검색은 거리로만
+    `llamacpp` 면 서버 안의 llama.cpp 서버(bge-reranker-v2-m3, GPU). **이 플랫폼은 기본
+    `off`** — 배포가 깔지 않는다(따로 세우고 `RERANK_BACKEND=llamacpp` · `RERANK_URL`).
+    `off` 면 거리(코사인)로만 고른다. 리랭커가 꺼졌거나 닿지 않으면 그 검색은 거리로만
     고른다(검색은 멈추지 않는다)."""
     rerank_url: str = "http://127.0.0.1:11436"
     """리랭커의 주소 — 서버의 플랫폼들이 하나를 함께 쓴다(Ollama 와 같다)."""
@@ -580,24 +585,9 @@ class Settings(BaseSettings):
     """작업 폴더의 뿌리. 비우면 `filestore_dir/simulations`. **windows-bridge 면 NTFS 쪽**
     (`/mnt/c/simengbay/work`)을 준다 — Ansys 가 `\\wsl$` 에 쓰면 느리고 잠금 문제가 난다."""
 
-    # ── 온톨로지 — Standard Platform 의 코어 API 에서 주기적으로 받아 온다 ──────────────
-    ontology_source_url: str = ""
-    """Standard Platform 주소 — `https://sp.example.com/api` 나 `…/api/core` 둘 다 받는다.
-    **비우면 수신을 안 한다**(화면은 무엇을 설정해야 하는지 말한다). 연동 규약은 SP 의
-    `docs/외부-시스템-연동-지침서.md` §4.2 다."""
-
-    ontology_source_token: str = ""
-    """SP 가 발급한 개인 접근 토큰. **범위는 `core:read` 하나**로 청한다 — 코어 밖을 못 읽는
-    토큰이라, 이 칸이 새어도 사내 전체가 열리지 않는다(지침서 §4.1)."""
-
-    ontology_sync_minutes: int = 1440
-    """몇 분마다 받아 오나. 기본은 하루 한 번(지침서 §12-A 1 — 야간 1회 + 수동 실행). 타이머
-    (`<slug>-sync.timer`)는 5분마다 「차례가 됐나」 만 묻고, 차례는 이 값이 정한다. 0 이면
-    타이머로는 안 받고 화면의 「지금 받기」 로만 받는다."""
-
-    ontology_full_days: int = 7
-    """며칠마다 **처음부터 전량**을 받아 대조하나. 증분만으로는 토큰 주인의 소속이 줄어 못
-    보게 된 것을 들을 길이 없다(지침서 §4.2 받는 쪽 규칙 7 — 「주 1회쯤 전량」)."""
+    # 옛 온톨로지 수신(ONTOLOGY_SOURCE_URL · _TOKEN · _SYNC_MINUTES · _FULL_DAYS)은 0015 와
+    # 함께 걷었다 — SP 허브는 **코어 구독**(관리 › 데이터 소스 › 「코어 구독」, SP ADR
+    # 0085)으로 받는다. 운영 .env 에 남아 있어도 읽지 않는다(extra="ignore").
 
     datasource_dir: Path | None = None
     """데이터 소스가 **파일**(CSV·Excel·JSON)을 읽어도 되는 폴더. 비우면 URL 로만 읽는다.

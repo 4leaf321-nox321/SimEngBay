@@ -41,7 +41,7 @@ EnvironmentFile=-@@INSTALL_DIR@@/worker-%i.env
 # 이미지의 %runscript(`cd /opt/app/backend`)를 거치지 않는다. 그대로 `python -m app.worker` 를 하면
 # `app` 패키지를 못 찾고 곧바로 죽어 10초마다 다시 뜬다(v0.5.0 첫 운영 설치에서 실제로 그랬다).
 # 마이그레이션 · CompCore 워커와 같이 `cd` 한 뒤 띄우고, `exec` 로 파이썬이 SIGTERM 을 직접 받게
-# 한다(돌던 작업을 마치고 나가는 것이 그 신호다).
+# 한다(도는 작업을 다시 대기로 돌리고 나가는 것이 그 신호다 — 아래 KillMode).
 ExecStart=/usr/bin/apptainer exec \
     --bind @@ENV_FILE@@:/opt/app/backend/.env:ro \
     --bind @@FILESTORE_DIR@@:/data/filestore \
@@ -62,7 +62,14 @@ Nice=10
 OOMScoreAdjust=500
 Restart=on-failure
 RestartSec=10
-# 돌던 작업을 마치고 나가게 둔다 — SIGTERM 을 받으면 루프가 그 작업까지만 하고 멈춘다.
+# **멈출 때 TERM 은 워커 본체에만**(KillMode=mixed). 기본값(control-group)이면 systemd 가 cgroup 의
+# 모든 프로세스(단계 자식 · gmsh · ccx)에 TERM 을 한꺼번에 보내, 도는 해석이 「도중에 죽었다」 로
+# **실패**했다 — 갱신마다 · `systemctl restart` 마다(2026-11-29, 실측은 scripts/check_worker_stop.sh).
+# 이제 워커가 TERM 을 받으면 도는 단계를 그룹째 멈추고 그 작업을 **다시 대기**로 돌린 뒤 나간다
+# (몇 초). 그 안에 못 나가면 TimeoutStopSec 뒤에 남은 것 전부를 KILL 한다 — 그 작업은 신호가
+# 끊긴 작업으로 다른 워커가 되살린다.
+KillMode=mixed
+KillSignal=SIGTERM
 TimeoutStopSec=300
 
 NoNewPrivileges=true

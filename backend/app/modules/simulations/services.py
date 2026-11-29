@@ -29,6 +29,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -4518,16 +4519,63 @@ def _set_stage(simulation: Simulation, name: str, **changes: Any) -> None:
     ]
 
 
+def _poll_stop(bind: Any, simulation_id: uuid.UUID, worker_id: str) -> bool:
+    """취소를 눌렀나 · 아직 내 작업인가 — **짧게 따로 연 세션으로** 묻는다.
+
+    작업 세션으로 물으면 그 트랜잭션이 단계 내내(솔브면 몇 시간) 열린 채 `simulations` 의
+    읽기 잠금을 쥔다(`idle in transaction`, 2026-11-29 실측) — 그 표를 바꾸는 마이그레이션이
+    잠금 상한에서 멈추고, VACUUM 기준선도 몇 시간 붙잡힌다. 따로 열면 묻고 곧바로 닫는다."""
+    with Session(bind, expire_on_commit=False) as poll:
+        return _cancel_requested(poll, simulation_id) or not _still_mine(
+            poll, simulation_id, worker_id
+        )
+
+
+def _requeue_interrupted(
+    db: Session, simulation: Simulation, stage: str, closed: list[dict[str, Any]] | None = None
+) -> Simulation:
+    """**워커가 멈추라는 신호를 받았다**(갱신 · `systemctl restart`) — 도는 작업을 실패로 두지
+    않고 다시 대기로 돌린다. 사람이 고칠 것이 없으니 「남은 일」 에 안 올리고, **이번 시도는
+    세지 않는다**(`claim_next` 가 올린 것을 되돌린다 — 갱신 두 번에 시도 한도로 끝나면 안
+    된다). 다음 워커가 처음부터 다시 푼다. 전에는 systemd 가 솔버까지 TERM 을 보내 단계가
+    「도중에 죽었다」 로 실패했다(유닛의 KillMode 가 기본값이었다)."""
+    simulation.status = "queued"
+    simulation.stages = _initial_stages()
+    note = "워커가 멈춰(갱신 · 다시 띄움) 이 단계에서 내렸습니다 — 다시 대기합니다."
+    detail = f"{note} {_closed_detail(closed)}" if closed else note
+    _set_stage(simulation, stage, detail=detail)
+    simulation.worker_id = None
+    simulation.started_at = None
+    simulation.heartbeat_at = None
+    simulation.attempts = max(0, (simulation.attempts or 0) - 1)
+    db.commit()
+    logger.info(
+        "해석 작업 %s 를 %s 단계에서 내리고 다시 대기로 돌렸습니다", simulation.id, stage
+    )
+    db.refresh(simulation)
+    return simulation
+
+
 def execute(
     db: Session,
     simulation: Simulation,
     *,
     worker_id: str,
     executor: executors.Executor | None = None,
+    interrupted: Callable[[], bool] | None = None,
 ) -> Simulation:
     """네 단계를 차례로. **실패도 기록이다** — 어느 단계가 왜 멈췄는지 남기고 뒤는
-    `skipped`."""
+    `skipped`.
+
+    `interrupted` 가 참이면(워커가 TERM 을 받았다) 도는 단계를 멈추고 작업을 **다시 대기**로
+    돌린다(`_requeue_interrupted`) — 실패도 취소도 아니다."""
     runner = executor or default_executor()
+    simulation_id = simulation.id
+    bind = db.get_bind()
+
+    def stopping() -> bool:
+        return interrupted is not None and interrupted()
+
     if simulation.status not in RUNNING_STATUSES:
         simulation.worker_id = worker_id
         simulation.started_at = _now()
@@ -4546,6 +4594,9 @@ def execute(
         if failed_at is not None:
             _set_stage(simulation, stage, status="skipped")
             continue
+        if stopping():
+            # 단계 사이에 멈추라는 신호가 왔다 — 다음 단계를 시작하지 않는다.
+            return _requeue_interrupted(db, simulation, stage)
         simulation.status = stage
         simulation.heartbeat_at = _now()
         _set_stage(simulation, stage, status="running", started_at=_iso(_now()))
@@ -4567,13 +4618,14 @@ def execute(
             env=stage_env(db, simulation, stage),
         )
         ledger_at = ste.ledger_size(workdir) if on_ste else None
+        # **단계 동안 트랜잭션을 쥐지 않는다** — 위는 읽기뿐이다(설정 · 건 사람). 쥔 채 솔브에
+        # 들어가면 몇 시간 `idle in transaction` 이다(`_poll_stop`). expire_on_commit=False 라
+        # 작업 객체는 그대로다.
+        db.commit()
         try:
             result = runner.run(
                 ctx,
-                should_cancel=lambda: (
-                    _cancel_requested(db, simulation.id)
-                    or not _still_mine(db, simulation.id, worker_id)
-                ),
+                should_cancel=lambda: stopping() or _poll_stop(bind, simulation_id, worker_id),
             )
         except StageCanceled:
             # STE 잡을 먼저 멈춘다 — `CANCELLED` 를 본 뒤에 단계를 「취소」 로 둔다(E-4).
@@ -4585,6 +4637,10 @@ def execute(
                     "해석 작업 %s 를 다른 워커가 되살렸습니다 — 손을 뗍니다", simulation.id
                 )
                 return simulation
+            # 사람의 취소가 먼저다 — 둘이 겹치면 다시 대기로 돌리지 않는다(돌리면 멈춘 작업이
+            # 다시 돈다).
+            if stopping() and not _poll_stop(bind, simulation_id, worker_id):
+                return _requeue_interrupted(db, simulation, stage, closed)
             # **실패가 아니다.** 사람이 멈춘 것이라 「남은 일」 에 안 올리고 실패로
             # 세지도 않는다.
             _set_stage(

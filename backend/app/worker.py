@@ -82,7 +82,7 @@ class Worker:
         self._beating = threading.Event()
 
     def stop(self, signum: int, _frame: FrameType | None) -> None:
-        logger.info("종료 신호 %s — 지금 작업을 끝내고 멈춥니다.", signum)
+        logger.info("종료 신호 %s — 도는 작업을 다시 대기로 돌리고 멈춥니다.", signum)
         self.stopping = True
         self.state = "stopping" if self.current_simulation_id else "stopped"
 
@@ -172,8 +172,15 @@ class Worker:
                 self.current_simulation_id = simulation.id
                 self.state = "busy"
                 try:
+                    # **멈추라는 신호(TERM)를 받으면 도는 작업을 다시 대기로** 돌리고
+                    # 나간다 — 유닛은 KillMode=mixed 라 TERM 이 이 프로세스에만 온다(솔버는
+                    # 우리가 그룹째 멈춘다).
                     done = services.execute(
-                        db, simulation, worker_id=self.worker_id, executor=executor
+                        db,
+                        simulation,
+                        worker_id=self.worker_id,
+                        executor=executor,
+                        interrupted=lambda: self.stopping,
                     )
                 finally:
                     self.current_simulation_id = None

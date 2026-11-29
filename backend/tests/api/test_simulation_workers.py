@@ -12,10 +12,15 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import re
+import subprocess
+import sys
 import threading
 import time
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -334,3 +339,136 @@ def test_일주일_넘게_소식이_없는_워커_줄은_새_워커가_뜰_때_�
     db.expire_all()
     assert db.get(SimulationWorker, old) is None
     assert db.get(SimulationWorker, recent) is not None
+
+
+# --- 워커가 멈추라는 신호(TERM)를 받을 때 — 도는 작업은 다시 대기로 ----------------------
+
+
+class _Interrupting:
+    """`at_stage` 단계 도중 워커가 TERM 을 받는다(갱신 · `systemctl restart`). 실행기는
+    진짜처럼 `should_cancel` 이 참이 될 때 단계를 멈춘다. 단계마다 **작업 세션이 트랜잭션
+    밖인지** 적는다."""
+
+    name = "interrupting"
+
+    def __init__(
+        self,
+        db: Session,
+        flag: dict[str, bool],
+        *,
+        at_stage: str = "solving",
+        cancel_id: uuid.UUID | None = None,
+    ) -> None:
+        self.db = db
+        self.flag = flag
+        self.at_stage = at_stage
+        self.cancel_id = cancel_id
+        self.in_transaction: list[bool] = []
+        self.ran: list[str] = []
+
+    def run(self, ctx: StageContext, should_cancel: Any = None) -> StageResult:
+        self.ran.append(ctx.stage)
+        assert should_cancel is not None
+        should_cancel()  # 진짜 실행기는 몇 초마다 묻는다 — 물은 뒤에도 트랜잭션이 없어야 한다
+        self.in_transaction.append(self.db.in_transaction())
+        if ctx.stage != self.at_stage:
+            return StageResult(detail="끝")
+        if self.cancel_id is not None:  # 사람이 같은 때 취소를 눌렀다
+            other = SessionLocal()
+            try:
+                row = other.get(Simulation, self.cancel_id)
+                assert row is not None
+                row.cancel_requested_at = services._now()
+                other.commit()
+            finally:
+                other.close()
+        self.flag["stop"] = True
+        assert should_cancel()
+        raise StageCanceled("멈춤")
+
+
+def _claimed(client: TestClient, db: Session, member: Signed) -> Simulation:
+    """`claim_next` 가 집은 모양 — 상태 fetching · 시도 1."""
+    job_id = uuid.UUID(
+        _queue(
+            client,
+            member,
+            {"recipe": "modal", "material": MATERIAL, "mesh": {"element_size_mm": 5}},
+        )
+    )
+    simulation = db.get(Simulation, job_id)
+    assert simulation is not None
+    simulation.worker_id = "me:1"
+    simulation.status = "fetching"
+    simulation.attempts = 1
+    db.commit()
+    return simulation
+
+
+def test_멈추라는_신호를_받으면_도는_작업을_다시_대기로_돌리고_시도로_세지_않는다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    """전에는 systemd 가 솔버까지 TERM 을 보내 단계가 「도중에 죽었다」 로 실패했다(유닛의
+    KillMode 가 기본값). 갱신 두 번에 시도 한도로 끝나면 안 되므로 이번 시도는 세지 않는다."""
+    simulation = _claimed(client, db, member)
+    flag = {"stop": False}
+    runner = _Interrupting(db, flag)
+    done = services.execute(
+        db, simulation, worker_id="me:1", executor=runner, interrupted=lambda: flag["stop"]
+    )
+    assert done.status == "queued"
+    assert done.worker_id is None and done.started_at is None and done.heartbeat_at is None
+    assert done.attempts == 0
+    assert done.error_code is None
+    solving = next(one for one in done.stages if one["name"] == "solving")
+    assert solving["status"] == "pending" and "다시 대기" in solving["detail"]
+    assert runner.ran == ["fetching", "modeling", "solving"]
+    # **단계 동안 작업 세션이 트랜잭션을 쥐지 않는다** — 쥐면 솔브 내내 idle in
+    # transaction 으로
+    # simulations 의 읽기 잠금이 남아 그 표를 바꾸는 마이그레이션이 잠금 상한에서 멈춘다.
+    assert runner.in_transaction == [False, False, False]
+
+
+def test_단계_사이에_신호가_오면_다음_단계를_시작하지_않는다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    simulation = _claimed(client, db, member)
+    runner = _Interrupting(db, {"stop": True})
+    done = services.execute(
+        db, simulation, worker_id="me:1", executor=runner, interrupted=lambda: True
+    )
+    assert done.status == "queued" and runner.ran == []
+    assert done.attempts == 0
+
+
+def test_사람의_취소와_겹치면_다시_대기로_돌리지_않고_취소로_끝낸다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    """돌리면 사람이 멈춘 작업이 다시 돈다."""
+    simulation = _claimed(client, db, member)
+    flag = {"stop": False}
+    runner = _Interrupting(db, flag, at_stage="modeling", cancel_id=simulation.id)
+    done = services.execute(
+        db, simulation, worker_id="me:1", executor=runner, interrupted=lambda: flag["stop"]
+    )
+    assert done.status == "canceled"
+
+
+def test_갱신이_묻는_도는_해석_셈은_SQL_로_읽고_도는_작업을_적는다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    """`deploy.sh update` 가 **새 이미지로 옛 판의 DB** 를 읽는다 — 모델이 아니라 SQL 이라 칸이
+    더해진 판끼리도 돈다. 첫 줄은 기계가 읽는 셈, 그 뒤는 도는 작업마다 한 줄."""
+    simulation = _claimed(client, db, member)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "running_simulations.py"
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ),
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    first = done.stdout.splitlines()[0]
+    assert re.fullmatch(r"running=[1-9]\d* queued=\d+", first), first
+    assert f"{str(simulation.id)[:8]} modal · fetching 단계 · 이 서버" in done.stdout

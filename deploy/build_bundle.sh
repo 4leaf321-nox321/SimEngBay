@@ -124,12 +124,16 @@ cp deploy/restore.sh                 "$STAGE/"
 cp deploy/app.service.template       "$STAGE/"
 # 해석 작업 워커 유닛 — 없으면 deploy.sh 가 건너뛰고, 그러면 작업이 queued 에 쌓이기만 한다.
 cp deploy/worker.service.template    "$STAGE/"
+# 데이터 작업 워커 유닛(온톨로지의 일괄 입력 · 내보내기 · 구독) — 없으면 deploy.sh 가 「번들이 깨졌다」 로 멈춘다.
+cp deploy/dataworker.service.template "$STAGE/"
 # MCP 서버 유닛 — 없으면 deploy.sh 가 MCP 를 건너뛴다(백엔드 배포는 그대로).
 cp deploy/mcp.service.template       "$STAGE/"
 cp deploy/backup.service.template    "$STAGE/"
 cp deploy/backup.timer.template      "$STAGE/"
 cp deploy/sync.service.template      "$STAGE/"
 cp deploy/sync.timer.template        "$STAGE/"
+cp deploy/metrics.service.template   "$STAGE/"
+cp deploy/metrics.timer.template     "$STAGE/"
 # 이중화 — deploy.sh 가 source 하는 ha.sh 와, 서버에 /usr/local/sbin/pg-ha 로 깔리는 pg-ha.sh.
 # **ha.sh 가 없으면 deploy.sh 가 단독 서버에서도 안 돈다**(첫 줄에서 찾는다).
 cp deploy/ha.sh                      "$STAGE/"

@@ -112,6 +112,8 @@ ANSYS_VERSION=${ANSYS_VERSION:-}
 WORKER_COUNT=${WORKER_COUNT:-}
 WORKER_CPU_PERCENT=${WORKER_CPU_PERCENT:-}
 WORKER_MEMORY_MAX=${WORKER_MEMORY_MAX:-}
+DATAWORKER_CPU_PERCENT=${DATAWORKER_CPU_PERCENT:-}
+DATAWORKER_MEMORY_MAX=${DATAWORKER_MEMORY_MAX:-}
 MCP_HOST=${MCP_HOST:-}
 EOF
     chmod 644 "$INSTANCES_DIR/$APP_SLUG.conf"
@@ -148,11 +150,19 @@ elif [[ "$HA_ROLE" == "master" ]]; then DB_HOST="$SELF_IP"
 else DB_HOST="localhost"; fi
 DB_HOST="${DB_HOST_OVERRIDE:-$DB_HOST}"
 
-# 동기화 타이머 — Standard Platform 의 온톨로지를 받는다(scripts/sync_ontology.py --due). 앱과 같은 SIF.
+# 동기화 타이머 — 차례가 된 데이터 소스(코어 구독 먼저)를 작업으로 넣는다(scripts/sync_datasources.py --due). 앱과 같은 SIF.
 SYNC_SERVICE_NAME="${APP_SLUG}-sync"
 SYNC_SERVICE_UNIT="/etc/systemd/system/${SYNC_SERVICE_NAME}.service"
 SYNC_TIMER_UNIT="/etc/systemd/system/${SYNC_SERVICE_NAME}.timer"
 SYNC_ENABLED="${SYNC_ENABLED:-1}"                      # 0 으로 두면 타이머 안 설치
+# 지표 타이머 — 매시간 차례가 된 지표를 작업으로 넣는다(scripts/recompute_metrics.py --due). 세는 것은 데이터 워커.
+METRICS_SERVICE_NAME="${APP_SLUG}-metrics"
+METRICS_SERVICE_UNIT="/etc/systemd/system/${METRICS_SERVICE_NAME}.service"
+METRICS_TIMER_UNIT="/etc/systemd/system/${METRICS_SERVICE_NAME}.timer"
+METRICS_ENABLED="${METRICS_ENABLED:-1}"                # 0 으로 두면 타이머 안 설치
+# 데이터 작업 워커 — 온톨로지의 일괄 입력 · 내보내기 · 구독 · 지표 세기(python -m app.data_worker). 해석 워커와 따로.
+DATAWORKER_SERVICE_NAME="${APP_SLUG}-dataworker"
+DATAWORKER_SERVICE_UNIT="/etc/systemd/system/${DATAWORKER_SERVICE_NAME}.service"
 
 # ───────────────────────── MCP 서버 (Claude 연동, 선택) ─────────────────────────
 # 별도 venv + 별도 systemd 유닛. 백엔드 SIF 와 의존성이 충돌해 컨테이너에 못 넣는다.
@@ -168,6 +178,9 @@ WORKER_COUNT="${WORKER_COUNT:-1}"
 # 워커 묶음의 상한 — 사람이 정한 값만 기억한다(비우면 그 서버를 재서 정한다, `worker_limits`).
 WORKER_CPU_PERCENT="${WORKER_CPU_PERCENT:-$(instance_conf_get "$APP_SLUG" WORKER_CPU_PERCENT)}"
 WORKER_MEMORY_MAX="${WORKER_MEMORY_MAX:-$(instance_conf_get "$APP_SLUG" WORKER_MEMORY_MAX)}"
+# 데이터 작업 워커의 상한 — 같은 방식(사람이 정한 값만 기억, 비우면 그 서버를 재서 `dataworker_limits`).
+DATAWORKER_CPU_PERCENT="${DATAWORKER_CPU_PERCENT:-$(instance_conf_get "$APP_SLUG" DATAWORKER_CPU_PERCENT)}"
+DATAWORKER_MEMORY_MAX="${DATAWORKER_MEMORY_MAX:-$(instance_conf_get "$APP_SLUG" DATAWORKER_MEMORY_MAX)}"
 #: 호스트(또는 공용 스토리지)의 Ansys 설치 폴더. 주면 워커 유닛이 /ansys_inc 에 건다.
 #: **이미지에 굽지 않는다** — 수십 GB 이고 버전을 올릴 때마다 다시 구워야 한다.
 ANSYS_HOST_DIR="${ANSYS_HOST_DIR:-$(instance_conf_get "$APP_SLUG" ANSYS_HOST_DIR)}"
@@ -742,10 +755,14 @@ render_unit_paths() {  # $1=template
         ansys_sed='/^@@ANSYS_BIND@@/d'
         ansys_env_sed='/^@@ANSYS_ENV@@/d'
     fi
+    # 데이터 작업 워커만 쓰는 자리 — 그 서버를 재서 정한 상한. 다른 템플릿에는 이 표식이 없다.
+    dataworker_limits
     sed -e "s|@@USER@@|$OPERATOR|g" \
         -e "s|@@INSTALL_DIR@@|$INSTALL_DIR|g" \
         -e "s|@@APP_NAME@@|$APP_NAME|g" \
         -e "s|@@APP_SLUG@@|$APP_SLUG|g" \
+        -e "s|@@DATAWORKER_CPU_PERCENT@@|$DATAWORKER_CPU_QUOTA|g" \
+        -e "s|@@DATAWORKER_MEMORY_MAX@@|$DATAWORKER_MEMORY_LIMIT|g" \
         -e "s|@@ENV_FILE@@|$ENV_FILE|g" \
         -e "s|@@FILESTORE_DIR@@|$FILESTORE_HOST_DIR|g" \
         -e "s|@@LOG_DIR@@|$LOG_HOST_DIR|g" \
@@ -780,14 +797,14 @@ WORKER_SLICE="${APP_SLUG}-workers.slice"
 WORKER_JOB_CPUS=2
 WORKER_JOB_MEM_MB=4096
 
-worker_limits() {  # → HOST_CPUS HOST_MEM_MB SLICE_CPU_PERCENT SLICE_MEM_MB SLICE_MEMORY_MAX
+worker_limits() {  # → HOST_CPUS HOST_MEM_MB KEEP_MEM_MB SLICE_CPU_PERCENT SLICE_MEM_MB SLICE_MEMORY_MAX
     HOST_CPUS="${HOST_CPUS:-$(nproc 2>/dev/null || echo 2)}"
     HOST_MEM_MB="${HOST_MEM_MB:-$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 4096)}"
     local keep_cpu=$(( HOST_CPUS / 8 )); (( keep_cpu < 2 )) && keep_cpu=2
     local cpus=$(( HOST_CPUS - keep_cpu )); (( cpus < 1 )) && cpus=1
     SLICE_CPU_PERCENT="${WORKER_CPU_PERCENT:-$(( cpus * 100 ))}"
-    local keep_mem=$(( HOST_MEM_MB / 5 )); (( keep_mem < 4096 )) && keep_mem=4096
-    SLICE_MEM_MB=$(( HOST_MEM_MB - keep_mem )); (( SLICE_MEM_MB < 1024 )) && SLICE_MEM_MB=1024
+    KEEP_MEM_MB=$(( HOST_MEM_MB / 5 )); (( KEEP_MEM_MB < 4096 )) && KEEP_MEM_MB=4096
+    SLICE_MEM_MB=$(( HOST_MEM_MB - KEEP_MEM_MB )); (( SLICE_MEM_MB < 1024 )) && SLICE_MEM_MB=1024
     SLICE_MEMORY_MAX="${WORKER_MEMORY_MAX:-${SLICE_MEM_MB}M}"
     if [[ -n "$WORKER_MEMORY_MAX" ]]; then  # 사람이 준 값으로 권장 수도 센다(G · M)
         case "${WORKER_MEMORY_MAX^^}" in
@@ -795,6 +812,16 @@ worker_limits() {  # → HOST_CPUS HOST_MEM_MB SLICE_CPU_PERCENT SLICE_MEM_MB SL
             *M) SLICE_MEM_MB=${WORKER_MEMORY_MAX%[mM]} ;;
         esac
     fi
+}
+
+# 데이터 작업 워커의 칸 — **해석 묶음 밖, 앱 · DB · 운영체제 몫 안에서** 코어 하나 · 그 몫의 1/4 메모리(최소 1G).
+# 작업을 하나씩 도는 파이썬 하나라 코어 하나면 되고, 지식 그래프 지도 · 큰 일괄 입력이 몫을 다 먹지 않게
+# 메모리를 막는다. 사람이 정하려면 `sudo DATAWORKER_MEMORY_MAX=3G ./deploy.sh update`(기억한다).
+dataworker_limits() {  # → DATAWORKER_CPU_QUOTA DATAWORKER_MEMORY_LIMIT
+    worker_limits
+    DATAWORKER_CPU_QUOTA="${DATAWORKER_CPU_PERCENT:-100}"
+    local mem=$(( KEEP_MEM_MB / 4 )); (( mem < 1024 )) && mem=1024
+    DATAWORKER_MEMORY_LIMIT="${DATAWORKER_MEMORY_MAX:-${mem}M}"
 }
 
 worker_slice_text() {
@@ -875,6 +902,43 @@ check_workers() {
     done
     [[ $bad -eq 0 ]] && info "해석 작업 워커 $WORKER_COUNT 개가 떠 있습니다"
     return 0
+}
+
+# ── 데이터 작업 워커 — 같은 SIF 재사용. 없으면 일괄 입력 · 내보내기 · 구독이 「대기」 에 머문다. ──
+setup_dataworker() {
+    [[ -f "$HERE/dataworker.service.template" ]] \
+        || err "dataworker.service.template 없음 — 번들이 깨졌습니다"
+    local had_unit=0
+    [[ -f "$DATAWORKER_SERVICE_UNIT" ]] && had_unit=1
+    dataworker_limits
+    info "데이터 작업 워커 렌더 → $DATAWORKER_SERVICE_UNIT (CPU ${DATAWORKER_CPU_QUOTA}% · 메모리 $DATAWORKER_MEMORY_LIMIT — 해석 묶음 밖)"
+    render_unit_paths "$HERE/dataworker.service.template" > "$DATAWORKER_SERVICE_UNIT"
+    chmod 644 "$DATAWORKER_SERVICE_UNIT"
+    systemctl daemon-reload
+    # **운영자가 꺼 둔(disable) 워커는 켜지 않는다**(SP ADR 0049). update 가 다시 켜면 끈 까닭(지도 계산이
+    # 서버를 버겁게 했다 등)이 그대로 되살아난다. 처음 설치(유닛이 없던 때)만 켠다.
+    if (( had_unit )) && [[ "$(systemctl is-enabled "$DATAWORKER_SERVICE_NAME" 2>/dev/null || true)" == "disabled" ]]; then
+        warn "데이터 작업 워커($DATAWORKER_SERVICE_NAME)는 꺼 둔 상태라 켜지 않습니다 — 다시 켜기: sudo systemctl enable --now $DATAWORKER_SERVICE_NAME"
+        return 0
+    fi
+    systemctl enable "$DATAWORKER_SERVICE_NAME" >/dev/null 2>&1 || true
+    systemctl restart "$DATAWORKER_SERVICE_NAME" \
+        || warn "데이터 작업 워커 기동 실패 — 'journalctl -u $DATAWORKER_SERVICE_NAME' 확인. 일괄 입력 · 내보내기 · 구독이 「대기」 에 머뭅니다"
+}
+
+# ── 지표 타이머 — 매시간(:30) 차례가 된 지표를 작업으로 넣는다. 같은 SIF. 비치명적. ──
+setup_metrics_timer() {
+    [[ "$METRICS_ENABLED" == "1" ]] || { info "지표 타이머 비활성(METRICS_ENABLED=0) — 건너뜀"; return 0; }
+    [[ -f "$HERE/metrics.service.template" && -f "$HERE/metrics.timer.template" ]] \
+        || { warn "metrics.*.template 없음 — 지표 타이머 건너뜀"; return 0; }
+    info "지표 타이머 렌더 → $METRICS_TIMER_UNIT"
+    render_unit_paths "$HERE/metrics.service.template" > "$METRICS_SERVICE_UNIT"
+    sed -e "s|@@APP_NAME@@|$APP_NAME|g" "$HERE/metrics.timer.template" > "$METRICS_TIMER_UNIT"
+    chmod 644 "$METRICS_SERVICE_UNIT" "$METRICS_TIMER_UNIT"
+    systemctl daemon-reload
+    systemctl enable --now "${METRICS_SERVICE_NAME}.timer" >/dev/null 2>&1 \
+        || warn "지표 타이머 기동 실패 — 'systemctl status ${METRICS_SERVICE_NAME}.timer' 확인"
+    info "지표 타이머: 매시간 차례가 된 지표를 다시 셉니다 — 「매일 밤」 은 2시대 (journalctl -u $METRICS_SERVICE_NAME)"
 }
 
 # ── MCP 서버 (선택) — 별도 venv + systemd. 실패는 전부 비치명적(백엔드 배포 무관). ──
@@ -978,7 +1042,7 @@ setup_sync_timer() {
     systemctl daemon-reload
     systemctl enable --now "${SYNC_SERVICE_NAME}.timer" >/dev/null 2>&1 \
         || warn "동기화 타이머 기동 실패 — 'systemctl status ${SYNC_SERVICE_NAME}.timer' 확인"
-    info "동기화 타이머: 5분마다 온톨로지 수신 차례를 봅니다 (journalctl -u $SYNC_SERVICE_NAME)"
+    info "동기화 타이머: 5분마다 차례가 된 코어 구독 · 데이터 소스를 작업으로 넣습니다 (journalctl -u $SYNC_SERVICE_NAME — 돌리는 것은 $DATAWORKER_SERVICE_NAME)"
 }
 
 # ── 백업 타이머 — 백업 폴더를 알 때만. 이중화면 두 서버 모두 걸리고, backup.sh 가 「오늘
@@ -1100,8 +1164,10 @@ cmd_install() {
     health_check || true
 
     setup_worker || warn "해석 작업 워커 설정 건너뜀(비치명적)"
+    setup_dataworker
     setup_mcp || warn "MCP 설정 건너뜀(비치명적)"
     setup_sync_timer || warn "동기화 타이머 건너뜀(비치명적)"
+    setup_metrics_timer || warn "지표 타이머 건너뜀(비치명적)"
     setup_backup_timer || warn "백업 타이머 건너뜀(비치명적)"
     setup_lb
     check_doe_dir
@@ -1116,6 +1182,7 @@ cmd_install() {
   접속   : $( [[ -n "$HA_ROLE" ]] && echo "https://$PUBLIC_HOST/$APP_SLUG/  (직접: http://$SELF_IP:$APP_PORT/)" || echo "http://<서버주소>:$APP_PORT/" )
   자료   : 첨부 $FILESTORE_HOST_DIR · 설정 $ENV_FILE · 로그 $LOG_HOST_DIR$( [[ -n "$BACKUP_HOST_DIR" ]] && echo " · 백업 $BACKUP_HOST_DIR" )
   워커   : sudo systemctl status ${WORKER_SERVICE_NAME}@1   (해석 작업 $WORKER_COUNT 개)
+           sudo systemctl status $DATAWORKER_SERVICE_NAME   (일괄 입력 · 내보내기 · 구독)
   CAD    : $( [[ -n "$DOE_ROOT_HOST_DIR" ]] && echo "$DOE_ROOT_HOST_DIR → $DOE_ROOT_IN_CONTAINER (읽기 전용)" || echo "안 걸림 — DOE_ROOT_HOST_DIR 를 한 번 주면 「CAD 폴더에서 선택」 이 열립니다" )
   Ansys  : $( [[ -n "$ANSYS_HOST_DIR" ]] && echo "$ANSYS_HOST_DIR → /ansys_inc (v$ANSYS_VERSION)" || echo "안 걸림 — 리눅스 Ansys 를 쓰면 ANSYS_HOST_DIR 를 한 번 줍니다" )
   기억   : $INSTANCES_DIR/$APP_SLUG.conf — 다음 update 는 위 경로를 다시 안 줘도 됩니다$mcp_line
@@ -1140,6 +1207,9 @@ cmd_update() {
 
     info "$SERVICE_NAME 중지"
     systemctl stop "$SERVICE_NAME" || true
+    # 데이터 작업 워커도 함께 — 옛 코드가 새 마이그레이션 위에서 작업을 집으면 안 된다. 하던 작업은
+    # 끝까지 기다린다(TimeoutStopSec). 못 끝낸 것은 다시 뜬 워커가 되살린다. 처음 올리는 판이면 유닛이 없다.
+    systemctl stop "$DATAWORKER_SERVICE_NAME" 2>/dev/null || true
 
     if [[ -f "$INSTALL_DIR/app.sif" ]]; then
         # **직전 이미지를 남긴다.** 롤백은 이 파일을 되돌리는 것뿐이다.
@@ -1159,8 +1229,10 @@ cmd_update() {
     # **워커를 빠뜨리면 API 는 새 코드, 워커는 옛 이미지로 돈다** — 같은 SIF 를 쓰므로
     # 재기동만 하면 맞는다.
     setup_worker || warn "해석 작업 워커 설정 건너뜀(비치명적)"
+    setup_dataworker
     setup_mcp || warn "MCP 설정 건너뜀(비치명적)"
     setup_sync_timer || warn "동기화 타이머 건너뜀(비치명적)"
+    setup_metrics_timer || warn "지표 타이머 건너뜀(비치명적)"
     setup_backup_timer || warn "백업 타이머 건너뜀(비치명적)"
     setup_lb
     check_doe_dir
@@ -1191,6 +1263,8 @@ MSG
 
     pg_in_recovery && err "이 서버의 DB 는 대기입니다 — 초기화는 주 서버에서."
     systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    # 붙어 있으면 DROP DATABASE 가 「다른 사용자가 접속 중」 으로 멈춘다.
+    systemctl stop "$DATAWORKER_SERVICE_NAME" 2>/dev/null || true
     info "데이터베이스 재생성: $DB_NAME"
     sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL
 DROP DATABASE IF EXISTS "$DB_NAME";
@@ -1205,6 +1279,10 @@ SQL
     run_notices
     systemctl start "$SERVICE_NAME"
     health_check || true
+    # 꺼 둔(disable) 워커는 그대로 둔다.
+    if [[ "$(systemctl is-enabled "$DATAWORKER_SERVICE_NAME" 2>/dev/null || true)" == "enabled" ]]; then
+        systemctl start "$DATAWORKER_SERVICE_NAME" || warn "데이터 작업 워커 기동 실패 — journalctl -u $DATAWORKER_SERVICE_NAME"
+    fi
     echo
     echo "[OK] 초기화 완료. 위에 찍힌 관리자 임시 비밀번호로 로그인하세요."
 }
@@ -1217,6 +1295,8 @@ cmd_status() {
     echo "  워커      : $WORKER_COUNT 개 · Ansys $( [[ -n "$ANSYS_HOST_DIR" ]] && echo "$ANSYS_HOST_DIR (v$ANSYS_VERSION)" || echo "안 걸림" )"
     worker_limits
     echo "  워커 묶음 : CPU ${SLICE_CPU_PERCENT}% · 메모리 $SLICE_MEMORY_MAX 상한 · 지금 $(systemctl show "$WORKER_SLICE" -p MemoryCurrent --value 2>/dev/null | awk '{ if ($1 ~ /^[0-9]+$/) printf "%.1fG 사용", $1/1073741824; else print "—" }')"
+    dataworker_limits
+    echo "  데이터 워커: CPU ${DATAWORKER_CPU_QUOTA}% · 메모리 $DATAWORKER_MEMORY_LIMIT 상한(해석 묶음 밖) · $(systemctl is-enabled "$DATAWORKER_SERVICE_NAME" 2>/dev/null || echo 없음) · $(systemctl is-active "$DATAWORKER_SERVICE_NAME" 2>/dev/null || true)"
     [[ -f "$INSTALL_DIR/app.sif" ]] && echo "  SIF       : $(stat -c '%y' "$INSTALL_DIR/app.sif")"
     echo
     systemctl --no-pager --lines=10 status "$SERVICE_NAME" || true
@@ -1232,6 +1312,11 @@ cmd_status() {
         echo
         echo "== 동기화 타이머 ($SYNC_SERVICE_NAME.timer) =="
         systemctl --no-pager list-timers "${SYNC_SERVICE_NAME}.timer" || true
+    fi
+    if [[ -f "$METRICS_TIMER_UNIT" ]]; then
+        echo
+        echo "== 지표 타이머 ($METRICS_SERVICE_NAME.timer) =="
+        systemctl --no-pager list-timers "${METRICS_SERVICE_NAME}.timer" || true
     fi
     if [[ -f "$BACKUP_TIMER_UNIT" ]]; then
         echo
@@ -1317,6 +1402,9 @@ cmd_setup() {
     SYNC_TIMER_UNIT="/etc/systemd/system/${SYNC_SERVICE_NAME}.timer"
     MCP_SERVICE_NAME="${APP_SLUG}-mcp"; MCP_SERVICE_UNIT="$ETC/etc/systemd/system/${MCP_SERVICE_NAME}.service"
     WORKER_SERVICE_NAME="${APP_SLUG}-worker"; WORKER_SERVICE_UNIT="/etc/systemd/system/${WORKER_SERVICE_NAME}@.service"
+    DATAWORKER_SERVICE_NAME="${APP_SLUG}-dataworker"; DATAWORKER_SERVICE_UNIT="/etc/systemd/system/${DATAWORKER_SERVICE_NAME}.service"
+    METRICS_SERVICE_NAME="${APP_SLUG}-metrics"; METRICS_SERVICE_UNIT="/etc/systemd/system/${METRICS_SERVICE_NAME}.service"
+    METRICS_TIMER_UNIT="/etc/systemd/system/${METRICS_SERVICE_NAME}.timer"
     BACKUP_SERVICE_NAME="${APP_SLUG}-backup"; BACKUP_SERVICE_UNIT="/etc/systemd/system/${BACKUP_SERVICE_NAME}.service"
     BACKUP_TIMER_UNIT="/etc/systemd/system/${BACKUP_SERVICE_NAME}.timer"
     MCP_PORT=$((APP_PORT + 2)); MCP_API_BASE="http://127.0.0.1:$APP_PORT"
@@ -1422,7 +1510,7 @@ cmd_remove() {
     cat <<MSG
 
   ⚠ 인스턴스 삭제 — $APP_NAME ($APP_SLUG). 다음이 **전부 사라집니다**:
-      유닛     : $SERVICE_NAME · $MCP_SERVICE_NAME · $SYNC_SERVICE_NAME.timer · $BACKUP_SERVICE_NAME.timer
+      유닛     : $SERVICE_NAME · ${WORKER_SERVICE_NAME}@* · $DATAWORKER_SERVICE_NAME · $MCP_SERVICE_NAME · $SYNC_SERVICE_NAME.timer · $METRICS_SERVICE_NAME.timer · $BACKUP_SERVICE_NAME.timer
       DB       : $DB_NAME 과 역할 $DB_USER (이 서버의 PostgreSQL 이 주일 때)
       설치 폴더: $INSTALL_DIR (SIF · .env · 로그$( [[ -z "$DATA_DIR" ]] && echo ' · 첨부' ))
       기록     : $INSTANCES_DIR/$APP_SLUG.conf
@@ -1433,8 +1521,15 @@ MSG
     [[ "$confirm" == "$APP_SLUG" ]] || err "취소했습니다. 아무것도 바뀌지 않았습니다."
 
     local unit
-    for unit in "$SERVICE_NAME.service" "$MCP_SERVICE_NAME.service" "$SYNC_SERVICE_NAME.timer" \
-                "$SYNC_SERVICE_NAME.service" "$BACKUP_SERVICE_NAME.timer" "$BACKUP_SERVICE_NAME.service"; do
+    # 해석 워커는 인스턴스 유닛이다 — 떠 있는 것을 하나씩 내린다(남으면 지운 SIF 를 붙든 채 돈다).
+    for unit in $(systemctl list-units --all --plain --no-legend "${WORKER_SERVICE_NAME}@*.service" 2>/dev/null | awk '{print $1}'); do
+        systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    done
+    for unit in "$SERVICE_NAME.service" "$DATAWORKER_SERVICE_NAME.service" "$MCP_SERVICE_NAME.service" \
+                "$SYNC_SERVICE_NAME.timer" "$SYNC_SERVICE_NAME.service" \
+                "$METRICS_SERVICE_NAME.timer" "$METRICS_SERVICE_NAME.service" \
+                "$BACKUP_SERVICE_NAME.timer" "$BACKUP_SERVICE_NAME.service" \
+                "${WORKER_SERVICE_NAME}@.service" "$WORKER_SLICE"; do
         systemctl disable --now "$unit" >/dev/null 2>&1 || true
         rm -f "/etc/systemd/system/$unit"
     done
@@ -1464,13 +1559,15 @@ cmd_render() {
     mkdir -p "$ETC/etc/systemd/system"
     # 설정 파일도 그 아래에 — 실제 배포가 남길 것과 같은 모양을 본다.
     instance_save; ha_save
-    for tpl in app.service worker.service sync.service backup.service; do
+    for tpl in app.service worker.service dataworker.service sync.service metrics.service backup.service; do
         [[ -f "$HERE/$tpl.template" ]] || continue
         case "$tpl" in
             app.service) unit="$SERVICE_NAME.service" ;;
             # 인스턴스 유닛이라 이름에 @ 가 붙는다 — 실제 배포가 남기는 파일 이름과 같게 둔다.
             worker.service) unit="${WORKER_SERVICE_NAME}@.service" ;;
+            dataworker.service) unit="$DATAWORKER_SERVICE_NAME.service" ;;
             sync.service) unit="$SYNC_SERVICE_NAME.service" ;;
+            metrics.service) unit="$METRICS_SERVICE_NAME.service" ;;
             *) unit="$BACKUP_SERVICE_NAME.service" ;;
         esac
         render_unit_paths "$HERE/$tpl.template" > "$ETC/etc/systemd/system/$unit"

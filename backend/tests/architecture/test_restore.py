@@ -389,7 +389,7 @@ def test_접속이_남아_있으면_풀기_전에_멈추고_누가_붙었는지_
     done = box.run("-d", SOURCE, "-f")
     assert done.returncode != 0
     assert "접속 2 개" in done.stderr and "demo-worker" in done.stderr
-    assert "sudo systemctl stop demo demo-worker demo-mcp" in done.stderr
+    assert "sudo systemctl stop demo 'demo-worker@*' demo-dataworker demo-mcp" in done.stderr
     lines = box.lines()
     assert not any("CREATE DATABASE" in one for one in lines)
     assert box.state()["dbs"] == [SOURCE]

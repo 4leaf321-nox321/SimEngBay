@@ -151,7 +151,7 @@ refuse_if_connected() {
     [[ -z "$who" ]] && return 0
     err "'$1' 에 접속 $(grep -c . <<<"$who") 개가 남아 있습니다: $(sort <<<"$who" | uniq -c | head -n5 | sed 's/^ *//' | paste -sd ',' -)
 이름을 바꾸려면 접속이 없어야 합니다 — 앱 · 워커 · MCP 와 DB 를 쓰는 타이머를 멈추고 다시 돌리세요:
-    sudo systemctl stop $SLUG $SLUG-worker $SLUG-mcp
+    sudo systemctl stop $SLUG '$SLUG-worker@*' $SLUG-dataworker $SLUG-mcp
 $2"
 }
 

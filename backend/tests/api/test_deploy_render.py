@@ -681,3 +681,54 @@ def test_사람이_정한_상한은_기억한다(bundle: Path, tmp_path: Path) -
     assert "MemoryMax=40G" in sliced and "CPUQuota=1200%" in sliced
     render(bundle, etc, HOST_CPUS="16", HOST_MEM_MB="65536")  # 다시 안 붙여도
     assert "MemoryMax=40G" in read(etc, "systemd/system/testplatform-workers.slice")
+
+
+# --- 데이터 작업 워커 · 지표 타이머(온톨로지, ADR 0015) — 해석 묶음 밖의 제 칸 ---------
+
+
+def test_데이터_워커는_해석_묶음_밖에서_제_칸을_쓴다(bundle: Path, tmp_path: Path) -> None:
+    """묶음에 넣으면 솔버가 칸을 채운 동안 구독 · 일괄 입력이 기다리고, 이 워커가 메모리를
+    늘리면 묶음 안의 솔버가 끊긴다. 그래서 앱 · DB · 운영체제 몫 안에서 코어 하나 · 그 몫의
+    1/4 메모리."""
+    etc = tmp_path / "etc"
+    render(bundle, etc, HOST_CPUS="16", HOST_MEM_MB="65536")
+    unit = read(etc, "systemd/system/testplatform-dataworker.service")
+    assert "python -m app.data_worker" in unit
+    assert "Slice=" not in unit
+    assert "CPUQuota=100%" in unit
+    assert "MemoryMax=3276M" in unit  # 13107(1/5) / 4
+    assert "MemorySwapMax=0" in unit
+    assert "@@" not in unit
+    # 해석 워커의 묶음은 그대로 — 데이터 워커 몫을 빼지 않는다(남긴 몫 안에서 나눈다).
+    assert "MemoryMax=52429M" in read(etc, "systemd/system/testplatform-workers.slice")
+
+
+def test_작은_서버의_데이터_워커는_1G_를_받는다(bundle: Path, tmp_path: Path) -> None:
+    etc = tmp_path / "etc"
+    render(bundle, etc, HOST_CPUS="4", HOST_MEM_MB="8192")
+    unit = read(etc, "systemd/system/testplatform-dataworker.service")
+    assert "MemoryMax=1024M" in unit  # 남긴 몫 4096 / 4
+
+
+def test_사람이_정한_데이터_워커_상한은_기억한다(bundle: Path, tmp_path: Path) -> None:
+    etc = tmp_path / "etc"
+    render(
+        bundle,
+        etc,
+        HOST_CPUS="16",
+        HOST_MEM_MB="65536",
+        DATAWORKER_MEMORY_MAX="3G",
+        DATAWORKER_CPU_PERCENT="200",
+    )
+    unit = read(etc, "systemd/system/testplatform-dataworker.service")
+    assert "MemoryMax=3G" in unit and "CPUQuota=200%" in unit
+    render(bundle, etc, HOST_CPUS="16", HOST_MEM_MB="65536")  # 다시 안 붙여도
+    assert "MemoryMax=3G" in read(etc, "systemd/system/testplatform-dataworker.service")
+
+
+def test_지표_타이머는_작업만_넣는다(bundle: Path, tmp_path: Path) -> None:
+    etc = tmp_path / "etc"
+    render(bundle, etc)
+    unit = read(etc, "systemd/system/testplatform-metrics.service")
+    assert "scripts/recompute_metrics.py --due" in unit
+    assert "Type=oneshot" in unit and "@@" not in unit

@@ -754,3 +754,51 @@ def test_번들은_서버와_같은_우분투에서_만들고_deb_가_빠지면_
     assert "runs-on: ubuntu-24.04" in build
     assert "apptainer_debs/apptainer_" in build
     assert "pgvector_debs/postgresql-16-pgvector_" in build
+
+
+def test_갱신은_데이터_워커도_내리고_마이그레이션한다() -> None:
+    """옛 코드가 새 마이그레이션 위에서 작업을 집으면 안 된다 — 앱과 함께 내리고, 앱이 뜬 뒤
+    다시 렌더해 띄운다. 초기화는 DB 를 지우기 전에 내린다(붙어 있으면 DROP DATABASE 가
+    멈춘다)."""
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    update = _piece(text, "cmd_update")
+    stop = update.index('systemctl stop "$DATAWORKER_SERVICE_NAME"')
+    assert (
+        update.index('systemctl stop "$SERVICE_NAME"') < stop < update.index("run_migrations")
+    )
+    assert update.index("health_check") < update.index("setup_dataworker")
+    reset = _piece(text, "cmd_reset")
+    assert reset.index('systemctl stop "$DATAWORKER_SERVICE_NAME"') < reset.index(
+        "DROP DATABASE IF EXISTS"
+    )
+    assert "setup_dataworker" in _piece(text, "cmd_install")
+    for command in ("cmd_install", "cmd_update"):
+        assert "setup_metrics_timer" in _piece(text, command), command
+
+
+def test_꺼_둔_데이터_워커는_갱신이_다시_켜지_않는다() -> None:
+    """운영자가 끈(disable) 까닭(지도 계산이 서버를 버겁게 했다 등)이 갱신으로 되살아나면
+    안 된다(SP ADR 0049). 처음 설치(유닛이 없던 때)만 켠다."""
+    body = _piece((DEPLOY / "deploy.sh").read_text(encoding="utf-8"), "setup_dataworker")
+    assert body.index('== "disabled"') < body.index(
+        'systemctl enable "$DATAWORKER_SERVICE_NAME"'
+    )
+    assert "had_unit" in body
+
+
+def test_유닛이_부르는_스크립트와_모듈이_있다() -> None:
+    """옛 온톨로지 수신(`scripts/sync_ontology.py`)을 0015 와 함께 지웠는데 동기화 유닛이
+    그것을 부르고 있었다 — 갱신 뒤 타이머가 5분마다 실패하고, 그것은 `journalctl` 에만
+    남는다."""
+    backend = REPO / "backend"
+    missing = []
+    for template in sorted(DEPLOY.glob("*.service.template")):
+        text = template.read_text(encoding="utf-8")
+        for script in re.findall(r"python (scripts/[\w/]+\.py)", text):
+            if not (backend / script).is_file():
+                missing.append(f"{template.name}: {script}")
+        for module in re.findall(r"python -m (app(?:\.\w+)+)", text):
+            path = backend / Path(*module.split("."))
+            if not (path.with_suffix(".py").is_file() or (path / "__main__.py").is_file()):
+                missing.append(f"{template.name}: -m {module}")
+    assert not missing, "유닛이 없는 것을 부릅니다:\n" + "\n".join(missing)

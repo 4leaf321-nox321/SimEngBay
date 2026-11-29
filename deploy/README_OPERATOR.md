@@ -342,7 +342,7 @@ sudo mount -a && mount | grep exchange
   기다리고, 이 워커가 메모리를 늘리면 묶음 안의 **솔버**가 끊긴다. 넘으면 운영체제가 이 워커만 끊는다 — 하던
   작업은 다시 뜬 워커가 되살린다.
 - **큰 일괄 입력 · 내보내기가 상한에 닿으면 올린다**(한 번 주면 기억한다):
-  `sudo DATAWORKER_MEMORY_MAX=6G ./deploy.sh update` · CPU 는 `DATAWORKER_CPU_PERCENT=200`(코어 둘).
+  `sudo DATAWORKER_MEMORY_MAX=<값> ./deploy.sh update` — 서버 메모리에 맞게 — 앱 · DB · 운영체제 몫(메모리의 1/5, 최소 4 GB) 안에서(예: 64 GB 서버면 6G) · CPU 는 `DATAWORKER_CPU_PERCENT=200`(코어 둘).
   지금 값은 `sudo ./deploy.sh status` 의 「데이터 워커」 줄.
 - **꺼 둘 수 있다** — `sudo systemctl disable --now <slug>-dataworker`. `update` 는 꺼 둔 워커를 다시 켜지 않는다
   (켜기: `sudo systemctl enable --now <slug>-dataworker`).
@@ -594,7 +594,7 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
 | `install` · `update` 가 「pgvector 를 갖추지 못해 멈춥니다」 | 1절 「pgvector」 — 번들의 `pgvector_debs/` 나 저장소에서 패키지를 깔고 `sudo ./deploy.sh pgvector`. `update` 는 서비스를 내리기 전에 멈춘 것이라 옛 판이 그대로 돈다 |
 | `update` 가 「도는 해석이 N개 있어 멈춥니다」 | 스크립트로 돌린 갱신이라 묻지 못했다 — 3절 6: 끝날 때까지 기다리려면 `UPDATE_RUNNING=wait`, 지금 멈추고 다시 대기로 돌리려면 `UPDATE_RUNNING=requeue` |
 | 해석 단계에 「워커가 멈춰(갱신 · 다시 띄움) 이 단계에서 내렸습니다 — 다시 대기합니다」 | 실패가 아니다 — 갱신 · `systemctl restart` 때 워커가 그 해석을 다시 대기로 돌렸다(ADR 0016). 다음 워커가 처음부터 다시 푼다 |
-| **일괄 입력 · 내보내기 · 코어 구독이 「대기」 에서 안 움직인다** | 데이터 작업 워커가 안 돈다 — `systemctl status <slug>-dataworker`(꺼 둔 것이면 `is-enabled` 가 `disabled` — `sudo systemctl enable --now <slug>-dataworker`). 큰 작업에서 되풀이해 끊기면 메모리 상한이다(`journalctl -u <slug>-dataworker` 에 oom) — `sudo DATAWORKER_MEMORY_MAX=6G ./deploy.sh update` |
+| **일괄 입력 · 내보내기 · 코어 구독이 「대기」 에서 안 움직인다** | 데이터 작업 워커가 안 돈다 — `systemctl status <slug>-dataworker`(꺼 둔 것이면 `is-enabled` 가 `disabled` — `sudo systemctl enable --now <slug>-dataworker`). 큰 작업에서 되풀이해 끊기면 메모리 상한이다(`journalctl -u <slug>-dataworker` 에 oom) — `sudo DATAWORKER_MEMORY_MAX=<값> ./deploy.sh update`(서버 메모리에 맞게 — 2절 「데이터 작업 워커」) |
 | 갱신 뒤 온톨로지의 기준정보(DOE 의 차종 이름 등)가 비었다 | 0015 가 옛 수신 표를 지웠다 — 2절 「온톨로지」 대로 코어 구독을 걸고 첫 받기를 한다. `.env` 의 옛 `ONTOLOGY_SOURCE_*` 는 더 읽지 않는다 |
 | 서버 화면의 「뜻으로 찾기」 가 꺼짐 | 기본이다(이 배포는 Ollama 를 깔지 않는다) — 켜려면 2절 「온톨로지」 의 마지막 줄 |
 | 화면이 500, 로그에 "없는 컬럼" | 마이그레이션이 안 돌았다. `sudo ./deploy.sh update` |

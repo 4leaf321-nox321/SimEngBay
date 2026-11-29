@@ -813,10 +813,13 @@ def needs_work(db: Session) -> bool:
 
 
 def enqueue(db: Session, *, full: bool, reason: str, user: User | None) -> Any:
-    """계산 한 차례를 넣는다 — 이미 기다리거나 돌면 넣지 않고 None. 부르는 쪽이 커밋한다."""
+    """계산 한 차례를 넣는다 — 이미 기다리거나 돌면 넣지 않고 None. 부르는 쪽이 커밋한다.
+
+    **끈 설치(`EMBEDDING_BACKEND=off`)면 넣지 않는다** — 넣으면 그 작업이 「비활성입니다」 로
+    실패해 쌓인다(대상 켜기 · 「지금 다시 맞추기」 마다). 타이머(`schedule`)는 이미 그랬다."""
     from app.modules.jobs import services as job_services
 
-    if _busy(db):
+    if not embedding.enabled() or _busy(db):
         return None
     return job_services.enqueue(
         db,

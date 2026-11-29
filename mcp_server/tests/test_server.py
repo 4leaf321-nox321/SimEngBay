@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import ontology
 import pytest
 import server
 
@@ -58,6 +59,22 @@ TOOLS = {
     "measurement_add",
     "panel_data",
 }
+
+#: SP 에서 옮긴 온톨로지 도구(`ontology.py` — `port_from_sp.py` 가 만든다). 해석 도구와 겹치는
+#: 이름이 없어야 한다(겹치면 늦게 붙은 쪽이 앞의 것을 덮는다).
+ONTOLOGY_TOOLS = {fn.__name__ for fn in ontology._TOOLS}
+ALL_TOOLS = TOOLS | ONTOLOGY_TOOLS
+#: 정제 키트(사용자 PC 의 로컬 MCP, `pipeline/sp_mcp.py`)의 도구 — 안내서의 모델링 절이 그 길을
+#: 말한다. 이 서버의 도구는 아니다.
+KIT_TOOLS = set(
+    re.findall(
+        r"^@mcp\.tool\([^)]*\)\n(?:async )?def (\w+)\(",
+        (Path(__file__).resolve().parents[2] / "pipeline" / "sp_mcp.py").read_text(
+            encoding="utf-8"
+        ),
+        re.M,
+    )
+)
 
 #: 결과 화면(MCP Apps 패널)을 여는 도구 → 화면.
 PANELS = {
@@ -113,7 +130,9 @@ def test_도구가_그대로_선다() -> None:
     """도구 이름은 안내문 · 안내서 · 요청서가 함께 부르는 이름이다 — 하나 빠지면 안내가 없는
     도구를 가리킨다."""
     listed = asyncio.run(server.mcp.list_tools())
-    assert {one.name for one in listed} == TOOLS
+    assert {one.name for one in listed} == ALL_TOOLS
+    assert not TOOLS & ONTOLOGY_TOOLS, TOOLS & ONTOLOGY_TOOLS
+    assert len(ONTOLOGY_TOOLS) == len(ontology._TOOLS)  # 온톨로지 쪽 안에서도 겹치지 않는다
 
 
 def test_안내문과_안내서가_가리키는_도구는_다_있다() -> None:
@@ -127,16 +146,23 @@ def test_안내문과_안내서가_가리키는_도구는_다_있다() -> None:
     assert in_table - {"wait_seconds", "study_id"} <= TOOLS, in_table - TOOLS
     _version, sections = server._guide_sections()
     called = set(re.findall(r"\b([a-z]+_[a-z_]+)\(", "\n".join(sections.values())))
-    assert called and called <= TOOLS, called - TOOLS
+    assert KIT_TOOLS and not KIT_TOOLS & ALL_TOOLS
+    assert called and called <= ALL_TOOLS | KIT_TOOLS, called - ALL_TOOLS - KIT_TOOLS
 
 
 def test_토큰을_그대로_건넨다() -> None:
     """**만능 토큰이 없다.** 들어온 Authorization 을 그대로 백엔드에 넘기므로 같은 서버를
     여러 사람이 각자 권한으로 쓴다."""
-    seen = _serve(lambda _r: httpx.Response(200, json={"email": "a@x"}))
+    seen = _route(
+        {
+            ("GET", "/api/auth/me"): {"email": "a@x"},
+            ("GET", ontology.PROFILE_LIVE_PATH): {"name": "SimEngBay"},
+        }
+    )
     got = asyncio.run(server.whoami(_ctx("Bearer abc")))
-    assert got == {"email": "a@x"}
-    assert seen[0].headers["authorization"] == "Bearer abc"
+    # `platform` 은 지금 어느 플랫폼에 묻고 있나 — SP 의 MCP 와 함께 붙으면 이것으로 가른다.
+    assert got == {"email": "a@x", "platform": {"name": "SimEngBay"}}
+    assert all(one.headers["authorization"] == "Bearer abc" for one in seen)
     assert seen[0].url.path == "/api/auth/me"
 
 
@@ -261,9 +287,16 @@ def test_위험_도구는_실제_도구이고_이름이_그런_것은_빠짐없�
     """HWAX 게이트웨이에 범용 실행기 차단을 요청하는 목록 — 없는 이름을 적으면 요청이 헛돌고,
     새 지우기 도구를 빠뜨리면 그 도구는 게이트웨이의 이름 규칙(`delete_` 로 **시작**)에도 안
     걸린다."""
-    assert server.DESTRUCTIVE_TOOLS <= TOOLS
-    named = {one for one in TOOLS if any(word in one for word in _DESTRUCTIVE_WORDS)}
+    assert server.DESTRUCTIVE_TOOLS <= ALL_TOOLS
+    named = {one for one in ALL_TOOLS if any(word in one for word in _DESTRUCTIVE_WORDS)}
     assert named <= server.DESTRUCTIVE_TOOLS, named - server.DESTRUCTIVE_TOOLS
+    # 게이트웨이에 막아 달라는 것은 둘 다, MCP 로 시스템 관리자만 쓰게 좁히는 것은 온톨로지
+    # 쪽만(`ontology._admin_only`) — 해석 도구는 건 사람이 멈추고 치운다.
+    assert (
+        server.DESTRUCTIVE_TOOLS
+        == server.SIMULATION_DESTRUCTIVE_TOOLS | ontology.DESTRUCTIVE_TOOLS
+    )
+    assert not server.SIMULATION_DESTRUCTIVE_TOOLS & ontology.DESTRUCTIVE_TOOLS
 
 
 def test_요청서_틀의_위험_도구_목록이_서버와_같다() -> None:
@@ -289,7 +322,34 @@ def test_안내서는_서버가_쥐고_주제마다_나뉜다() -> None:
         "results",
         "compare",
         "publish",
+        # 온톨로지 — SP 안내서에서 옮긴 주제(SP 의 overview 는 `ontology`).
+        "ontology",
+        "modeling",
+        "schema",
+        "find",
+        "objects",
+        "bulk",
+        "relations",
+        "sparql",
+        "metrics",
+        "reports",
+        "platforms",
+        "extensions",
+        "slides",
+        "admin",
     }
+    # 해석의 차례가 앞이다 — 온톨로지 주제는 그 뒤에.
+    assert overview["more_topics"][:5] == [
+        "run",
+        "conditions",
+        "results",
+        "compare",
+        "publish",
+    ]
+    ontology_guide = asyncio.run(server.get_guide(_ctx(None), topic="ontology"))
+    assert "ontology_schema" in ontology_guide["content"] and "jajuverify" not in str(
+        ontology_guide
+    )
 
     # 거절을 읽는 법 · 단위 · 첨두응력 · 게시는 사람이 — **안내서에 있어야** AI 가 묻기 전에
     # 안다.

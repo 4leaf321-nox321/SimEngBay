@@ -79,6 +79,10 @@ def _load_server() -> Any:
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["mcp.server.fastmcp"] = fake
     sys.modules["mcp.types"] = fake_types
+    # 서버가 옆 파일(`ontology.py` — SP 에서 옮긴 온톨로지 도구)을 import 한다. 운영은 그
+    # 폴더에서 뜨지만 여기서는 파일을 경로로 싣는다.
+    if str(SERVER_PY.parent) not in sys.path:
+        sys.path.insert(0, str(SERVER_PY.parent))
     spec = importlib.util.spec_from_file_location("mcp_server_under_test", SERVER_PY)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

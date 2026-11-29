@@ -577,6 +577,12 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   경로에 `_seg(…)` 로 넣고, 쿼리는 `params=` 로 준다. 모든 요청은 `_GuardedClient` 를 지나 `..` · `#` ·
   `?` · `\` · `%2f` 꼴을 보내기 전에 막는다 — 고치기 전에는 `job_publish("<id>/cancel#")` 가 위험 도구
   `job_cancel` 을 불렀다(게이트웨이는 도구 **이름**으로 막는다).
+- **온톨로지 도구(`mcp_server/ontology.py`)는 손으로 고치지 않는다** — `mcp_server/port_from_sp.py` 가 SP 의 판
+  (`python3 mcp_server/port_from_sp.py ../StandardPlatform <판>`, 지금 v0.4.111 `f530538`)에서 그 파일 · 안내서의 표시
+  사이 · 시험 셋(`mcp_server/tests/test_ontology_sp.py`, `backend/tests/api/test_mcp_ontology*.py`)을 다시 만든다.
+  SP 판을 바꿀 때는 백엔드도 같은 판이어야 한다. 겹치는 이름은 SimEngBay 것이 이긴다 — SP 의 데이터 작업은
+  `task_*`, SP 의 서버 상태는 `platform_status`. 위험 도구는 둘을 합쳐 게이트웨이에 요청하고(요청서 7절), MCP 로
+  시스템 관리자만 쓰게 좁히는 것(`_admin_only`)은 온톨로지 쪽만이다.
 - **워커는 15초마다 신호를 적는다**(`simulation_workers`). 집는 솔버 · 깔린 도구는 **워커가 적은
   값이 정본**이다 — 워커마다 `worker-<N>.env` · 이미지가 다르므로 API 프로세스의 설정이나 `PATH`
   는 그 워커의 사실이 아니다. 신호가 2분 끊기면 서버가 「응답 없음」 으로 판정하고 그 워커의 작업을

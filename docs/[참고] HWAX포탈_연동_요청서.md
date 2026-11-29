@@ -185,9 +185,33 @@ platforms:
 <!-- 위험 도구: 시작 -->
 ```python
 # {{NAME}}(SimEngBay) — 원래 이름(접두어 없이)
+# 해석
 "job_cancel",
 "study_cancel",
 "files_tidy",
+# 온톨로지(Standard Platform 과 같은 도구 — 데이터 작업은 task_*)
+"attachment_remove",
+"bulk_edit",
+"bulk_edit_undo",
+"bundle_undo",
+"config_delete",
+"extension_call",
+"filestore_gc",
+"object_merge",
+"object_restore",
+"objects_delete",
+"ontology_delete",
+"ontology_move",
+"ontology_rename",
+"ontology_rename_option",
+"ontology_restore",
+"ontology_retype",
+"relation_remove",
+"review_decide",
+"review_undo",
+"task_apply",
+"task_cancel",
+"tasks_purge",
 ```
 <!-- 위험 도구: 끝 -->
 

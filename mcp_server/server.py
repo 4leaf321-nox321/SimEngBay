@@ -36,6 +36,7 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, urlsplit
 
 import httpx
+import ontology  # SP 에서 옮긴 온톨로지 도구(`port_from_sp.py` 가 만든다)
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
@@ -93,7 +94,8 @@ mcp = FastMCP(
     # 번들 하나로 여러 인스턴스를 띄울 수 있어 이름은 설치(유닛의 APP_SLUG)에서 온다.
     os.environ.get("APP_SLUG", "simengbay"),
     json_response=_JSON_RESPONSE,
-    instructions=INSTRUCTIONS,
+    # 해석의 안내문 뒤에 온톨로지 도구의 몫을 잇는다(`ontology.INSTRUCTIONS`).
+    instructions=INSTRUCTIONS + "\n\n" + ontology.INSTRUCTIONS,
 )
 
 #: 시험이 갈아 끼우는 자리 — 진짜 앱(ASGI)이나 가짜 응답을 여기로 붙인다. 운영에서는 None.
@@ -105,13 +107,18 @@ _TRANSPORT: httpx.AsyncBaseTransport | None = None
 #: (`docs/[참고] HWAX포탈_연동_요청서.md`)도 같이 — 시험이 둘을 견준다. 더하는 기준은
 #: 「미리 보기 없이 바로 바꾸거나, 한 번에 여러 줄을 바꾸거나, 사라진 것을 되살릴 수
 #: 없는가」.
-DESTRUCTIVE_TOOLS = frozenset(
+SIMULATION_DESTRUCTIVE_TOOLS = frozenset(
     {
         "job_cancel",  # 도는 해석을 멈춘다 — 그때까지 쓴 솔버 시간은 되살릴 수 없다
         "study_cancel",  # DOE 한 벌을 통째로 멈춘다 — 한 번에 여러 줄
         "files_tidy",  # 중간 파일을 지운다 — 되살리려면 다시 풀어야 한다
     }
 )
+#: 게이트웨이에 막아 달라는 것은 **둘 다**(해석 도구 셋 + 온톨로지 도구의 위험 도구, SP 판의
+#: 목록에서 이름만 바꿈 — `task_apply` · `task_cancel` · `tasks_purge`). MCP 로 **시스템
+#: 관리자만** 쓰게 좁히는 것은 온톨로지 쪽만이다(`ontology._admin_only`, SP ADR 0030) — 해석
+#: 도구는 지금처럼 건 사람이 멈추고 치운다(좁히려면 사용자 결정).
+DESTRUCTIVE_TOOLS = SIMULATION_DESTRUCTIVE_TOOLS | ontology.DESTRUCTIVE_TOOLS
 
 
 #: 읽기만 하는 도구의 표지 — HWAX 게이트웨이는 이것을 단 도구를 읽기로 본다(패널이 부를 때
@@ -527,7 +534,29 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 _GUIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guide", "GUIDE.md")
-_GUIDE_TOPICS = ("overview", "run", "conditions", "results", "compare", "publish")
+_GUIDE_TOPICS = (
+    "overview",
+    "run",
+    "conditions",
+    "results",
+    "compare",
+    "publish",
+    # 온톨로지 — SP 안내서에서 옮긴 주제(`port_from_sp.py`). SP 의 overview 는 `ontology`.
+    "ontology",
+    "modeling",
+    "schema",
+    "find",
+    "objects",
+    "bulk",
+    "relations",
+    "sparql",
+    "metrics",
+    "reports",
+    "platforms",
+    "extensions",
+    "slides",
+    "admin",
+)
 
 
 def _guide_sections() -> tuple[str, dict[str, str]]:
@@ -565,7 +594,12 @@ async def get_guide(ctx: Context, topic: str | None = None) -> dict[str, Any]:
       - `conditions` CAD 조건이 어떻게 걸리나 — 걸림 · 건너뜀 · 거절, 솔버마다 다른 것
       - `results` 결과 숫자 읽기 — 레시피마다 무엇이 나오나, 단위
       - `compare` 설계점 비교 · 메시 수렴 · 실측 맞추기
-      - `publish` 게시 — 누가 무엇을 보나"""
+      - `publish` 게시 — 누가 무엇을 보나
+
+    **온톨로지**(타입 · 객체 · 관계 · 지표 · 장표 — Standard Platform 과 같은 도구)는
+    `ontology` 부터 — 「하려는 일 → 어떤 도구」 표와 기본 습관. 세부는 `modeling` ·
+    `schema` · `find` · `objects` · `bulk` · `relations` · `sparql` · `metrics` · `reports` ·
+    `platforms` · `extensions` · `slides` · `admin`."""
     version, sections = _guide_sections()
     if not sections:
         return {
@@ -590,8 +624,17 @@ async def get_guide(ctx: Context, topic: str | None = None) -> dict[str, Any]:
 @tool()
 async def whoami(ctx: Context) -> Any:
     """지금 토큰의 주인 — 이름 · 대표 부서 · 소속 부서 · 시스템 관리자인가. 작업은 이 사람의
-    것으로 걸린다(`jobs_create` 의 `workspace_slug` 를 비우면 대표 부서)."""
-    return await _get(ctx, "/api/auth/me")
+    것으로 걸린다(`jobs_create` 의 `workspace_slug` 를 비우면 대표 부서).
+
+    `platform` 은 **지금 어느 플랫폼에 묻고 있나** — 이름 · 사람이 쓴 소개 · 지금 담긴 것.
+    Standard Platform 의 MCP 와 함께 붙어 있으면 온톨로지 도구의 이름이 같다 — 이것으로
+    가른다(SP 의 `whoami` 와 같은 칸)."""
+    me = await _get(ctx, "/api/auth/me")
+    if isinstance(me, dict) and "error" not in me:
+        platform = await _get(ctx, ontology.PROFILE_LIVE_PATH)
+        if isinstance(platform, dict) and "error" not in platform:
+            me = {**me, "platform": platform}
+    return me
 
 
 @tool()
@@ -1356,6 +1399,10 @@ async def panel_data(ctx: Context, path: str, body: dict[str, Any] | None = None
     except ValueError:
         parsed = None
     return {"status": response.status_code, "body": parsed}
+
+
+# 온톨로지 도구를 붙인다 — **`mcp.run()` 보다 앞에서**(그 뒤의 등록은 운영에서 안 붙는다).
+ontology.register(mcp)
 
 
 if __name__ == "__main__":

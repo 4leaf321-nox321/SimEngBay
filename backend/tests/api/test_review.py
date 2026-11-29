@@ -39,7 +39,10 @@ from app.shared.batches import chunks
 from app.shared.text import compare_key
 from tests.api.conftest import Signed, _login, _make_user, finish_job
 from tests.api.test_bulk_writes import _last_seq, _since, _Statements
-from tests.api.test_mcp_tools import Bot, server
+from tests.api.test_mcp_ontology_tools import (  # SP 도구는 SimEngBay MCP 의 `ontology`
+    Bot,
+    server,
+)
 from tests.api.test_ontology import _make_object, _make_property, _make_type, _uniq
 
 # --- 손 ---------------------------------------------------------------------------

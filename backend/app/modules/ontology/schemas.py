@@ -79,6 +79,15 @@ class PropertyDefOut(BaseModel):
     거기서 수정한다. 타입의 속성에만 붙는다."""
 
 
+class PropertyCreatedOut(PropertyDefOut):
+    """새 속성 — 예전에 지운 같은 키의 속성이 남긴 값이 있으면 그 수와 경고를 함께 싣는다."""
+
+    revived: int = 0
+    """그 키에 값이 남아 있던 객체(지운 객체 포함) — 이 속성으로 다시 보인다. 상한(2만)을
+    넘으면 상한 + 1."""
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PropertyDefWriteRequest(BaseModel):
     key: str
     label: str = Field(min_length=1, max_length=64)
@@ -329,6 +338,14 @@ class ObjectTypeSchema(ObjectTypeOut):
 # --- 인터페이스 (ADR 0006) ------------------------------------------------------
 
 
+class DefinitionUnlockOut(BaseModel):
+    """원천 잠금을 푼 결과(ADR 0090)."""
+
+    slug: str
+    was: str
+    """풀기 전에 잠근 원천 — 이미 풀려 있었으면 빈 값(아무것도 안 바뀐다)."""
+
+
 class ObjectInterfaceOut(BaseModel):
     """여러 타입이 따르는 공통 모양."""
 
@@ -428,6 +445,136 @@ class DeletePlanOut(BaseModel):
     purge_deleted: int = 0
     """타입이 지운 객체만 남겼으면 그 수 — 0 이 아니면 함께 **영구 삭제**되고 되돌릴 수 없다.
     삭제 요청에 `purge_deleted=true` 를 함께 보내야 한다(ADR 0008)."""
+    managed_by: str = ""
+    """그 정의를 잠근 원천(속성이면 주인 타입 · 인터페이스의) — 비어 있으면 잠금이 없다. 그
+    원천이 제 정의를 지울 때는 `source` 에 같은 이름을 적는다(ADR 0090 보강)."""
+
+
+class CheckItemOut(BaseModel):
+    """정의 점검의 한 줄 — **지우거나 묶을 후보**(ADR 0092). 아무것도 안 바꾼다."""
+
+    kind: str
+    """`unused_field` · `interface_candidate` · `field_mismatch` · `unused_option` ·
+    `empty_type` · `unused_relation` · `undescribed_core`(이름은 `kinds`)."""
+    slug: str
+    """타입 · 관계 종류의 slug — 인터페이스 후보 · 종류가 다른 같은 속성은 속성 키."""
+    key: str | None = None
+    label: str
+    reason: str
+    """왜 후보인가 — 사람에게 그대로 보인다."""
+    next: str
+    """다음 걸음 — 무엇으로 확인하고 무엇으로 바꾸나(MCP 도구 이름으로)."""
+    types: list[str] = Field(default_factory=list)
+    count: int | None = None
+    estimated: bool = False
+    """큰 타입의 표본에서 센 어림 — 표본에서 0건이어도 밖에 있을 수 있다."""
+    managed_by: str = ""
+    """원천이 잠근 정의 — 그 원천이 `source` 로 지우거나 잠금 해제 뒤에 사람이."""
+    action: str = ""
+    """화면이 바로 여는 삭제 미리 보기 — `delete_type` · `delete_property` ·
+    `delete_relation` · 빈 값."""
+
+
+class OntologyCheckOut(BaseModel):
+    items: list[CheckItemOut]
+    counts: dict[str, int]
+    """종류마다 전체 수 — 종류마다 앞 100줄만 싣는다(`notes`)."""
+    kinds: dict[str, str]
+    """종류 → 화면 이름."""
+    notes: list[str]
+
+
+class RenameRequest(BaseModel):
+    """속성 키 · 타입 slug 바꾸기(ADR 0093) — `apply=false`(기본)면 계획만."""
+
+    to: str = Field(min_length=1, max_length=64)
+    apply: bool = False
+    accept_core: bool = False
+    """외부 공개 타입이면 수신 시스템에 통보했음을 확인 — 없으면 적용을 막는다."""
+    expected_fingerprint: str | None = Field(default=None, max_length=128)
+    """미리 본 계획의 지문(`fingerprint`) — 주면 적용 직전 계획이 그것과 같을 때만 바꾼다
+    (다르면 ONTOLOGY-114). 안 주면 지금 계획대로."""
+
+
+class RenamePlaceOut(BaseModel):
+    what: str
+    count: int
+
+
+class RenameOut(BaseModel):
+    """이름을 바꾸면 **무엇이 바뀌고(`places`) · 무엇을 알아야 하고(`warnings`) · 무엇이 막나
+    (`errors`)**. 막는 것이 하나라도 있으면 적용하지 않는다."""
+
+    kind: str
+    """`property` · `type`."""
+    slug: str
+    key: str | None = None
+    to: str
+    label: str
+    applied: bool
+    objects: int
+    """값을 옮길 객체 수(속성) — 2만 건이 넘으면 작업으로(`…/rename-key/job`)."""
+    places: list[RenamePlaceOut]
+    warnings: list[str]
+    errors: list[str]
+    core_consumers: list[str] = Field(default_factory=list)
+    snapshot_id: uuid.UUID | None = None
+    fingerprint: str = ""
+    """계획의 지문 — 작업의 적용이 「미리 본 것과 같은가」 를 본다. 요청 안에서 적용하면
+    `expected_fingerprint` 에 그대로 보낸다(ONTOLOGY-114). 값 · 자리의 수는 안 담는다."""
+
+
+class MoveRequest(BaseModel):
+    """객체를 다른 타입으로 옮기기(ADR 0094) — `apply=false`(기본)면 계획만."""
+
+    to: str = Field(min_length=1, max_length=64)
+    """대상 타입 slug."""
+    mapping: dict[str, str | None] = Field(default_factory=dict)
+    """원 타입의 키 → 대상의 키(`null` 이면 그 값을 버린다). 적지 않은 키는 같은 키 → 같은
+    이름 → 새로 만들기 차례로 고른다."""
+    merge_duplicates: bool = False
+    """대상에 같은 식별자의 객체가 있으면 옮긴 뒤 그 객체로 병합한다."""
+    apply: bool = False
+    accept_core: bool = False
+    expected_fingerprint: str | None = Field(default=None, max_length=128)
+    """미리 본 계획의 지문(`fingerprint`) — 주면 적용 직전 계획이 그것과 같을 때만 옮긴다
+    (병합할 짝 · 버리는 값의 수 · 경고가 달라졌으면 ONTOLOGY-114). 안 주면 지금 계획대로."""
+
+
+class MoveFieldOut(BaseModel):
+    source: str
+    label: str
+    target: str | None
+    action: str
+    """`same` · `map` · `create` · `drop`."""
+    values: int
+    note: str
+    blocked: bool
+
+
+class MoveOut(BaseModel):
+    """옮기면 **무엇이 어디로 가고 · 무엇이 남고 · 무엇이 막나**."""
+
+    source: str
+    target: str
+    label: str
+    applied: bool
+    objects: int
+    """옮길 객체(지운 것 포함) — 2만 건이 넘으면 작업으로(`…/move/job`)."""
+    live: int
+    duplicates: int
+    """대상에 같은 식별자가 있는 객체."""
+    fields: list[MoveFieldOut]
+    places: list[RenamePlaceOut]
+    warnings: list[str]
+    errors: list[str]
+    core_consumers: list[str] = Field(default_factory=list)
+    snapshot_id: uuid.UUID | None = None
+    moved: int = 0
+    merged: int = 0
+    fingerprint: str = ""
+    """계획의 지문 — 칸 대응 · 버리는 값의 수 · 병합할 짝 · 경고를 담는다(옮길 객체 수는 안
+    담는다). 요청 안에서 적용하면 `expected_fingerprint` 에 그대로 보낸다(ONTOLOGY-114)."""
 
 
 class ImplementPlanRequest(BaseModel):
@@ -536,6 +683,29 @@ class ChangeOut(BaseModel):
     """이 변경을 부른 인터페이스 — 파일에 없던 타입의 속성이 인터페이스를 따라 바뀔 때."""
 
 
+class SimilarNearOut(BaseModel):
+    kind: str
+    """`type` · `relation_type` · `property`."""
+    slug: str
+    """속성이면 `<타입>.<키>`."""
+    label: str
+    why: str
+    """「이름이 같음」 · 「뜻이 가까움」 · 속성이면 그 칸의 모양(「숫자 · kg」)."""
+    score: float | None = None
+    """뜻의 가까움(0 ~ 1) — 이름이 같아서 든 것이면 비어 있다."""
+    pending: bool = False
+    """같은 파일이 함께 만드는 것(아직 없다)."""
+
+
+class SimilarOut(BaseModel):
+    kind: str
+    slug: str
+    label: str
+    shape: str = ""
+    """속성이면 이번 것의 모양."""
+    near: list[SimilarNearOut]
+
+
 class ImportPlanOut(BaseModel):
     """가져오기가 무엇을 할 것인가 — **적용 전에 보는 것.**
 
@@ -552,6 +722,16 @@ class ImportPlanOut(BaseModel):
     """적용하면 실패할 것. **하나라도 있으면 아무것도 안 바꾼다.**"""
     snapshot_id: uuid.UUID | None
     """적용 직전에 남긴 스냅샷. 되돌릴 때 쓴다."""
+    similar: list[SimilarOut] = Field(default_factory=list)
+    """**비슷한 정의**(ADR 0091) — 새로 만드는 타입 · 관계 종류가 이미 있는 것과 이름이 같거나
+    뜻이 가깝고, 새 속성이 다른 타입의 같은 칸과 모양이 다른 것. 미리 보기(`dry_run`)에서만
+    센다. 막지 않는다 — 같은 것이면 새로 만들지 말고 있는 것을 쓰도록 사람에게 묻는다."""
+    similar_meaning: str = "none"
+    """뜻으로 견주었나 — `ready` · `off`(꺼둔 설치) · `unavailable`(못 계산함 — 이름으로만,
+    까닭은 `warnings`) · `none`(새 타입 · 관계 종류가 없거나 미리 보기가 아님)."""
+    fingerprint: str = ""
+    """계획의 지문 — 미리 본 이 계획대로 적용하려면 적용 요청의 `expected_fingerprint` 에
+    그대로 보낸다(그 사이 계획이 바뀌었으면 ONTOLOGY-114 로 막는다)."""
 
 
 class SnapshotOut(BaseModel):
@@ -794,3 +974,52 @@ class ResetPlanOut(BaseModel):
 class ResetRequest(BaseModel):
     apply: bool = False
     confirm: str = ""
+
+
+# --- 정의 제안(ADR 0096) ------------------------------------------------------
+
+
+class ProposalRequest(BaseModel):
+    """정의를 **적용 대신 제안**한다 — 시스템 관리자가 검토함에서 적용 · 거절한다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_: dict[str, Any] = Field(alias="schema")
+    """정의 가져오기(`POST /api/ontology/import`)의 본문 그대로."""
+    source: str = Field(default="", pattern=r"^([a-z][a-z0-9_-]{0,39})?$")
+    """원천 잠금의 이름 — 가져오기의 `source` 와 같다(ADR 0087)."""
+    note: str = Field(default="", max_length=4000)
+    """**근거** — 왜 이 정의인가(어느 문서에서 무엇을 보고). 검토자가 읽는다."""
+    origin_ref: str = Field(default="", max_length=300)
+    """근거 문서 · 대화 — 파일 이름 · 주소."""
+
+
+class ProposalOut(BaseModel):
+    id: uuid.UUID
+    status: str
+    """`proposed` · `accepted` · `rejected` · `withdrawn`."""
+    status_label: str
+    summary: str
+    """「타입 새로 2 · 속성 새로 12」."""
+    source: str
+    note: str
+    origin_ref: str
+    tool: str
+    """MCP 도구 이름 — 화면에서 냈으면 빈 값."""
+    token_name: str
+    proposed_by: str
+    created_at: datetime
+    planned_at: datetime
+    decided_by: str
+    decided_at: datetime | None
+    decision_note: str
+    snapshot_id: uuid.UUID | None
+    plan: ImportPlanOut
+    """마지막으로 센 계획 — 제안 때, 또는 「다시 셈」 때."""
+    fingerprint: str
+    created: bool = False
+    """이 요청이 새로 만들었나 — 같은 사람이 같은 계획을 또 내면 있는 것을 돌려준다(거짓)."""
+    replanned: bool | None = None
+    """「다시 셈」 의 응답에서 — 계획이 달라졌나."""
+    review_link: str = "/review?kind=definition_proposal"
+    """적용 · 거절하는 곳(시스템 관리자)."""

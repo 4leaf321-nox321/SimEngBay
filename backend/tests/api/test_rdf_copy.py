@@ -132,7 +132,10 @@ def test_사본은_메모리_그래프와_같은_트리플을_낸다(
     want_plain, want_said = _ours(memory, world["types"])
     got_plain, got_said = _ours(copied, world["types"])
     assert got_plain == want_plain
-    assert got_said == want_said and len(got_said) == 1
+    # 진술 둘 — 기간 · 고정이 있는 선, 그리고 칸(수량)만 있는 선(관계의 칸이 진술로 나간다).
+    assert got_said == want_said and len(got_said) == 2
+    quantities = {str(o) for body in got_said for p, o in body if str(p).endswith("-qty")}
+    assert quantities == {"1", "2"}
     # 쓴 줄 수 — 같은 줄이 두 번 나올 수 있다(부서마다 같은 식별자를 쓰는 두 객체는 사본에서
     # IRI 하나다). 사본은 그것을 하나로 친다.
     assert written.triples == out.getvalue().count("\n") >= len(copied)
@@ -232,6 +235,15 @@ def test_표준_SPARQL_창구는_사본에_묻고_JSON_결과를_준다(
     ):
         refused = client.get("/api/rdf/sparql", params={"query": bad}, headers=admin.headers)
         assert refused.status_code == 409, bad
+    # 차단어가 글자 · IRI 안에 있을 뿐인 읽기는 통과한다(2026-11-28 — 전에는 409).
+    for fine in (
+        "SELECT ?l WHERE { ?x <http://www.w3.org/2000/01/rdf-schema#label> ?l "
+        'FILTER(CONTAINS(STR(?l), "Drop")) }',
+        'ASK { ?x <http://www.w3.org/2000/01/rdf-schema#label> "Load case 1"@ko }',
+        "SELECT ?x WHERE { ?x <http://example.org/load/p> ?o }",
+    ):
+        passed = client.get("/api/rdf/sparql", params={"query": fine}, headers=admin.headers)
+        assert passed.status_code == 200, (fine, passed.text)
     assert client.get("/api/rdf/sparql", params={"query": query}).status_code == 401
     # 일반 사용자도 묻는다(보는 범위가 전부인 설치).
     assert (

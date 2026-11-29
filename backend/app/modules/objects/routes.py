@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, NoReturn
 
 from fastapi import (
     APIRouter,
@@ -22,13 +22,14 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import Response
-from sqlalchemy import false, or_, select, true
+from sqlalchemy import and_, false, or_, select, true
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
 
 from app.config import get_settings
 from app.database import get_db
 from app.modules.accounts.models import User
+from app.modules.audit.models import AuditEntry
 from app.modules.datasources import services as datasource_services
 from app.modules.files import services as files_services
 from app.modules.files.models import Attachment
@@ -208,7 +209,7 @@ from app.modules.objects.services import (
     require_refs_exist,
     require_unique_properties,
 )
-from app.modules.ontology import datascope, managed
+from app.modules.ontology import datascope, managed, rename
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
 from app.modules.ontology.schemas import PropertyDefOut
 from app.modules.ontology.services import (
@@ -249,15 +250,21 @@ def _type(db: Session, slug: str) -> ObjectType:
                 "가져오기 · 트리 · 저장된 뷰는 구현 타입의 목록에서 하세요.",
                 details={"interface": slug},
             )
-        raise NotFound(code("OBJECTS", 10), f"타입을 찾을 수 없습니다: {slug}")
+        _type_not_found(db, slug)
     return row
+
+
+def _type_not_found(db: Session, slug: str) -> NoReturn:
+    """없는 타입 — slug 를 바꾼 것이면 새 slug 를 말한다(ADR 0093, 옛 주소 · 북마크)."""
+    message, details = rename.not_found_message(db, slug)
+    raise NotFound(code("OBJECTS", 10), message, details=details or None)
 
 
 def _scope(db: Session, slug: str) -> Scope:
     """읽기의 범위 — 타입이면 그 타입, 인터페이스면 구현 타입 전부(ADR 0006)."""
     found = scopes.find(db, slug)
     if found is None:
-        raise NotFound(code("OBJECTS", 10), f"타입을 찾을 수 없습니다: {slug}")
+        _type_not_found(db, slug)
     return found
 
 
@@ -321,7 +328,7 @@ def _not_system(object_type: ObjectType, what: str) -> None:
     if system.is_system(object_type):
         raise Forbidden(
             code("OBJECTS", 14),
-            f"{object_type.label}은 다른 표를 비추는 타입이라 여기서 {what} 않습니다.",
+            f"{object_type.label}은(는) 다른 표를 비추는 타입이라 여기서 {what} 않습니다.",
         )
 
 
@@ -432,21 +439,61 @@ def _out(
 
 
 def _visible(
-    db: Session, user: User, object_type: ObjectType, object_id: uuid.UUID
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    object_id: uuid.UUID,
+    *,
+    lock: bool = False,
 ) -> ObjectInstance:
-    row = db.scalar(
-        select(ObjectInstance).where(
-            ObjectInstance.id == object_id,
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-        )
+    """볼 수 있는 객체 하나. `lock` 이면 **그 줄을 잠그고** 읽는다(`FOR UPDATE`).
+
+    읽은 값에 병합해 통째로 다시 쓰는 길(고치기 · 되돌리기)은 잠가야 한다. 안 잠그면 두
+    저장이 같은 옛 값을 읽어 나중에 끝난 쪽이 먼저 끝난 쪽의 칸을 지운다 — AI 가 `w` 를,
+    사람이 `c` 를 함께 고치면 `w` 가 소리 없이 사라지고, 지금 값에서 거꾸로 되짚는 이력
+    (`history_of`)도 어긋났다(2026-11-28 점검). 잠금은 그 트랜잭션이 끝날 때 풀린다. 이미
+    세션에 실린 줄이어도 잠근 뒤의 값으로 다시 채운다(`populate_existing`)."""
+    stmt = select(ObjectInstance).where(
+        ObjectInstance.id == object_id,
+        ObjectInstance.type_id == object_type.id,
+        ObjectInstance.deleted_at.is_(None),
+        visible_owner_clause(user, ObjectInstance.owner_workspace_id),
     )
+    if lock:
+        stmt = stmt.with_for_update(of=ObjectInstance).execution_options(
+            populate_existing=True
+        )
+    row = db.scalar(stmt)
     if row is None:
         # **없는 것과 안 보이는 것을 같은 말로 답한다.** 구별해 주면 남의 부서에
         # 무엇이 있는지 id 를 바꿔 가며 알아낼 수 있다.
         raise NotFound(code("OBJECTS", 11), "객체를 찾을 수 없습니다.")
     return row
+
+
+#: 그 사이 다른 저장이 있었을 때의 말 — 고치기 · 되돌리기가 같은 말을 쓴다.
+STALE_MESSAGE = "그 사이 다른 사람이 이 객체를 수정했습니다 — 다시 불러온 뒤 수정하세요."
+
+
+def _require_base(row: ObjectInstance, base: datetime | None) -> None:
+    """부르는 쪽이 읽은 때(`base_updated_at`) 뒤에 누가 저장했으면 **덮지 않는다**
+    (OBJECTS-0162).
+
+    줄을 잠근 **뒤에** 견준다 — 잠그기 전에 견주면 견준 뒤 · 잠그기 전에 끝난 저장을 못
+    본다. 안 주면 견주지 않는다(예전 그대로 — 보낸 칸만 지금 값에 병합). 앞뒤가 아니라
+    **같은 값인가**만 본다 — `updated_at` 은 저장한 트랜잭션의 시작 시각이라 나중 저장이 더
+    이른 값일 수 있다."""
+    if base is None:
+        return
+    if base.tzinfo is None:
+        # 시간대 없이 오면 UTC 로 읽는다 — 응답의 `updated_at` 은 늘 시간대를 단다.
+        base = base.replace(tzinfo=UTC)
+    if row.updated_at != base:
+        raise Conflict(
+            code("OBJECTS", 162),
+            STALE_MESSAGE,
+            details={"updated_at": row.updated_at.isoformat()},
+        )
 
 
 #: 기준일 칸의 설명 — 트리 · 목록 · 통계 · 상세 · 롤업이 같은 말로(ADR 0039).
@@ -2237,19 +2284,32 @@ def _import_objects(
 
 
 def _editable_rows(
-    db: Session, user: User, object_type: ObjectType, ids: list[uuid.UUID]
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    ids: list[uuid.UUID],
+    *,
+    lock: bool = False,
 ) -> list[ObjectInstance]:
-    """**볼 수 있는 것만 손댄다.** 목록과 같은 가시성 규칙이다."""
-    return list(
-        db.scalars(
-            select(ObjectInstance).where(
-                ObjectInstance.id.in_(ids),
-                ObjectInstance.type_id == object_type.id,
-                ObjectInstance.deleted_at.is_(None),
-                visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-            )
-        )
+    """**볼 수 있는 것만 손댄다.** 목록과 같은 가시성 규칙이다.
+
+    `lock` 이면 그 줄들을 **id 차례로** 잠그고 읽는다 — 적용은 읽은 속성에 한 칸을 병합해
+    통째로 쓰므로(`bulkedit.apply_to`), 안 잠그면 그 사이 끝난 한 건 고치기의 다른 칸을
+    지운다(`_visible` 과 같은 까닭). 차례를 정하는 것은 두 일괄 수정이 겹친 줄을 서로
+    거꾸로 잡아 교착하지 않게."""
+    stmt = select(ObjectInstance).where(
+        ObjectInstance.id.in_(ids),
+        ObjectInstance.type_id == object_type.id,
+        ObjectInstance.deleted_at.is_(None),
+        visible_owner_clause(user, ObjectInstance.owner_workspace_id),
     )
+    if lock:
+        stmt = (
+            stmt.order_by(ObjectInstance.id)
+            .with_for_update(of=ObjectInstance)
+            .execution_options(populate_existing=True)
+        )
+    return list(db.scalars(stmt))
 
 
 def _bulk_out(
@@ -2302,7 +2362,8 @@ def bulk_edit(
     _not_bulk_editable(object_type)
     managed.require_objects_editable(object_type)
     ids = bulkedit.ids_of(payload.ids)
-    rows = _editable_rows(db, user, object_type, ids)
+    # 적용할 때는 잠그고 읽는다 — 계획도 잠근 뒤의 값으로 세워야 「이미 그 값」 이 맞다.
+    rows = _editable_rows(db, user, object_type, ids, lock=payload.apply)
     planned = bulkedit.plan(
         db,
         user,
@@ -2367,7 +2428,11 @@ def bulk_edit_undo(
     managed.require_objects_editable(object_type)
     entries = bulkedit.batch_entries(db, batch_id)
     rows = _editable_rows(
-        db, user, object_type, [one.target_id for one in entries if one.target_id]
+        db,
+        user,
+        object_type,
+        [one.target_id for one in entries if one.target_id],
+        lock=payload.apply,
     )
     undo = bulkedit.undo_plan(db, user, object_type, entries=entries, rows=rows)
     planned = undo.plan
@@ -2413,7 +2478,7 @@ def bulk_delete(
     한 건씩 지우는 길과 같은 규칙·같은 함수다.
     """
     object_type = _type(db, type_slug)
-    _not_system(object_type, "지우지")
+    _not_system(object_type, "삭제하지")
     managed.require_objects_editable(object_type, what="삭제하지")
     ids = bulkedit.ids_of(payload.ids)
     rows = _editable_rows(db, user, object_type, ids)
@@ -2458,7 +2523,7 @@ def object_template(
 ) -> Response:
     """빈 CSV — 헤더가 「무엇을 채워야 하는지」 를 말한다."""
     object_type = _type(db, type_slug)
-    _not_system(object_type, "파일로 넣지")
+    _not_system(object_type, "일괄 입력하지")
     defs = properties_of(db, object_type.id)
     body = bulk.to_csv(bulk.export_columns(defs), [])
     return Response(
@@ -3100,6 +3165,127 @@ def _profile_type(db: Session, slug: str, object_id: uuid.UUID) -> ObjectType:
     return kind
 
 
+def _slug_spans(
+    db: Session, object_type: ObjectType
+) -> list[tuple[str, int | None, int | None]]:
+    """이 타입이 지녀 온 slug 와 그 동안 — (slug, 이 감사 차례 뒤부터, 이 차례 앞까지). slug
+    변경(ADR 0093)의 감사 기록(`ontology.type.rename`)을 그 타입의 id 로 읽어 나눈다. 동안을
+    함께 보는 것은 slug 를 바꾼 뒤 다른 타입이 그 slug 를 다시 쓸 수 있어서다 — 옮기기 기록의
+    원 타입은 그때의 slug 로만 적혀 있어, 바꾼 뒤에 옛 slug 로 적힌 옮기기는 이 타입의 것이
+    아니다.
+
+    때(`created_at`)가 아니라 **감사의 차례(`seq`)** 로 가른다 — 개발 PC(WSL)의 시계가 1초쯤
+    뒤로 뛰어, 나중에 만든 타입의 때가 먼저 한 옮기기보다 앞섰다(2026-11-27 시험에서 실측).
+    맨 앞은 열어 둔다 — 같은 slug 를 쓰던 지운 타입의 옮기기라도, 그 주소는 옮기기 전의
+    주소다."""
+    spans: list[tuple[str, int | None, int | None]] = []
+    after: int | None = None
+    for seq, old in db.execute(
+        select(AuditEntry.seq, AuditEntry.changes["from"].astext)
+        .where(
+            AuditEntry.action == "ontology.type.rename",
+            AuditEntry.target_id == object_type.id,
+        )
+        .order_by(AuditEntry.seq)
+    ):
+        if old:
+            spans.append((old, after, seq))
+        after = seq
+    spans.append((object_type.slug, after, None))
+    return spans
+
+
+def _moved_along(db: Session, origin: ObjectType, current: ObjectType, hops: int = 6) -> bool:
+    """`origin` 타입에서 옮기기(`ontology.type.move`)를 따라가면 `current` 에 닿나 — A → B → C
+    로 두 번 옮긴 객체의 A 주소도 C 로 안내한다(전에는 마지막 한 단계만 봤다).
+
+    **타입의 id 로 따라간다** — 옮기기 기록의 대상은 `target_id`(타입 id)로, 원 타입은 그때의
+    slug(`target_label` 의 「<원> → 」)를 그 타입의 slug 이력(`_slug_spans`)에 맞춰 찾는다.
+    전에는 slug 글자로만 이어서, 옮긴 뒤 대상 · 원 타입의 slug 를 바꾸면(ADR 0093) 옛 주소가
+    안내 없이 404 로 끝났다(2026-11-27 점검). 지운 타입(중간 단계)은 기록의 slug 로만
+    잇는다."""
+    reached = {origin.id}
+    frontier: list[tuple[uuid.UUID, str]] = [(origin.id, origin.slug)]
+    for _hop in range(hops):
+        if not frontier:
+            break
+        kinds = {
+            row.id: row
+            for row in db.scalars(
+                select(ObjectType).where(ObjectType.id.in_([one for one, _ in frontier]))
+            )
+        }
+        clauses = []
+        for type_id, slug in frontier:
+            spans = (
+                _slug_spans(db, kinds[type_id]) if type_id in kinds else [(slug, None, None)]
+            )
+            for name, after, before in spans:
+                parts = [AuditEntry.target_label.startswith(f"{name} → ", autoescape=True)]
+                if after is not None:
+                    parts.append(AuditEntry.seq > after)
+                if before is not None:
+                    parts.append(AuditEntry.seq < before)
+                clauses.append(and_(*parts))
+        following: dict[uuid.UUID, str] = {}
+        for target_id, label in db.execute(
+            select(AuditEntry.target_id, AuditEntry.target_label).where(
+                AuditEntry.action == "ontology.type.move", or_(*clauses)
+            )
+        ):
+            if target_id is not None and target_id not in reached:
+                following[target_id] = (label or "").partition(" → ")[2]
+        if current.id in following:
+            return True
+        reached |= set(following)
+        frontier = list(following.items())
+    return False
+
+
+def _raise_if_moved(
+    db: Session, user: User, object_type: ObjectType, object_id: uuid.UUID
+) -> None:
+    """**다른 타입으로 옮긴 객체의 옛 주소**(ADR 0094)면 어디로 갔는지 말한다 — 즐겨찾기 ·
+    알림 · 붙여 둔 링크가 404 로 끝나지 않게. 옮긴 일이 있는 타입만(감사 기록) — 타입을 잘못
+    적은 주소까지 넘기지 않는다. 옮긴 뒤 병합됐으면 이긴 쪽으로. 보이는 것만 말한다."""
+    here = db.execute(
+        select(ObjectInstance, ObjectType)
+        .join(ObjectType, ObjectType.id == ObjectInstance.type_id)
+        .where(
+            ObjectInstance.id == object_id,
+            ObjectInstance.type_id != object_type.id,
+            visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+        )
+    ).first()
+    if here is None:
+        return
+    row, here_type = here
+    slug = here_type.slug
+    if not _moved_along(db, object_type, here_type):
+        return
+    target_id = row.id
+    if row.deleted_at is not None:
+        winner = (
+            db.scalar(
+                select(ObjectInstance).where(
+                    ObjectInstance.id == row.merged_into_id,
+                    ObjectInstance.deleted_at.is_(None),
+                    visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+                )
+            )
+            if row.merged_into_id is not None
+            else None
+        )
+        if winner is None:
+            return
+        target_id = winner.id
+    raise NotFound(
+        code("OBJECTS", 160),
+        f"이 객체는 타입 「{slug}」 로 옮겨졌습니다(주소 /o/{slug}/{target_id}).",
+        details={"moved_to": slug, "object_id": str(target_id)},
+    ) from None
+
+
 @router.get("/{type_slug}/{object_id}", response_model=ObjectProfileOut)
 def object_profile(
     type_slug: str,
@@ -3156,9 +3342,10 @@ def object_profile(
             if target is not None:
                 raise NotFound(
                     code("OBJECTS", 54),
-                    f"{merged.label}은 {target.label}에 합쳐졌습니다.",
+                    f"{merged.label}은(는) {target.label}에 합쳐졌습니다.",
                     details={"merged_into": str(target.id), "type_slug": object_type.slug},
                 ) from None
+        _raise_if_moved(db, user, object_type, object_id)
         raise
 
     attachments = list(
@@ -3274,11 +3461,17 @@ def update_object(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> ObjectOut:
+    """보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로
+    읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고
+    고친다."""
     object_type = _type(db, type_slug)
-    row = _visible(db, user, object_type, object_id)
+    # **잠그고 읽는다** — 읽은 값에 병합해 통째로 쓰므로, 안 잠그면 함께 온 저장이 서로의 칸을
+    # 지운다(`_visible`).
+    row = _visible(db, user, object_type, object_id, lock=True)
     access.require_edit(db, user, object_type, row, code_value=code("OBJECTS", 16))
 
     managed.require_objects_editable(object_type)
+    _require_base(row, payload.base_updated_at)
     before = audit_state(row)
 
     if payload.key is not None:
@@ -3948,9 +4141,11 @@ def restore_object(
     """그 시점의 값으로 **고친다** — 저장과 같은 검증을 거쳐서. 그때 가리키던 것이
     지워졌거나 규칙이 바뀌었으면 막고 이유를 말한다."""
     object_type = _type(db, type_slug)
-    row = _visible(db, user, object_type, object_id)
+    # 고치기와 같다 — 지금 값에서 그때 값을 되짚고(`history_of`) 통째로 쓰므로 잠그고 읽는다.
+    row = _visible(db, user, object_type, object_id, lock=True)
     access.require_edit(db, user, object_type, row, code_value=code("OBJECTS", 16))
     managed.require_objects_editable(object_type, what="되돌리지")
+    _require_base(row, payload.base_updated_at)
     history.restore(db, user, row, object_type, payload.entry_id)
     db.refresh(row)
     defs = properties_of(db, object_type.id)

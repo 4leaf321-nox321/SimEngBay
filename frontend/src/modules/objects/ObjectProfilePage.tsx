@@ -33,6 +33,7 @@ import { ObjectDeleteDialog } from '@/modules/objects/ObjectDeleteDialog'
 import { ObjectHistory } from '@/modules/objects/ObjectHistory'
 import { DocumentPanel } from '@/modules/objects/DocumentPanel'
 import { MentionsPanel } from '@/modules/objects/MentionsPanel'
+import { isStaleEdit } from '@/modules/objects/staleEdit'
 import { ApiError } from '@/shared/api/client'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -88,6 +89,13 @@ function ObjectProfile() {
   const [label, setLabel] = useState('')
   const [description, setDescription] = useState('')
   const [values, setValues] = useState<PropertyValues>({})
+  /**
+   * 폼에 담은 값이 **어느 때의 것인가**(그때의 `updated_at`) — 저장할 때 함께 보낸다. 폼은 칸 전부를
+   * 실어 보내므로, 안 보내면 연 뒤 다른 사람(AI 포함)이 수정한 칸을 연 때의 값으로 되돌린다.
+   */
+  const [base, setBase] = useState<string | null>(null)
+  /** 저장이 「그 사이 다른 사람이 수정했습니다」(OBJECTS-0162)로 거절됐다 — 다시 불러오게 한다. */
+  const [stale, setStale] = useState<Error | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [watchBusy, setWatchBusy] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -106,6 +114,11 @@ function ObjectProfile() {
   const defs = profile.data?.properties_schema ?? []
   /** 원 표를 비추는 객체 — 속성·첨부·이력·연도가 없고, 고치는 곳은 그 표의 화면이다. */
   const isSystem = objectType?.kind_class === 'system'
+  /**
+   * 이 객체 **자신의** 둘레(언급 · 이력)를 물어도 되나 — 타입을 아직 모르면 기다린다. 모르는 채로
+   * 그리면 원 표 객체(부서)에도 언급 · 이력을 먼저 물어 404 가 났다(타입이 오면 바로 사라진다).
+   */
+  const ownSide = objectType !== undefined && !isSystem
   /** 허브가 내려준 객체 — 값은 허브에서 고치고, 여기서는 관계로 가리키기만 한다. */
   const managed = Boolean(objectType?.managed_by)
   /**
@@ -133,6 +146,7 @@ function ObjectProfile() {
       setLabel(row.label)
       setDescription(row.description)
       setValues(row.properties as PropertyValues)
+      setBase(row.updated_at)
     }
   }, [row, editing])
 
@@ -144,6 +158,19 @@ function ObjectProfile() {
   useEffect(() => {
     if (mergedInto) navigate(`/o/${typeSlug}/${mergedInto}`, { replace: true })
   }, [mergedInto, navigate, typeSlug])
+
+  // slug 가 바뀐 타입(ADR 0093) · 다른 타입으로 옮긴 객체(ADR 0094)의 옛 주소 — 새 주소로 간다.
+  const gone = profile.error instanceof ApiError ? profile.error.details : {}
+  const newType =
+    typeof gone.renamed_to === 'string'
+      ? gone.renamed_to
+      : typeof gone.moved_to === 'string'
+        ? gone.moved_to
+        : null
+  const newId = typeof gone.object_id === 'string' ? gone.object_id : objectId
+  useEffect(() => {
+    if (newType) navigate(`/o/${newType}/${newId}`, { replace: true })
+  }, [newType, newId, navigate])
 
   // **인터페이스 주소로 열었으면 객체의 실제 타입으로 간다**(ADR 0006) — 「설비」 를 가리키는
   // 칸에서 누르면 이 주소가 된다. 고치기 · 이력 · 연도는 타입의 길이라 주소가 타입이어야 한다.
@@ -170,16 +197,30 @@ function ObjectProfile() {
 
   async function save() {
     setError(null)
+    setStale(null)
     setSaving(true)
     try {
-      await objectApi.update(typeSlug, objectId, { label, description, properties: values })
+      await objectApi.update(typeSlug, objectId, {
+        label,
+        description,
+        properties: values,
+        ...(base ? { base_updated_at: base } : {}),
+      })
       setEditing(false)
       profile.reload()
     } catch (caught) {
-      setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
+      // 그 사이 누가 수정했다 — 덮지 않았다. 내 입력은 그대로 두고, 다시 불러올지 묻는다.
+      if (isStaleEdit(caught)) setStale(caught)
+      else setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setSaving(false)
     }
+  }
+
+  /** 지금 값을 다시 읽는다 — 편집 중이면 폼도 그 값(과 그때)으로 다시 채워진다(위 효과). */
+  function reloadStale() {
+    setStale(null)
+    profile.reload()
   }
 
   return (
@@ -316,8 +357,29 @@ function ObjectProfile() {
                   view={objectType?.form_view}
                 />
 
+                {stale && (
+                  <div className="space-y-2">
+                    <ErrorNotice error={stale} />
+                    <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
+                      <span className="text-muted-foreground">
+                        다시 불러오면 지금 입력한 값은 사라집니다.
+                      </span>
+                      <Button size="sm" variant="outline" onClick={reloadStale}>
+                        다시 불러오기
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={() => setEditing(false)} disabled={saving}>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setEditing(false)
+                      setStale(null)
+                    }}
+                    disabled={saving}
+                  >
                     취소
                   </Button>
                   <Button onClick={save} disabled={saving || !label.trim()}>
@@ -459,7 +521,7 @@ function ObjectProfile() {
           <LogCounts objectId={objectId} counts={profile.data.log_counts ?? []} />
 
           {/* 이 객체를 링크로 가리킨 문서(ADR 0053) — 없으면 안 선다. */}
-          {!isSystem && (
+          {ownSide && (
             <MentionsPanel typeSlug={typeSlug} objectId={objectId} reloadKey={profile.data} />
           )}
 
@@ -480,7 +542,7 @@ function ObjectProfile() {
 
           {/* 이 값이 어디서 왔나 — 상세가 다시 읽힐 때마다 이력도 다시(관계 변경은 updated_at 을
           안 건드리므로 응답 객체 자체를 키로 쓴다). 원 표의 객체는 이력이 그 표에 있다. */}
-          {!isSystem && (
+          {ownSide && (
             <ObjectHistory
               typeSlug={typeSlug}
               objectId={objectId}
@@ -496,6 +558,7 @@ function ObjectProfile() {
               }}
               refLabels={refNames(row)}
               canEdit={profile.data.can_edit}
+              baseUpdatedAt={row.updated_at}
               onRestored={profile.reload}
               reloadKey={profile.data}
             />

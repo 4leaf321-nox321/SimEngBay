@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
-from app.modules.objects import humanedits, system
+from app.modules.objects import humanedits, lifecycle, system
 from app.modules.objects import keys as key_history
 from app.modules.objects.models import ObjectInstance
 from app.modules.objects.services import (
@@ -204,6 +204,114 @@ def _hidden_ends(db: Session, viewer: User | None, rows: list[AuditEntry]) -> se
     return {str(one) for one in system.hidden_objects(db, viewer, ends)}
 
 
+def _ids_in(value: Any) -> set[str]:
+    """값 안의 객체 id 모양 글자 — 글자 하나 · 목록 · 칸 묶음(dict)을 훑는다."""
+    if isinstance(value, str):
+        try:
+            return {str(uuid.UUID(value))}
+        except ValueError:
+            return set()
+    if isinstance(value, list):
+        return {one for item in value for one in _ids_in(item)}
+    if isinstance(value, dict):
+        return {one for item in value.values() for one in _ids_in(item)}
+    return set()
+
+
+def _old_lifecycle(entry: AuditEntry) -> str | None:
+    """**이름을 박던 때**의 지우기 · 합치기 기록이면 그 자리에 쓸 이름 없는 까닭 — 아니면
+    None.
+
+    그때의 까닭은 「<지운 것> 을 삭제하면서 참조를 비움」 · 「<진 쪽> 을 <이긴 쪽> 에 합침」
+    이었다. 이름이 어디서 끝나는지 글자로는 못 가르므로 이름만 덜어 내지 않고 통째로 바꾼다."""
+    reason = entry.reason or ""
+    if reason.endswith(" 을 삭제하면서 참조를 비움"):
+        return lifecycle.DETACHED
+    if " 을 " in reason and reason.endswith(" 에 합침"):
+        return lifecycle.MERGED_INTO if entry.action == "object.merge" else lifecycle.MERGED
+    return None
+
+
+def _old_involved(entry: AuditEntry, own: str) -> set[str]:
+    """옛 기록에 이름이 박혔을 수 있는 객체 — 관계 기록은 양 끝, 합침 기록은 진 쪽, 칸을
+    고친 기록은 그 칸의 앞뒤 값에 든 id 전부(여러 값 칸의 다른 값도 들어 넉넉히 가린다). 이
+    객체 자신은 뺀다(보고 있는 객체다)."""
+    changes = entry.changes or {}
+    if changes.get("merged_from"):
+        found = _ids_in(changes["merged_from"])
+    elif entry.target_table != "objects":
+        found = _ids_in(changes.get("src")) | _ids_in(changes.get("dst"))
+    else:
+        prop = changes.get("properties")
+        found = (
+            _ids_in(prop.get("before")) | _ids_in(prop.get("after"))
+            if isinstance(prop, dict)
+            else set()
+        )
+    return found - {own}
+
+
+def _told(
+    db: Session, viewer: User | None, row: ObjectInstance, rows: list[AuditEntry]
+) -> dict[uuid.UUID, str]:
+    """지우기 · 합치기가 남긴 기록의 까닭을 **보는 사람에 맞게** — 기록 id → 보일 까닭.
+
+    새 기록은 까닭에 이름이 없고 표식(`lifecycle.BECAUSE`)에 id 가 있다 — 그 id 의 이름을
+    붙이되 보는 사람이 못 보는 객체는 「(볼 수 없는 객체)」 로. 옛 기록은 까닭에 이름이 박혀
+    있다 — 걸린 객체 중 하나라도 못 보면 이름 없는 까닭으로 바꾼다. 관계 기록의 끝 이름은
+    `_hidden_ends` 가 가리는데 까닭은 그대로 나가, 남의 부서 객체 이름이 이력으로 샜다
+    (2026-11-28 점검)."""
+    markers: dict[uuid.UUID, dict[str, Any]] = {}
+    old: dict[uuid.UUID, tuple[str, set[str]]] = {}
+    named: set[str] = set()
+    for entry in rows:
+        marker = (entry.changes or {}).get(lifecycle.BECAUSE)
+        if isinstance(marker, dict) and marker.get("object"):
+            markers[entry.id] = marker
+            named |= _ids_in(marker.get("object")) | _ids_in(marker.get("into"))
+            continue
+        plain = _old_lifecycle(entry)
+        if plain is not None:
+            involved = _old_involved(entry, str(row.id))
+            old[entry.id] = (plain, involved)
+            named |= involved
+    if not named:
+        return {}
+    wanted = {uuid.UUID(one) for one in named}
+    hidden = {str(one) for one in system.hidden_objects(db, viewer, wanted)}
+    labels = {
+        str(found_id): label
+        for found_id, label in db.execute(
+            select(ObjectInstance.id, ObjectInstance.label).where(
+                ObjectInstance.id.in_(sorted(wanted))
+            )
+        )
+    }
+
+    def name(raw: Any) -> str | None:
+        key = str(raw or "")
+        if key in hidden:
+            return system.HIDDEN_LABEL
+        return labels.get(key)
+
+    out: dict[uuid.UUID, str] = {}
+    for entry_id, (plain, involved) in old.items():
+        if involved & hidden:
+            out[entry_id] = plain
+    for entry_id, marker in markers.items():
+        gone = name(marker.get("object"))
+        if gone is None:
+            # 그 객체가 영구 삭제됐다(ADR 0008) — 이름 없는 까닭 그대로.
+            continue
+        if marker.get("kind") == "detach":
+            out[entry_id] = f"{gone} 을 삭제하면서 참조를 비움"
+        elif marker.get("kind") == "merge" and (into := name(marker.get("into"))):
+            # 동사는 용어집의 「병합」 — 옛 기록의 「… 에 합침」 은 `_old_lifecycle` 이
+            # 알아본다.
+            out[entry_id] = f"{gone} 을 {into} 에 병합"
+    return out
+
+
 def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) -> list[Entry]:
     """이력 — 최근 것이 앞. 값 기록마다 그 시점의 값을 붙인다. `viewer` 를 주면 관계 기록의
     저쪽 끝이 그 사람이 못 보는 객체일 때 이름을 가린다."""
@@ -212,11 +320,28 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
     running: dict[str, Any] = audit_state(row)
     workspaces = _workspace_names(db, rows)
     hidden = _hidden_ends(db, viewer, rows)
+    told = _told(db, viewer, row, rows)
     runs = _runs_of(db, row, rows)
+    # **키를 바꾼 속성**(ADR 0093) — 바꾸기 전의 기록은 옛 키로 적혀 있다. 거꾸로 가며
+    # 그 변경을 지날 때마다 옛 키 → 지금 키를 더해, 그 전 기록을 지금 키로 읽는다(값
+    # 기록은 고치지 않는다).
+    renames = _renames(db, row.type_id)
+    # **다른 타입에서 옮겨 온 객체**(ADR 0094) — 옮기기 전 기록(이름표 `<원 타입>:…`)은 원
+    # 타입의 키로 적혀 있다. 그 기록은 옮기기의 칸 대응으로 읽는다.
+    moves = _moves(db, row.type_id)
+    alias: dict[str, str] = {}
     out: list[Entry] = []
     for entry in reversed(rows):
         is_object = entry.target_table == "objects"
+        while renames and entry.created_at < renames[0][0]:
+            _, old, new = renames.pop(0)
+            alias[old] = alias.get(new, new)
         changes = entry.changes or {}
+        for at, origin, keys in moves:
+            if entry.created_at < at and (entry.target_label or "").startswith(f"{origin}:"):
+                changes = _translated(changes, keys)
+        if alias:
+            changes = _translated(changes, alias)
         snapshot: Snapshot | None = None
         if entry.action == "object.document":
             # 문서의 판 — 속성 값은 그대로라 그 시점의 값을 붙이지 않는다(눌러도 열 것이 없다).
@@ -226,7 +351,7 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
                     at=entry.created_at,
                     actor_label=entry.actor_label,
                     action=entry.action,
-                    reason=entry.reason,
+                    reason=told.get(entry.id, entry.reason),
                     kind="object",
                     document={
                         name: changes.get(name)
@@ -278,7 +403,7 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
                 at=entry.created_at,
                 actor_label=entry.actor_label,
                 action=entry.action,
-                reason=entry.reason,
+                reason=told.get(entry.id, entry.reason),
                 kind="object" if is_object else "relation",
                 changes=_split_properties(changes, workspaces) if is_object else {},
                 relation=relation,
@@ -327,6 +452,127 @@ def _runs_of(
             "trace_url": trace_url,
         }
     return out
+
+
+def _renames(db: Session, type_id: uuid.UUID) -> list[tuple[datetime, str, str]]:
+    """그 타입의 속성 키 변경(`ontology.property.rename`) — 최근 것이 앞."""
+    rows = db.execute(
+        select(AuditEntry.created_at, AuditEntry.changes)
+        .where(
+            AuditEntry.action == "ontology.property.rename",
+            AuditEntry.target_table == "object_types",
+            AuditEntry.target_id == type_id,
+        )
+        .order_by(AuditEntry.created_at.desc(), AuditEntry.id.desc())
+    )
+    return [
+        (at, str(changes["from"]), str(changes["to"]))
+        for at, changes in rows
+        if isinstance(changes, dict) and changes.get("from") and changes.get("to")
+    ]
+
+
+#: 옮겨 온 길을 거슬러 볼 단계 — A → B → C … 의 끝에서 앞으로.
+MOVE_HOPS = 6
+
+
+def _moves(db: Session, type_id: uuid.UUID) -> list[tuple[datetime, str, dict[str, str]]]:
+    """이 타입으로 옮겨 온 것(`ontology.type.move`) — (때, 원 타입, 원 키 → **지금** 키).
+
+    **거슬러 끝까지** — A → B 로 옮긴 뒤 B → C 로 또 옮기면 C 의 객체에 「A:…」 로 적힌 기록이
+    있다. 전에는 한 단계(B → C)만 봐 그 기록을 A 의 키로 읽었다. 앞 단계의 칸 대응을 뒤 단계와
+    이어 붙인다(A 의 키 → B 의 키 → C 의 키)."""
+
+    def into(where: Any) -> list[tuple[datetime, str, dict[str, str]]]:
+        found: list[tuple[datetime, str, dict[str, str]]] = []
+        for at, changes in db.execute(
+            select(AuditEntry.created_at, AuditEntry.changes).where(
+                AuditEntry.action == "ontology.type.move",
+                AuditEntry.target_table == "object_types",
+                where,
+            )
+        ):
+            if not isinstance(changes, dict) or not changes.get("from"):
+                continue
+            keys = {
+                str(src): str(dst)
+                for src, dst in (changes.get("keys") or {}).items()
+                if isinstance(dst, str)
+            }
+            found.append((at, str(changes["from"]), keys))
+        return found
+
+    def named(slug: str) -> set[uuid.UUID]:
+        """그 slug 를 지금 쓰거나 한때 썼던 타입의 id — slug 변경 기록
+        (`ontology.type.rename`)의 앞 · 뒤 이름으로. 옮기기 기록의 원 타입은 그때의 slug 로만
+        적혀 있어, 가운데 타입의 slug 를 바꾼 뒤에는 앞 단계의 「… → <옛 slug>」 와 글자로
+        이어지지 않았다(2026-11-27 점검)."""
+        ids = set(db.scalars(select(ObjectType.id).where(ObjectType.slug == slug)))
+        ids |= {
+            found
+            for found in db.scalars(
+                select(AuditEntry.target_id).where(
+                    AuditEntry.action == "ontology.type.rename",
+                    or_(
+                        AuditEntry.changes["from"].astext == slug,
+                        AuditEntry.changes["to"].astext == slug,
+                    ),
+                )
+            )
+            if found is not None
+        }
+        return ids
+
+    out: list[tuple[datetime, str, dict[str, str]]] = []
+    # (그 단계의 때, 원 타입, 원 키 → 지금 키) — 여기서 앞 단계를 찾는다.
+    frontier = [
+        (at, origin, keys) for at, origin, keys in into(AuditEntry.target_id == type_id)
+    ]
+    seen: set[str] = set()
+    for _hop in range(MOVE_HOPS):
+        if not frontier:
+            break
+        out.extend(frontier)
+        following: list[tuple[datetime, str, dict[str, str]]] = []
+        for at, origin, after in frontier:
+            if origin in seen:
+                continue
+            seen.add(origin)
+            ids = named(origin)
+            by_label = AuditEntry.target_label.endswith(f" → {origin}", autoescape=True)
+            for earlier_at, earlier, keys in into(
+                or_(by_label, AuditEntry.target_id.in_(ids)) if ids else by_label
+            ):
+                if earlier_at >= at:
+                    continue
+                composed = {
+                    key: after.get(keys.get(key, key), keys.get(key, key))
+                    for key in set(keys) | set(after)
+                }
+                following.append(
+                    (
+                        earlier_at,
+                        earlier,
+                        {key: value for key, value in composed.items() if key != value},
+                    )
+                )
+        frontier = following
+    return out
+
+
+def _translated(changes: dict[str, Any], alias: dict[str, str]) -> dict[str, Any]:
+    """속성 기록의 옛 키를 지금 키로 — `before` · `after` 의 칸과 `keys` 목록."""
+    prop = changes.get("properties")
+    if not isinstance(prop, dict):
+        return changes
+    moved: dict[str, Any] = dict(prop)
+    for side in ("before", "after"):
+        values = prop.get(side)
+        if isinstance(values, dict):
+            moved[side] = {alias.get(key, key): value for key, value in values.items()}
+    if isinstance(prop.get("keys"), list):
+        moved["keys"] = [alias.get(key, key) for key in prop["keys"]]
+    return {**changes, "properties": moved}
 
 
 def _properties_before(now: dict[str, Any], change: dict[str, Any]) -> dict[str, Any]:
@@ -477,7 +723,9 @@ def _retyped_from_ref(db: Session, object_type: ObjectType, entry_id: uuid.UUID)
         select(AuditEntry.target_label).where(
             AuditEntry.action == "ontology.property.retype",
             AuditEntry.seq > since,
-            AuditEntry.target_label.startswith(f"{object_type.slug}."),
+            # slug 의 `_` 는 LIKE 의 아무 한 글자다 — `a_1` 의 이력이 `a11` 의 종류 변경을
+            # 읽었다.
+            AuditEntry.target_label.startswith(f"{object_type.slug}.", autoescape=True),
             AuditEntry.changes["data_type"]["before"].astext == "object_ref",
         )
     )

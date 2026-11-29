@@ -490,7 +490,7 @@ def run_sync(
         row.id: row
         for row in db.scalars(select(ObjectType).where(ObjectType.id.in_(list(chosen))))
     }
-    counted = {
+    counted: dict[str, Any] = {
         "types": len(types),
         "seen": 0,
         "embedded": 0,
@@ -520,6 +520,14 @@ def run_sync(
     for type_id, object_type in types.items():
         defs = properties_of(db, type_id)
         fields = chosen[type_id]
+        broken = _fields_gone(defs, fields)
+        if broken:
+            # **고른 칸이 모두 없어졌다**(지웠거나 글이 아닌 종류로 바꿨다) — 그대로 돌면 글이
+            # 비어
+            # 그 타입의 조각이 하루 안에 오류 없이 다 지워졌다. 건드리지 않고 까닭을 남긴다.
+            log.warning("뜻으로 찾기: %s 건너뜀 — %s", object_type.slug, broken)
+            counted.setdefault("skipped", {})[object_type.slug] = broken
+            continue
         after: uuid.UUID | None = None
         while True:
             query = candidates(type_id).order_by(ObjectInstance.id).limit(CHUNK)
@@ -536,6 +544,21 @@ def run_sync(
             commit()
             progress("뜻 계산", counted["seen"], total)
     return counted
+
+
+def _fields_gone(defs: list[PropertyDef], fields: list[str] | None) -> str:
+    """고른 칸(`fields`)이 **하나도** 글로 읽히지 않으면 까닭 — 아니면 빈 글자. 이름(`label`)을
+    고른 것은 늘 읽힌다."""
+    if not fields or LABEL_FIELD in fields:
+        return ""
+    readable = {one.key for one in defs if one.data_type in CHOOSABLE}
+    if any(key in readable for key in fields):
+        return ""
+    return (
+        f"고른 칸({', '.join(fields)})이 모두 없거나 글이 아닌 종류입니다 — 서버 › 뜻으로 "
+        "찾기에서 "
+        "칸을 다시 고르세요(그때까지 있던 조각은 그대로 둡니다)"
+    )
 
 
 def _piece_inputs(
@@ -753,16 +776,20 @@ def _busy(db: Session) -> bool:
     )
 
 
-def _last(db: Session, statuses: tuple[str, ...] = ("done", "failed", "cancelled")) -> Any:
-    """가장 최근에 끝난 계산 — `statuses` 로 좁힌다(「done」 이면 마지막으로 성공한 것)."""
+def _last(
+    db: Session,
+    statuses: tuple[str, ...] = ("done", "failed", "cancelled"),
+    *,
+    full: bool = False,
+) -> Any:
+    """가장 최근에 끝난 계산 — `statuses` 로 좁힌다(「done」 이면 마지막으로 성공한 것).
+    `full` 이면 「전부」 차례만(`params.full`)."""
     from app.modules.jobs.models import Job
 
-    return db.scalar(
-        select(Job)
-        .where(Job.kind == SYNC_KIND, Job.status.in_(statuses))
-        .order_by(Job.created_at.desc())
-        .limit(1)
-    )
+    stmt = select(Job).where(Job.kind == SYNC_KIND, Job.status.in_(statuses))
+    if full:
+        stmt = stmt.where(Job.params.contains({"full": True}))
+    return db.scalar(stmt.order_by(Job.created_at.desc()).limit(1))
 
 
 def _when(job: Any) -> datetime | None:
@@ -820,9 +847,12 @@ def schedule(db: Session, now: datetime | None = None) -> str | None:
     failed_at = _when(last) if last is not None and last.status != "done" else None
     if failed_at is not None and now - failed_at < RETRY_AFTER:
         return None
-    # 「전부」 의 차례는 **마지막으로 성공한 때**로 센다 — 처음 차례가 실패했으면 다시 넣을
-    # 때도 전부다(실패한 때로 세면 「바뀐 것만」 이 되어 하루를 기다린다).
-    succeeded = _when(_last(db, ("done",)))
+    # 「전부」 의 차례는 **「전부」 가 마지막으로 성공한 때**로 센다 — 처음 차례가
+    # 실패했으면 다시 넣을 때도 전부다(실패한 때로 세면 「바뀐 것만」 이 되어 하루를
+    # 기다린다). 「바뀐 것만」 의 성공은 세지 않는다: 그것으로 세던 때는 하루에 한 번만
+    # 고쳐도 시계가 다시 돌아, 바쁜 설치에서는 하루 한 번의 「전부」(놓친 줄 · 모델
+    # 바뀜을 해시로 다시 보기)가 영영 차례가 안 됐다(2026-11-28).
+    succeeded = _when(_last(db, ("done",), full=True))
     chosen = target_ids(db)
     kind: str | None = None
     if chosen and (succeeded is None or now - succeeded >= FULL_EVERY):

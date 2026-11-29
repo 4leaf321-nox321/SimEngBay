@@ -16,6 +16,10 @@ function fromHost(data: unknown, source: Window = host) {
 }
 
 beforeEach(() => {
+  // happy-dom 21 부터 iframe 쪽 읽기가 기본으로 꺼져 `contentWindow` 가 없다 — 이 파일만 켠다
+  // (시험 파일마다 환경이 따로라 다른 시험에 안 번진다).
+  const happy = (window as unknown as { happyDOM?: { settings: Record<string, unknown> } }).happyDOM
+  if (happy) happy.settings.enableIframePageLoading = true
   const frame = document.createElement('iframe')
   document.body.append(frame)
   host = frame.contentWindow as Window

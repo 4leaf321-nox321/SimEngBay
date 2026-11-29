@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from sqlalchemy import String, case, cast, func, or_, select
+from sqlalchemy import String, case, cast, func, or_, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -195,43 +195,63 @@ class _Late(Exception):
     """종류 하나가 끊을 시각을 넘겼다 — 그 종류가 읽은 것은 버렸다."""
 
 
+#: DB 의 질의 상한을 끊는 신호보다 이만큼(초) 늦게 둔다 — 보통은 신호가 먼저 끊고, 신호가 안
+#: 닿은 날에만 DB 가 끊는다.
+DB_CAP_MARGIN = 0.5
+
+
 def _within[T](db: Session, cutoff: float, work: Callable[[], T]) -> T:
     """`work` 를 `cutoff`(`time.monotonic()`)까지만 — 넘기면 도는 질의를 취소하고 다음 질의를
     보내지 않는다(`readguard` 의 길 — 큰 질의 하나도, 짧은 질의를 여럿 부르는 되풀이도
-    끊긴다). 세이브포인트 안에서 돌려 끊겨도 요청의 트랜잭션은 산다. 끊기면 `_Late`."""
+    끊긴다). 세이브포인트 안에서 돌려 끊겨도 요청의 트랜잭션은 산다. 끊기면 `_Late`.
+
+    **끊는 신호가 안 닿는 날에도 멈춘다.** 신호는 「지금 도는 질의」 를 끊는 것이라 질의 사이에
+    닿으면 아무 일도 없고, 취소 연결이 막히면 닿지 않는다 — 그러면 큰 질의 하나가 DB 의 질의
+    상한(`read_query_seconds`, 60초)까지 돌아 앞단이 504 를 냈다. 그래서 (1) 신호를 끝날
+    때까지 `readguard.POLL` 마다 다시 보내고(`readguard.run` 과 같다), (2) 세이브포인트
+    안에서 DB 의 질의 상한을 남은 시간(+ `DB_CAP_MARGIN`)으로 낮춰 DB 가 스스로 끊게 한다.
+    끝나면 원래 상한으로 돌린다(끊기면 세이브포인트를 되돌리며 함께 돌아간다)."""
     nested = db.begin_nested()
     lock = threading.Lock()
-    finished = False
+    finished = threading.Event()
     guard: readguard.Guard | None = None
+    previous = _statement_cap(db)
+    capped = _cap_statements(db, cutoff, previous)
     try:
         with readguard.watching() as guard:
+            mine = guard
 
             def fire() -> None:
-                # 끝난 뒤에는 취소를 보내지 않는다 — 다음 종류의 질의가 맞을 수 있다.
-                with lock:
-                    if not finished and guard is not None:
-                        readguard.stop(guard, "time")
+                # 시간이 되면 끝날 때까지 다시 보낸다 — 끝난 뒤에는 보내지 않는다(다음 종류의
+                # 질의가 맞을 수 있다).
+                if finished.wait(max(cutoff - time.monotonic(), 0.0)):
+                    return
+                while True:
+                    with lock:
+                        if finished.is_set():
+                            return
+                        readguard.stop(mine, "time")
+                    if finished.wait(readguard.POLL):
+                        return
 
-            timer = threading.Timer(max(cutoff - time.monotonic(), 0.0), fire)
-            timer.daemon = True
+            timer = threading.Thread(target=fire, name="review-cutoff", daemon=True)
             timer.start()
             try:
                 result = work()
             finally:
                 with lock:
-                    finished = True
-                timer.cancel()
+                    finished.set()
             if guard.why is not None:
                 # 마지막 질의가 끝난 바로 뒤에 시간이 됐다 — 끊긴 것과 같이 본다(같은 요청에
                 # 같은 답이 나게).
                 raise _Late
     except BaseException as caught:
         # 끊긴 질의 뒤의 트랜잭션은 실패 상태다 — 세이브포인트로 돌려야 다음 종류가 읽는다.
-        # `watching()` 을 나온 뒤라 이 되돌리기는 막히지 않는다.
+        # `watching()` 을 나온 뒤라 이 되돌리기는 막히지 않는다. 낮춘 상한도 함께 돌아간다.
         nested.rollback()
         timed_out = guard is not None and guard.why is not None
         if isinstance(caught, _Late) or (
-            timed_out
+            (timed_out or capped)
             and (
                 isinstance(caught, readguard.Stopped)
                 or (isinstance(caught, OperationalError) and querycap.cancelled(caught))
@@ -239,8 +259,33 @@ def _within[T](db: Session, cutoff: float, work: Callable[[], T]) -> T:
         ):
             raise _Late from caught
         raise
+    if capped:
+        _set_statement_cap(db, previous)
     nested.commit()
     return result
+
+
+def _statement_cap(db: Session) -> int:
+    """지금 이 세션의 DB 질의 상한(ms, 0 이면 없음) — `pg_settings` 는 단위를 ms 로 준다."""
+    return int(
+        db.execute(
+            text("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+        ).scalar_one()
+    )
+
+
+def _cap_statements(db: Session, cutoff: float, previous: int) -> bool:
+    """DB 의 질의 상한을 남은 시간(+ 여유)으로 낮춘다 — 원래 상한이 더 짧으면 그대로.
+    낮췄나."""
+    left = max(1, round((cutoff - time.monotonic() + DB_CAP_MARGIN) * 1000))
+    if previous and previous <= left:
+        return False
+    _set_statement_cap(db, left)
+    return True
+
+
+def _set_statement_cap(db: Session, ms: int) -> None:
+    db.execute(text("SELECT set_config('statement_timeout', :v, true)"), {"v": str(int(ms))})
 
 
 def _late_note(provider: Provider, took: float, alone: bool) -> str:
@@ -606,11 +651,24 @@ def _blocked(decision: Decision, message: str, item: Item | None = None) -> Outc
     )
 
 
+def human_only_message(provider: registry.Provider) -> str:
+    return (
+        f"「{provider.label}」 은(는) 사람이 화면에서 정합니다 — 토큰(AI · 스크립트)으로는 "
+        "결정하지 않습니다."
+    )
+
+
 def plan(
-    db: Session, user: User, decisions: list[Decision], progress: Progress | None = None
+    db: Session,
+    user: User,
+    decisions: list[Decision],
+    progress: Progress | None = None,
+    *,
+    by_token: bool = False,
 ) -> list[Outcome]:
     """결정마다 무엇이 되나 — **항목을 원래 자리에서 다시 읽어** 본다. 아무것도 안 바꾼다.
-    `progress` 를 주면(작업 안) 200건마다 알린다 — 수만 건이면 몇 분이다."""
+    `progress` 를 주면(작업 안) 200건마다 알린다 — 수만 건이면 몇 분이다. `by_token` 이면
+    (토큰이 보냄) 사람만 정하는 종류(`human_only`)는 막힘으로 선다."""
     wanted: dict[str, set[str]] = {}
     for one in decisions:
         wanted.setdefault(one.kind, set()).add(one.item_id)
@@ -639,6 +697,9 @@ def plan(
             outcomes.append(
                 _blocked(one, f"「{provider.label}」 은(는) 볼 수 없는 종류입니다.")
             )
+            continue
+        if by_token and provider.human_only:
+            outcomes.append(_blocked(one, human_only_message(provider)))
             continue
         slot = (one.kind, one.item_id)
         if slot in seen:
@@ -709,6 +770,7 @@ def preview(
     query: Query,
     threshold: float,
     action: str,
+    by_token: bool = False,
 ) -> Planned:
     resolved, skipped, notes, unread = resolve(
         db,
@@ -719,7 +781,7 @@ def preview(
         threshold=threshold,
         action=action,
     )
-    outcomes = plan(db, user, resolved)
+    outcomes = plan(db, user, resolved, by_token=by_token)
     if mode == "recommended" and skipped:
         notes.append(
             f"추천이 없거나 확신도가 {threshold:.2f} 아래인 {skipped:,}건은 선택하지 "
@@ -809,10 +871,11 @@ def apply(
     in_job: bool = False,
     progress: Progress | None = None,
     planned: list[Outcome] | None = None,
+    by_token: bool = False,
 ) -> Result:
     """미리 본 그 계획대로 — **지문이 다르면 아무것도 안 한다.** 항목마다 처리 + 기록 +
     커밋. `planned` 를 주면(방금 같은 결정으로 계획한 것) 다시 계획하지 않는다."""
-    outcomes = planned if planned is not None else plan(db, user, decisions)
+    outcomes = planned if planned is not None else plan(db, user, decisions, by_token=by_token)
     require_same(outcomes, fingerprint)
     batch_id = uuid.uuid4()
     user_id = user.id
@@ -863,8 +926,10 @@ def enqueue(
     *,
     mode: str,
     threshold: float | None,
+    by_token: bool = False,
 ) -> Job:
-    """큰 묶음 — 작업으로. 워커가 같은 함수(`apply`)를 같은 지문으로 부른다."""
+    """큰 묶음 — 작업으로. 워커가 같은 함수(`apply`)를 같은 지문으로 부른다. 토큰이 넣었으면
+    적어 둔다 — 워커에는 요청이 없어 사람만 정하는 종류를 못 가른다."""
     job = job_services.enqueue(
         db,
         kind="review_apply",
@@ -873,6 +938,7 @@ def enqueue(
             "fingerprint": fingerprint,
             "mode": mode,
             "threshold": threshold,
+            "by_token": by_token,
         },
         user=user,
         workspace_id=None,
@@ -938,6 +1004,7 @@ def run_job(
         threshold=float(threshold) if threshold is not None else None,
         in_job=True,
         progress=progress,
+        by_token=bool(params.get("by_token")),
     )
     return {
         "applied": True,
@@ -1061,7 +1128,9 @@ def bulk_plan(
         action=action,
         whole=True,
     )
-    outcomes = plan(db, user, resolved, progress=progress)
+    outcomes = plan(
+        db, user, resolved, progress=progress, by_token=bool(params.get("by_token"))
+    )
     progress("미리 보기", len(resolved), len(resolved))
     if mode == "recommended" and skipped:
         notes.append(
@@ -1108,13 +1177,15 @@ def bulk_apply(
     같을 때만. 그 사이 새로 생긴 항목은 들지 않는다(다음에 다시)."""
     mode = str(params.get("mode") or "recommended")
     threshold = params.get("threshold")
-    outcomes = plan(db, user, decisions, progress=progress)
+    by_token = bool(params.get("by_token"))
+    outcomes = plan(db, user, decisions, progress=progress, by_token=by_token)
     require_same(outcomes, str(params.get("fingerprint") or ""))
     result = apply(
         db,
         user,
         decisions,
         str(params.get("fingerprint") or ""),
+        by_token=by_token,
         mode=mode,
         threshold=float(threshold)
         if mode == "recommended" and threshold is not None
@@ -1150,9 +1221,11 @@ def enqueue_bulk(
     filters: dict[str, Any],
     threshold: float,
     action: str,
+    by_token: bool = False,
 ) -> Job:
     """「전부 작업으로」 의 미리 보기 작업을 넣는다 — 적용은 그 작업의 `POST
-    /api/jobs/{id}/apply`."""
+    /api/jobs/{id}/apply`. `by_token` 은 워커의 계획 · 적용이 사람만 정하는 종류를 다시 막게
+    작업 인자로 넘긴다(워커에는 요청의 토큰이 없다)."""
     job = job_services.enqueue(
         db,
         kind="review_bulk",
@@ -1161,6 +1234,7 @@ def enqueue_bulk(
             "filters": filters,
             "threshold": threshold,
             "action": action,
+            **({"by_token": True} if by_token else {}),
         },
         user=user,
         workspace_id=None,
@@ -1261,7 +1335,7 @@ def auto_states(db: Session) -> list[AutoState]:
     rules = {one.kind: one for one in db.scalars(select(ReviewAutoRule))}
     out: list[AutoState] = []
     for provider in registry.providers():
-        if provider.check is None:
+        if provider.check is None or provider.human_only:
             continue
         rule = rules.get(provider.kind)
         threshold = rule.threshold if rule is not None else 0.95
@@ -1293,6 +1367,8 @@ def set_auto(
         raise AppError(
             code("REVIEW", 2), f"처리 길이 있는 종류가 아닙니다: {kind}", status=422
         )
+    if provider.human_only:
+        raise AppError(code("REVIEW", 2), human_only_message(provider), status=422)
     if not AUTO_MIN_THRESHOLD <= threshold <= 1.0:
         raise AppError(
             code("REVIEW", 11),
@@ -1555,10 +1631,12 @@ class UndoLine:
     message: str
 
 
-def undo_batch(db: Session, user: User, batch_id: uuid.UUID, *, apply: bool) -> list[UndoLine]:
+def undo_batch(
+    db: Session, user: User, batch_id: uuid.UUID, *, apply: bool, by_token: bool = False
+) -> list[UndoLine]:
     """묶음 하나를 복원한다 — `apply=False` 면 무엇이 복원되나만. 종류마다 원래 기능의
     되돌리기(일괄 수정의 묶음 되돌리기 · 별칭 빼기 · 후보 대기로)로 간다. 병합은 복원이
-    없다."""
+    없다. 사람만 정하는 종류는 토큰으로 복원하지 않는다."""
     rows = list(
         db.scalars(
             select(ReviewDecision)
@@ -1582,6 +1660,9 @@ def undo_batch(db: Session, user: User, batch_id: uuid.UUID, *, apply: bool) -> 
         if not row.undoable or provider is None or provider.undo is None:
             note = provider.undo_note if provider and provider.undo_note else ""
             lines.append(UndoLine(row, "blocked", note or "복원할 수 없는 결정입니다."))
+            continue
+        if by_token and provider.human_only:
+            lines.append(UndoLine(row, "blocked", human_only_message(provider)))
             continue
         ok, message = provider.undo(db, user, dict(row.undo or {}), False)
         lines.append(UndoLine(row, "undo" if ok else "blocked", message))

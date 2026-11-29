@@ -4,11 +4,17 @@
  * 사람은 타입 하나를 5분에 만들고 에이전트는 200개를 5초에 만든다. 그러면
  * **적용 전에 무엇이 바뀌는지 보는 자리**와 **되돌릴 자리**가 반드시 있어야 한다 —
  * 감사 로그는 누가 뭘 했는지는 알려 주지만 되돌려 주지 않는다.
+ *
+ * **적용은 미리 본 그 계획대로만 한다** — 적용에 미리 보기의 지문(`fingerprint`)을 싣는다. 그
+ * 사이 다른 가져오기 · 화면 수정 · 동기화가 계획을 바꿨으면 서버가 ONTOLOGY-0114 로 막고, 값이
+ * 많은 종류 변경이 들었으면 ONTOLOGY-0115 로 작업의 길을 말한다. 어느 쪽이든 계획을 비우고 그
+ * 말을 표시한다.
  */
 
 import { useRef, useState } from 'react'
-import { AlertTriangle, Download, FileUp, History, Play, TriangleAlert } from 'lucide-react'
+import { Download, FileUp, History, Play, TriangleAlert } from 'lucide-react'
 
+import { ImportPlanView } from '@/modules/ontology/ImportPlanView'
 import { InferFromTablePanel } from '@/modules/ontology/InferFromTablePanel'
 import { ResetDialog } from '@/modules/ontology/ResetDialog'
 import { useOntology } from '@/modules/ontology/OntologyLayout'
@@ -31,21 +37,6 @@ import {
 import { useResource } from '@/shared/hooks/useResource'
 import { shownDateTime } from '@/shared/lib/datetime'
 
-const ACTION_LABELS: Record<string, string> = {
-  create: '새로 만듦',
-  update: '고침',
-  unchanged: '그대로',
-}
-
-const KIND_LABELS: Record<string, string> = {
-  group: '묶음',
-  interface: '인터페이스',
-  interface_property: '공통 속성',
-  type: '타입',
-  property: '속성',
-  relation_type: '관계 종류',
-}
-
 export default function OntologyImportPage() {
   const { schema, reload } = useOntology()
   const snapshots = useResource(() => ontologyApi.snapshots(), [])
@@ -62,7 +53,11 @@ export default function OntologyImportPage() {
     setBusy(true)
     try {
       const body = JSON.parse(text)
-      const got = await ontologyApi.importSchema(body, dryRun)
+      const got = await ontologyApi.importSchema(
+        body,
+        dryRun,
+        dryRun ? undefined : plan?.fingerprint || undefined,
+      )
       setPlan(got)
       if (got.applied) {
         reload()
@@ -202,66 +197,7 @@ export default function OntologyImportPage() {
             </p>
           )}
 
-          {plan.errors.length > 0 && (
-            <div className="border-destructive/40 bg-destructive/5 space-y-1 rounded border p-3">
-              <p className="text-destructive text-sm font-medium">
-                이대로면 실패합니다 — <b>아무것도 안 바뀝니다.</b>
-              </p>
-              {plan.errors.map((one) => (
-                <p key={one} className="text-destructive text-xs">
-                  {one}
-                </p>
-              ))}
-            </div>
-          )}
-
-          {plan.warnings.length > 0 && (
-            <div className="space-y-1 rounded border border-amber-500/40 bg-amber-500/5 p-3">
-              <p className="flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-400">
-                <AlertTriangle className="size-4" />
-                적용은 되지만, 읽고 판단하세요
-              </p>
-              {plan.warnings.map((one) => (
-                <p key={one} className="text-xs text-amber-700 dark:text-amber-400">
-                  {one}
-                </p>
-              ))}
-            </div>
-          )}
-
-          {changed.length === 0 ? (
-            <p className="text-muted-foreground text-sm">바뀌는 것이 없습니다.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>무엇</TableHead>
-                  <TableHead>이름</TableHead>
-                  <TableHead>어떻게</TableHead>
-                  <TableHead>바뀌는 칸</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {changed.map((one) => (
-                  <TableRow key={`${one.kind}:${one.slug}`}>
-                    <TableCell>{KIND_LABELS[one.kind] ?? one.kind}</TableCell>
-                    <TableCell className="font-mono text-xs">{one.slug}</TableCell>
-                    <TableCell>{ACTION_LABELS[one.action] ?? one.action}</TableCell>
-                    <TableCell className="text-muted-foreground text-xs">
-                      {one.fields.join(', ') || '—'}
-                      {/* **파일에 없던 타입이 왜 바뀌나** — 인터페이스를 따라서다. 안 적으면
-                          보낸 사람은 자기가 그 타입을 건드린 줄 모른다. */}
-                      {one.via && (
-                        <span className="ml-2 rounded border border-sky-500/50 bg-sky-500/10 px-1.5">
-                          인터페이스 {one.via} 를 따라
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
+          <ImportPlanView plan={plan} />
         </section>
       )}
 

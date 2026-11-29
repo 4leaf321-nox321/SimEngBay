@@ -62,6 +62,8 @@ from app.modules.objects import routes as objects_routes
 from app.modules.objects import services as objects_services
 from app.modules.objects import watches as objects_watches
 from app.modules.ontology import profile as ontology_profile
+from app.modules.ontology import proposal_review as ontology_proposal_review
+from app.modules.ontology import proposal_routes as ontology_proposal_routes
 from app.modules.ontology import routes as ontology_routes
 from app.modules.rdf import routes as rdf_routes
 from app.modules.review import links as review_links
@@ -152,6 +154,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(coreapi_routes.router)
     # 메타모델과 그 객체. **도메인이 아니라 메커니즘이다**(ADR 0005) —
     # 도메인은 여전히 이 저장소에 없고, 여기 정의로 얹힌다.
+    # 정의 제안(ADR 0096) — 정의 라우터와 경로가 겹치지 않지만 먼저 둔다(`/ontology/{…}`).
+    router.include_router(ontology_proposal_routes.router)
     router.include_router(ontology_routes.router)
     # 문서(ADR 0053) — 객체 라우터보다 먼저(`/{type}/{id}/…` 의 넓은 경로에 먹히지 않게).
     router.include_router(objects_documents.router)
@@ -260,9 +264,12 @@ def _register_extensions() -> None:
         *objects_review.PROVIDERS,
         *objects_lineage_review.PROVIDERS,
         *objects_proposal_review.PROVIDERS,
+        *ontology_proposal_review.PROVIDERS,
         *review_links.PROVIDERS,
     ):
         review_registry.register(provider)
+    # **정의 제안**(ADR 0096) — 적용할 수 있는 사람(시스템 관리자)의 홈에 수를 띄운다.
+    extensions.register_maintenance(ontology_proposal_review.maintenance)
     # **제안된 관계**(ADR 0042) — AI · 규칙이 남긴 것을 아무도 안 열면 영영 제안으로 남는다.
     # 확정할 수 있는 사람의 홈에 수를 띄우고, 누르면 검토함의 그 종류로 간다.
     extensions.register_maintenance(objects_proposals.maintenance)
@@ -312,6 +319,9 @@ def _register_extensions() -> None:
     # 데이터를 넣는 것과 무게가 다르다 — 한 범위로 묶으면 「객체만 넣게」 하려던
     # 토큰이 타입까지 지울 수 있다.
     scopes.register_write_scope("/api/ontology", "ontology:write")
+    # **정의 제안은 객체 범위다**(ADR 0096) — 정의를 바꾸지 않고 쌓기만 한다. `ontology:write`
+    # 가 없는 사람의 AI 도 제안을 낸다. 적용은 시스템 관리자가 검토함(`/api/review`)에서.
+    scopes.register_write_scope("/api/ontology/proposals", "objects:write")
     scopes.register_write_scope("/api/objects", "objects:write")
     # 묶음은 객체를 쓴다. 정의가 들면 라우트가 ontology:write 를 더 묻는다.
     scopes.register_write_scope("/api/bundles", "objects:write")
@@ -341,11 +351,26 @@ def _register_extensions() -> None:
     # 거절하며, 질의는 메모리에 세운 사본 그래프에서 돌아 DB 를 바꿀 길이 없다. 안 열면 읽기
     # 토큰으로 들어온 AI(MCP `rdf_query`)가 여러 타입을 잇는 물음을 못 묻는다.
     scopes.register_read_only_post("/api/rdf/query")
+    # 바깥 SPARQL 도구의 창구(SPARQL 1.1 Protocol)도 같다 — 질의가 길면 POST 로 보낸다.
+    scopes.register_read_only_post("/api/rdf/sparql")
+    # **Cypher 도 읽기다** — 그래프 사본(Neo4j)에 읽기 세션(`READ_ACCESS`)으로 묻고,
+    # 계획(`EXPLAIN`)이 읽기가 아니면 거절하며 트랜잭션은 되돌린다(`graph/cypher.run`).
+    # SP 의 DB 는 안 만진다. 안 열면 토큰으로 들어온 AI(MCP `graph_query(action="query")`)
+    # 는 **어떤 범위로도** 못 물었다 — 등록 안 된 POST 라 AUTH-105.
+    scopes.register_read_only_post("/api/graph/cypher")
+    # 태그 묶음과 비슷한 기록(`POST /api/objects/{타입}/similar`) — 태그를 본문에 싣는 묻기다.
+    # 안 열면 `objects:write` 를 요구해, 읽기 토큰의 AI 는 「전에 비슷한 것」 을 못 찾았다.
+    scopes.register_read_only_post_pattern("/api/objects/*/similar")
     # **바깥 시스템에 주는 토큰은 코어만 읽는다.** `read` 를 주면 그 계정이 볼 수 있는 전부가
     # 나간다 — 연동 하나 때문에 사내 전체를 여는 일이 된다.
     scopes.register_read_scope("/api/core", coreapi_routes.SCOPE)
     # 동기화는 객체를 넣는 일이다 — 같은 범위. 소스 정의 자체는 시스템 관리자만.
     scopes.register_write_scope("/api/datasources", "objects:write")
+    # 그러나 **정의를 바꾸는 두 자리는 정의 범위다** — RA 보고서 기록 타입 만들기와 코어 구독
+    # (허브의 정의를 받아 적용 · 보류된 정의 변경 승인). 전에는 `objects:write` 만 받은 토큰이
+    # 이 길로 타입 · 칸을 만들었다(「객체만 넣게」 하려던 토큰).
+    scopes.register_write_scope("/api/datasources/ra-report-type", "ontology:write")
+    scopes.register_write_scope("/api/datasources/core-subscriptions", "ontology:write")
     # 지표 정의는 화면의 모양을 정하는 일이라 정의 범위다. 계획은 POST 지만 읽기다.
     scopes.register_write_scope("/api/metrics", "ontology:write")
     # 플랫폼의 자기소개 — 에이전트가 이 글로 어느 플랫폼에 물을지 고른다. 서버 화면의 다른 쓰기

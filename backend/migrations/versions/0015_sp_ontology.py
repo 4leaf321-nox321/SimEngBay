@@ -5,7 +5,8 @@
 `3196156` 의 마이그레이션을 끝까지(0106) 올린 DB 에서 **최종 정의를 그대로** 뽑아 박았다
 (`pg_get_functiondef` · `pg_get_triggerdef` · `pg_get_statisticsobjdef`, 2026-11-19). SP 는 그
 정의를 마이그레이션 여러 개에 걸쳐 고쳐 왔다(`object_refs_updated` 는 세 번) — 이 플랫폼은 한
-번에 최종 판으로 선다.
+번에 최종 판으로 선다. SP v0.4.111(`f530538`) 따라잡기(2026-11-29)에서 0107(정의 제안 표
+`ontology_proposals`)을 접었다 — 그 뒤로 SP 마이그레이션은 없다.
 
 - **pgvector 는 superuser 만 만든다**(SP ADR 0050) — 운영은 `deploy.sh` 가, 개발 PC 는
   `sudo ./scripts/dev_pgvector.sh` 가 먼저 만든다. 없으면 여기서 할 일을 말하며 멈춘다 — 그 표
@@ -1191,6 +1192,84 @@ def upgrade() -> None:
         "ontology_snapshots",
         ["taken_at"],
         unique=False,
+    )
+    # 정의 제안(SP 0107, ADR 0096) — v0.4.111 따라잡기에서 접었다. 스냅숏을 가리키므로 그 뒤에.
+    op.create_table(
+        "ontology_proposals",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("status", sa.String(length=16), server_default="proposed", nullable=False),
+        sa.Column(
+            "schema",
+            postgresql.JSONB(astext_type=sa.Text()),
+            server_default="{}",
+            nullable=False,
+        ),
+        sa.Column("source", sa.String(length=40), server_default="", nullable=False),
+        sa.Column(
+            "plan",
+            postgresql.JSONB(astext_type=sa.Text()),
+            server_default="{}",
+            nullable=False,
+        ),
+        sa.Column("fingerprint", sa.String(length=64), server_default="", nullable=False),
+        sa.Column(
+            "planned_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column("summary", sa.String(length=300), server_default="", nullable=False),
+        sa.Column("note", sa.Text(), server_default="", nullable=False),
+        sa.Column("origin_ref", sa.String(length=300), server_default="", nullable=False),
+        sa.Column("tool", sa.String(length=64), server_default="", nullable=False),
+        sa.Column("token_name", sa.String(length=120), server_default="", nullable=False),
+        sa.Column("proposed_by_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.Column("decided_by_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.Column("decided_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("decision_note", sa.String(length=500), server_default="", nullable=False),
+        sa.Column("snapshot_id", postgresql.UUID(as_uuid=True), nullable=True),
+        sa.CheckConstraint(
+            "status IN ('proposed', 'accepted', 'rejected', 'withdrawn')",
+            name=op.f("ck_ontology_proposals_status"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["decided_by_id"],
+            ["users.id"],
+            name=op.f("fk_ontology_proposals_decided_by_id_users"),
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["proposed_by_id"],
+            ["users.id"],
+            name=op.f("fk_ontology_proposals_proposed_by_id_users"),
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["snapshot_id"],
+            ["ontology_snapshots.id"],
+            name=op.f("fk_ontology_proposals_snapshot_id_ontology_snapshots"),
+            ondelete="SET NULL",
+        ),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_ontology_proposals")),
+    )
+    op.create_index(
+        "ix_ontology_proposals_by",
+        "ontology_proposals",
+        ["proposed_by_id", "status"],
+        unique=False,
+    )
+    op.create_index(
+        "ix_ontology_proposals_open",
+        "ontology_proposals",
+        ["created_at"],
+        unique=False,
+        postgresql_where=sa.text("status = 'proposed'"),
     )
     op.create_table(
         "platform_profile",
@@ -3174,6 +3253,14 @@ def downgrade() -> None:
     op.drop_table("review_decisions")
     op.drop_table("review_auto_rules")
     op.drop_table("platform_profile")
+    # 정의 제안(SP 0107) — 스냅숏을 가리키므로 먼저.
+    op.drop_index(
+        "ix_ontology_proposals_open",
+        table_name="ontology_proposals",
+        postgresql_where=sa.text("status = 'proposed'"),
+    )
+    op.drop_index("ix_ontology_proposals_by", table_name="ontology_proposals")
+    op.drop_table("ontology_proposals")
     op.drop_index(op.f("ix_ontology_snapshots_taken_at"), table_name="ontology_snapshots")
     op.drop_table("ontology_snapshots")
     op.drop_index("ix_objects_type_updated", table_name="objects")

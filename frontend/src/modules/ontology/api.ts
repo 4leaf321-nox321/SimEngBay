@@ -418,6 +418,21 @@ export interface ImportPlan {
   /** 하나라도 있으면 **아무것도 안 바꾼다.** */
   errors: string[]
   snapshot_id: string | null
+  /**
+   * 계획의 지문 — 미리 본 이 계획대로 적용하려면 적용 요청의 `expected_fingerprint` 로 그대로
+   * 보낸다. 그 사이 계획이 바뀌었으면 서버가 ONTOLOGY-0114 로 막는다(「미리 본 뒤 바뀜」).
+   */
+  fingerprint?: string
+}
+
+/**
+ * 속성 추가의 답 — 예전에 지운 같은 키의 속성이 남긴 값(남은 저장값)이 있으면 그 수와 경고를
+ * 함께 싣는다. 남은 값이 새 정의에 맞지 않으면 추가하지 않고 ONTOLOGY-0116 으로 막는다.
+ */
+export interface PropertyCreatedOut extends PropertyDef {
+  /** 남은 저장값이 있던 객체(지운 객체 포함) — 이 속성으로 다시 보인다. 상한(2만)을 넘으면 상한 + 1. */
+  revived: number
+  warnings: string[]
 }
 
 export interface Snapshot {
@@ -609,6 +624,117 @@ export interface DeletePlan {
   purge_deleted: number
 }
 
+/** 키 · slug 바꾸기의 계획 · 결과(ADR 0093) — 막는 것(`errors`)이 있으면 적용하지 않는다. */
+export interface RenameOut {
+  kind: 'property' | 'type'
+  slug: string
+  key: string | null
+  to: string
+  label: string
+  applied: boolean
+  /** 값을 옮길 객체 수(키) — 2만 건이 넘으면 작업으로. */
+  objects: number
+  /** 바뀌는 자리와 건수. */
+  places: { what: string; count: number }[]
+  /** 바꾸지 않는 바깥 자리 · 바꾼 뒤에도 깨지는 뷰 · 지표. */
+  warnings: string[]
+  errors: string[]
+  core_consumers: string[]
+  snapshot_id: string | null
+  /** 계획의 지문 — 요청 안에서 적용할 때 `expected_fingerprint` 로 그대로 보낸다(ONTOLOGY-0114). */
+  fingerprint?: string
+}
+
+/** 객체를 다른 타입으로 옮기기(ADR 0094)의 칸 대응 한 줄. */
+export interface MoveField {
+  source: string
+  label: string
+  target: string | null
+  /** `same` 대상의 같은 키 · `map` 다른 키 · `create` 대상에 새로 · `drop` 버림. */
+  action: 'same' | 'map' | 'create' | 'drop'
+  values: number
+  note: string
+  blocked: boolean
+}
+
+export interface MoveOut {
+  source: string
+  target: string
+  label: string
+  applied: boolean
+  objects: number
+  live: number
+  duplicates: number
+  fields: MoveField[]
+  places: { what: string; count: number }[]
+  warnings: string[]
+  errors: string[]
+  core_consumers: string[]
+  snapshot_id: string | null
+  moved: number
+  merged: number
+  /**
+   * 계획의 지문 — 칸 대응 · 버리는 값의 수 · 병합할 짝 · 경고를 담는다(옮길 객체 수는 안 담는다).
+   * 요청 안에서 적용할 때 `expected_fingerprint` 로 그대로 보낸다(ONTOLOGY-0114).
+   */
+  fingerprint?: string
+}
+
+export interface MoveRequest {
+  to: string
+  /** 원 키 → 대상 키(null 이면 버림). 적지 않은 키는 서버가 고른다. */
+  mapping: Record<string, string | null>
+  merge_duplicates: boolean
+  apply: boolean
+  accept_core: boolean
+  /** 미리 본 계획의 지문 — 주면 적용 직전 계획이 그것과 같을 때만 옮긴다(다르면 ONTOLOGY-0114). */
+  expected_fingerprint?: string
+}
+
+export interface RenameRequest {
+  to: string
+  apply: boolean
+  accept_core: boolean
+  /** 미리 본 계획의 지문 — 주면 적용 직전 계획이 그것과 같을 때만 바꾼다(다르면 ONTOLOGY-0114). */
+  expected_fingerprint?: string
+}
+
+/** 정의 점검의 한 줄 — 지우거나 묶을 **후보**(ADR 0092). 아무것도 안 바꾼다. */
+export interface CheckItem {
+  kind:
+    | 'unused_field'
+    | 'interface_candidate'
+    | 'field_mismatch'
+    | 'unused_option'
+    | 'empty_type'
+    | 'unused_relation'
+    | 'undescribed_core'
+  /** 타입 · 관계 종류의 slug — 인터페이스 후보 · 종류가 다른 같은 속성은 속성 키. */
+  slug: string
+  key: string | null
+  label: string
+  /** 왜 후보인가. */
+  reason: string
+  /** 다음 걸음(MCP 도구 이름으로) — 화면은 `action` 으로 미리 보기를 연다. */
+  next: string
+  types: string[]
+  count: number | null
+  /** 큰 타입의 표본 어림 — 표본에서 0건이어도 밖에 있을 수 있다. */
+  estimated: boolean
+  /** 원천이 잠근 정의 — 그 원천이 삭제하거나 잠금 해제 뒤에. */
+  managed_by: string
+  action: '' | 'delete_type' | 'delete_property' | 'delete_relation'
+}
+
+export interface OntologyCheck {
+  items: CheckItem[]
+  /** 종류마다 전체 수 — 종류마다 앞 100줄만 싣는다. */
+  counts: Record<string, number>
+  /** 종류 → 화면 이름. */
+  kinds: Record<string, string>
+  notes: string[]
+}
+
 export interface PropertyUsage {
   key: string
   label: string
@@ -634,6 +760,38 @@ export interface ResetPlan {
   confirm_phrase: string
   /** 초기화 직전에 남긴 정의. **정의는 여기서 되돌린다 — 데이터는 안 돌아온다.** */
   snapshot_id: string | null
+}
+
+/** 잠금을 푸는 정의의 종류 — API 의 경로 이름 그대로. */
+export type UnlockKind = 'types' | 'relation-types' | 'interfaces'
+
+/** 정의 제안(ADR 0096) — 적용 대신 쌓고, 시스템 관리자가 검토함에서 적용 · 거절한다. */
+export interface OntologyProposal {
+  id: string
+  status: 'proposed' | 'accepted' | 'rejected' | 'withdrawn'
+  status_label: string
+  /** 「타입 새로 2 · 속성 새로 12」. */
+  summary: string
+  source: string
+  /** 근거 — 왜 이 정의인가. */
+  note: string
+  origin_ref: string
+  /** MCP 도구 이름 — 화면에서 냈으면 빈 값. */
+  tool: string
+  token_name: string
+  proposed_by: string
+  created_at: string
+  planned_at: string
+  decided_by: string
+  decided_at: string | null
+  decision_note: string
+  snapshot_id: string | null
+  /** 마지막으로 센 계획 — 제안 때, 또는 「다시 셈」 때. */
+  plan: ImportPlan
+  fingerprint: string
+  created: boolean
+  replanned: boolean | null
+  review_link: string
 }
 
 export const ontologyApi = {
@@ -671,6 +829,26 @@ export const ontologyApi = {
   /** `purgeDeleted` — 지운 객체만 남은 타입이면 그것까지 영구 삭제함을 확인했다(ADR 0008). */
   removeType: (slug: string, purgeDeleted = false) =>
     api.delete<void>(`/ontology/types/${slug}${purgeDeleted ? '?purge_deleted=true' : ''}`),
+  /** 속성 키 변경(ADR 0093) — 값이 있는 객체가 많으면 적용이 ONTOLOGY-0105, 작업으로. */
+  renameKey: (slug: string, key: string, body: RenameRequest) =>
+    api.post<RenameOut>(`/ontology/types/${slug}/properties/${key}/rename-key`, body),
+  renameKeyJob: (slug: string, key: string, body: RenameRequest) =>
+    api.post<Job>(`/ontology/types/${slug}/properties/${key}/rename-key/job`, body),
+  /** 타입 slug 변경(ADR 0093). */
+  renameType: (slug: string, body: RenameRequest) =>
+    api.post<RenameOut>(`/ontology/types/${slug}/rename`, body),
+  /** 객체를 다른 타입으로 옮기기(ADR 0094) — 많으면 적용이 ONTOLOGY-0106, 작업으로. */
+  moveType: (slug: string, body: MoveRequest) =>
+    api.post<MoveOut>(`/ontology/types/${slug}/move`, body),
+  proposals: (status: OntologyProposal['status'] | 'all' = 'proposed') =>
+    api.get<OntologyProposal[]>(`/ontology/proposals?status=${status}`),
+  replanProposal: (id: string) => api.post<OntologyProposal>(`/ontology/proposals/${id}/replan`),
+  withdrawProposal: (id: string) =>
+    api.post<OntologyProposal>(`/ontology/proposals/${id}/withdraw`),
+  moveTypeJob: (slug: string, body: MoveRequest) =>
+    api.post<Job>(`/ontology/types/${slug}/move/job`, body),
+  /** 정의 점검 — 지우거나 묶을 후보(ADR 0092). 시스템 관리자. */
+  check: () => api.get<OntologyCheck>('/ontology/check'),
   deletePlan: (kind: DeletePlan['kind'], slug: string, key?: string) =>
     api.get<DeletePlan>(
       `/ontology/delete-plan?${new URLSearchParams({ kind, slug, ...(key ? { key } : {}) })}`,
@@ -683,10 +861,15 @@ export const ontologyApi = {
   updateRelationType: (slug: string, body: Record<string, unknown>) =>
     api.patch<RelationType>(`/ontology/relation-types/${slug}`, body),
   removeRelationType: (slug: string) => api.delete<void>(`/ontology/relation-types/${slug}`),
+  /** 원천 잠금을 푼다(ADR 0090) — 시스템 관리자. 원천이 같은 정의를 다시 보내면 다시 잠근다.
+   *  `was` 는 풀기 전의 원천(이미 풀려 있었으면 빈 값). */
+  unlock: (kind: UnlockKind, slug: string) =>
+    api.post<{ slug: string; was: string }>(`/ontology/${kind}/${slug}/unlock`),
 
   properties: (slug: string) => api.get<PropertyDef[]>(`/ontology/types/${slug}/properties`),
+  /** 남은 저장값이 다시 보이면 `revived` · `warnings` 로 말하고, 새 정의에 안 맞으면 ONTOLOGY-0116. */
   createProperty: (slug: string, body: Record<string, unknown>) =>
-    api.post<PropertyDef>(`/ontology/types/${slug}/properties`, body),
+    api.post<PropertyCreatedOut>(`/ontology/types/${slug}/properties`, body),
   updateProperty: (slug: string, key: string, body: Record<string, unknown>) =>
     api.patch<PropertyDef>(`/ontology/types/${slug}/properties/${key}`, body),
   /** **삭제 전에 무엇이 사라지는지.** 확인 창이 이것을 읽어 말한다. */
@@ -766,9 +949,19 @@ export const ontologyApi = {
       interface_slugs: interfaceSlugs,
     }),
 
-  /** **기본이 미리 보기다.** 적용은 의도를 적어야 일어난다. */
-  importSchema: (body: unknown, dryRun: boolean) =>
-    api.post<ImportPlan>(`/ontology/import?dry_run=${dryRun ? 'true' : 'false'}`, body),
+  /**
+   * **기본이 미리 보기다.** 적용은 의도를 적어야 일어난다. 적용에 `expectedFingerprint`(미리 본
+   * 계획의 `fingerprint`)를 주면 그 계획대로만 적용한다 — 그 사이 바뀌었으면 ONTOLOGY-0114,
+   * 값이 많은 종류 변경이 들었으면 ONTOLOGY-0115(작업으로).
+   */
+  importSchema: (body: unknown, dryRun: boolean, expectedFingerprint?: string) =>
+    api.post<ImportPlan>(
+      `/ontology/import?${new URLSearchParams({
+        dry_run: dryRun ? 'true' : 'false',
+        ...(!dryRun && expectedFingerprint ? { expected_fingerprint: expectedFingerprint } : {}),
+      })}`,
+      body,
+    ),
   /** CSV·JSON 데이터 파일에서 타입 정의를 추론 — 아무것도 안 바꾼다. */
   infer: (file: File) => {
     const form = new FormData()

@@ -12,15 +12,29 @@
  * **인터페이스의 공통 속성도 이 창이다**(ADR 0006) — 두 벌이면 위젯이 갈린다. 다른 점은 둘:
  * 공통 속성에는 타입마다 정하는 칸(유일 · 기본값 · 역방향 이름)이 없고, 타입 쪽에서 공통 속성을
  * 열면 **모양 칸이 잠기고 왜 잠겼는지 적힌다**(비활성만 시키면 버그로 읽힌다).
+ *
+ * **지운 키로 다시 만들면 남은 저장값이 다시 보인다** — 속성을 지워도 객체의 값은 남기 때문이다.
+ * 서버가 그 수를 `revived` · `warnings` 로 주면 창을 닫지 않고 「추가했습니다」 와 그 말을 읽게
+ * 하고, 남은 값이 새 정의에 맞지 않아 막으면(ONTOLOGY-0116) 무엇을 할지(맞는 종류로 만든 뒤
+ * 「종류 변경」 · 다른 키)를 오류 위에 적는다. 둘 다 창의 맨 위라 그 자리로 굴려 보인다 — 아래
+ * 칸을 채우다 「추가」 를 클릭한 사람 눈에는 맨 위가 안 보인다.
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { ontologyApi } from '@/modules/ontology/api'
 import { isDetached } from '@/modules/ontology/kinds'
 import { EnumOptionsPanel } from '@/modules/ontology/EnumOptionsPanel'
+import { RenameDialog } from '@/modules/ontology/RenameDialog'
 import { RetypeDialog, retypeChoices } from '@/modules/ontology/RetypeDialog'
-import type { DataType, ObjectInterface, ObjectType, PropertyDef } from '@/modules/ontology/api'
+import type {
+  DataType,
+  ObjectInterface,
+  ObjectType,
+  PropertyCreatedOut,
+  PropertyDef,
+} from '@/modules/ontology/api'
+import { ApiError } from '@/shared/api/client'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
@@ -119,6 +133,18 @@ export function PropertyEditDialog({
             ? '문서 속성은 본문이 문서 표에 있어 종류를 변경하지 않습니다.'
             : '파일 속성은 값이 첨부라 종류를 변경하지 않습니다.'
           : null
+  /** 키 변경을 못 하는 까닭(ADR 0093) — 공통 속성 · 원천 잠금 · 문서 · 파일, 인터페이스 쪽. */
+  const renameBlocked: string | null = !property
+    ? null
+    : isInterface
+      ? '공통 속성의 키는 지금은 변경하지 않습니다 — 구현 타입 전부의 저장값이 함께 바뀌어야 합니다.'
+      : locked
+        ? `인터페이스 ${boundTo} 의 공통 속성이라 키를 여기서 변경하지 않습니다.`
+        : owner.row.managed_by
+          ? `${owner.row.managed_by} 가 관리하는 정의라 여기서 변경하지 않습니다.`
+          : property.data_type === 'document' || property.data_type === 'file'
+            ? '문서 · 파일 속성의 키는 첨부 · 판 표가 쥐고 있어 변경하지 않습니다.'
+            : null
 
   const [key, setKey] = useState(property?.key ?? '')
   const [label, setLabel] = useState(property?.label ?? '')
@@ -146,9 +172,15 @@ export function PropertyEditDialog({
   const [inverseLabel, setInverseLabel] = useState(property?.inverse_label ?? '')
 
   const [error, setError] = useState<Error | null>(null)
+  /** 추가했고 남은 저장값이 다시 보인다 — 창을 닫지 않고 그 말을 읽게 한다. */
+  const [created, setCreated] = useState<Pick<PropertyCreatedOut, 'revived' | 'warnings'> | null>(
+    null,
+  )
+  const noticeRef = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [retyping, setRetyping] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   /** 바깥에 열린 타입이면 **누가 읽을 수 있는지** — 아무도 안 쓴다고 여기고 누르지 않게. */
   const [opened, setOpened] = useState<string[] | null>(null)
   const [usage, setUsage] = useState<number | null>(null)
@@ -213,16 +245,35 @@ export function PropertyEditDialog({
     setError(null)
     setSaving(true)
     try {
-      if (property) await calls.update(property.key, body())
-      else await calls.create(body())
+      if (property) {
+        await calls.update(property.key, body())
+        onChanged()
+        onClose()
+        return
+      }
+      const made: Partial<PropertyCreatedOut> | undefined = await calls.create(body())
       onChanged()
-      onClose()
+      // 예전에 지운 같은 키의 값이 다시 보인다 — 닫으면 그 말을 아무도 못 읽는다.
+      const warnings = made?.warnings ?? []
+      if (warnings.length > 0 || (made?.revived ?? 0) > 0) {
+        setCreated({ revived: made?.revived ?? 0, warnings })
+      } else {
+        onClose()
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setSaving(false)
     }
   }
+
+  /** 남은 저장값이 새 정의에 맞지 않아 추가하지 않았다(ONTOLOGY-0116). */
+  const leftoverRefused = error instanceof ApiError && error.code.endsWith('ONTOLOGY-0116')
+
+  // 알림은 창의 맨 위다 — 아래 칸을 채우다 「추가」 를 클릭했으면 그 자리가 안 보인다.
+  useEffect(() => {
+    if (error || created) noticeRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [error, created])
 
   return (
     <>
@@ -239,7 +290,28 @@ export function PropertyEditDialog({
           </DialogHeader>
 
           <div className="space-y-4">
-            {error && <ErrorNotice error={error} />}
+            <div ref={noticeRef} className="space-y-2 empty:hidden">
+              {created && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-sm">
+                  <p className="font-medium">
+                    속성을 추가했습니다
+                    {created.revived > 0 && ' — 남은 저장값이 다시 보입니다'}
+                  </p>
+                  <ul className="text-muted-foreground mt-1 list-disc space-y-0.5 pl-5">
+                    {created.warnings.map((one) => (
+                      <li key={one}>{one}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {leftoverRefused && (
+                <p className="text-destructive text-sm font-medium">
+                  같은 키에 남은 저장값이 새 정의에 맞지 않아 추가하지 않았습니다 — 저장값에 맞는
+                  종류로 추가한 뒤 「종류 변경」 으로 변경하거나, 다른 키를 입력하세요.
+                </p>
+              )}
+              {error && <ErrorNotice error={error} />}
+            </div>
             {locked && (
               <p className="rounded-md border border-sky-500/40 bg-sky-500/5 p-2 text-sm">
                 인터페이스 <b className="font-mono">{boundTo}</b> 의 <b>공통 속성</b>입니다 — 종류 ·
@@ -266,15 +338,31 @@ export function PropertyEditDialog({
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="prop-key">키</Label>
-                    <Input
-                      id="prop-key"
-                      value={key}
-                      readOnly={editing}
-                      disabled={editing}
-                      placeholder="vendor"
-                      className="font-mono"
-                      onChange={(event) => setKey(event.target.value)}
-                    />
+                    <div className="flex gap-2">
+                      <Input
+                        id="prop-key"
+                        value={key}
+                        readOnly={editing}
+                        disabled={editing}
+                        placeholder="vendor"
+                        className="font-mono"
+                        onChange={(event) => setKey(event.target.value)}
+                      />
+                      {editing && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={Boolean(renameBlocked)}
+                          title={renameBlocked ?? undefined}
+                          onClick={() => setRenaming(true)}
+                        >
+                          키 변경
+                        </Button>
+                      )}
+                    </div>
+                    {editing && renameBlocked && (
+                      <p className="text-muted-foreground text-xs">{renameBlocked}</p>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="prop-label">이름</Label>
@@ -639,18 +727,37 @@ export function PropertyEditDialog({
             ) : (
               <span />
             )}
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={onClose} disabled={saving}>
-                취소
-              </Button>
-              <Button onClick={save} disabled={saving || !key.trim() || !label.trim()}>
-                {editing ? '저장' : '추가'}
-              </Button>
-            </div>
+            {created ? (
+              // 이미 추가했다 — 「추가」 를 다시 클릭하면 같은 키로 한 번 더 만들려 한다.
+              <Button onClick={onClose}>닫기</Button>
+            ) : (
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={onClose} disabled={saving}>
+                  취소
+                </Button>
+                <Button onClick={save} disabled={saving || !key.trim() || !label.trim()}>
+                  {editing ? '저장' : '추가'}
+                </Button>
+              </div>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
+      {renaming && property && (
+        <RenameDialog
+          kind="property"
+          slug={owner.row.slug}
+          propertyKey={property.key}
+          label={`${owner.row.label} · ${property.label}`}
+          onDone={() => {
+            // 이 창이 들고 있는 정의는 옛 키다 — 「저장」 을 누르면 옛 키로 보낸다.
+            onChanged()
+            onClose()
+          }}
+          onClose={() => setRenaming(false)}
+        />
+      )}
       {retyping && property && (
         <RetypeDialog
           owner={owner}

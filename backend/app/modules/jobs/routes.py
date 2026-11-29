@@ -52,6 +52,7 @@ def _out(db: Session, row: Job, result: Any = _FULL) -> JobOut:
     목록을 비운 요약(`result`)을 따로 넘긴다."""
     spec = kinds.get(row.kind)
     who = db.get(User, row.requested_by_id) if row.requested_by_id else None
+    child = services.apply_child(db, row.id) if row.status == "done" else None
     workspace = db.get(Workspace, row.workspace_id) if row.workspace_id else None
     input_name = (
         db.scalar(select(JobFile.name).where(JobFile.id == row.input_file_id))
@@ -68,11 +69,8 @@ def _out(db: Session, row: Job, result: Any = _FULL) -> JobOut:
         result=services.trim_rows(row.result) if result is _FULL else result,
         error=row.error,
         parent_id=row.parent_id,
-        applied_by=(
-            child.id
-            if row.status == "done" and (child := services.apply_child(db, row.id)) is not None
-            else None
-        ),
+        applied_by=child.id if child is not None else None,
+        applied_status=child.status if child is not None else None,
         input_file_name=input_name,
         has_output=row.output_file_id is not None,
         requested_by_name=who.display_name if who else None,
@@ -206,7 +204,9 @@ def create_job(
         # 워커가 돌릴 때도 다시 보지만(`services.run`), 넣는 순간에 거절해야 사람이 몇 분 뒤가
         # 아니라 지금 안다.
         raise Forbidden(code("JOBS", 24), f"{spec.label}은(는) 시스템 관리자만 돌립니다.")
-    reserved = sorted(key for key in ("apply", "needs_scope") if key in parsed)
+    reserved = sorted(
+        key for key in ("apply", "needs_scope", "human_only", "by_token") if key in parsed
+    )
     if reserved:
         # 계획 없이 곧장 적용하는 길을 막는다 — 적용은 계획을 본 뒤 `/{id}/apply` 로만.
         raise AppError(
@@ -242,9 +242,34 @@ def list_jobs(
 
 @router.get("/{job_id}", response_model=JobOut)
 def get_job(
-    job_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)
+    job_id: uuid.UUID,
+    rows: int | None = Query(
+        default=None,
+        ge=0,
+        le=500,
+        description="결과 안의 줄 목록(`rows`)마다 싣는 줄 수 — 문제 줄(오류 · 못 찾음)을 "
+        "앞세운다. 0 이면 줄 없이 요약(수 · 오류 · 경고)만. 뺀 수는 `rows_omitted`. 묶음 "
+        "계획은 타입마다 줄 목록이 있어 다 실으면 백만 자를 넘는다 — AI(MCP)는 작게 받는다",
+    ),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
 ) -> JobOut:
-    return _out(db, services.get_visible(db, user, job_id))
+    row = services.get_visible(db, user, job_id)
+    keep = services.ROWS_SHOWN if rows is None else min(rows, services.ROWS_SHOWN)
+    return _out(db, row, services.trim_rows(row.result, keep))
+
+
+def _from_token(request: Request) -> bool:
+    """토큰이 보낸 요청인가 — 사람 세션에는 범위가 없다."""
+    return getattr(request.state, "token_scopes", None) is not None
+
+
+#: **그 일 자체가 사람만 적용하는** 작업 종류 — 인자의 `human_only` 와 함께 본다. 인자만 보면
+#: 그 표지가 생기기 전(v0.4.107 전)에 세운 계획은 토큰으로 적용됐다(2026-11-27 점검). 부서 자료
+#: 이동(`workspaces.services.REASSIGN_KIND` — jobs 가 workspaces 를 import 하지 않게 이름만
+#: 적는다). 정의 제안의 적용은 검토함 작업(`review_*`)으로 가는데, 그 작업은 사람만 정하는
+#: 종류가 아닌 줄도 싣는다 — 그쪽은 `by_token` 으로 줄마다 막는다(`review.services`).
+HUMAN_ONLY_KINDS = frozenset({"workspace_reassign"})
 
 
 def _require_apply_scope(request: Request, plan_job: Job) -> None:
@@ -255,6 +280,19 @@ def _require_apply_scope(request: Request, plan_job: Job) -> None:
     """
     needed = (plan_job.params or {}).get("needs_scope")
     granted: list[str] | None = getattr(request.state, "token_scopes", None)
+    human_only = (
+        bool((plan_job.params or {}).get("human_only")) or plan_job.kind in HUMAN_ONLY_KINDS
+    )
+    if human_only and granted is not None:
+        # **사람만 적용하는 계획** — 토큰으로는 계획을 세울 길도 없는 일(부서 자료 통째
+        # 옮기기). 전에는 `needs_scope` 가 없어 `objects:write` 토큰이 남이 세운 계획을
+        # 적용했다.
+        raise AppError(
+            code("JOBS", 31),
+            "이 작업의 적용은 사람이 화면에서 합니다 — 토큰(AI · 스크립트)으로는 하지 "
+            "않습니다.",
+            status=403,
+        )
     if needed and granted is not None and needed not in granted:
         raise AppError(
             code("JOBS", 18),
@@ -282,7 +320,7 @@ def apply_many(
         try:
             plan_job = services.get_visible(db, user, job_id)
             _require_apply_scope(request, plan_job)
-            made = services.make_apply(db, user, plan_job)
+            made = services.make_apply(db, user, plan_job, by_token=_from_token(request))
             db.commit()
             db.refresh(made)
             out.append(
@@ -336,7 +374,7 @@ def apply_job(
     """계획을 본 뒤 **사람이 누르는 자리.** 같은 파일 · 같은 지문으로 적용 작업을 만든다."""
     plan_job = services.get_visible(db, user, job_id)
     _require_apply_scope(request, plan_job)
-    job = services.make_apply(db, user, plan_job)
+    job = services.make_apply(db, user, plan_job, by_token=_from_token(request))
     db.commit()
     db.refresh(job)
     return _out(db, job)

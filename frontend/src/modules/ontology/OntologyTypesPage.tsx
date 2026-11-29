@@ -14,6 +14,7 @@ import { Eye, Settings2 } from 'lucide-react'
 import { PropertyEditor } from '@/modules/ontology/PropertyEditor'
 import { TypeEditDialog } from '@/modules/ontology/TypeEditDialog'
 import { TypeExamples } from '@/modules/ontology/TypeExamples'
+import { ManagedBadge } from '@/modules/ontology/ManagedBadge'
 import { useOntology } from '@/modules/ontology/OntologyLayout'
 import { ontologyApi } from '@/modules/ontology/api'
 import { EmptyState } from '@/shared/components/EmptyState'
@@ -127,7 +128,13 @@ export default function OntologyTypesPage() {
                         <span className="text-muted-foreground ml-2 text-xs">비활성</span>
                       )}
                       {row.managed_by && (
-                        <span className="ml-2 rounded border px-1.5 text-xs">허브 관리</span>
+                        <ManagedBadge
+                          kind="types"
+                          slug={row.slug}
+                          label={row.label}
+                          owner={row.managed_by}
+                          onUnlocked={reload}
+                        />
                       )}
                       {/* 기록은 검색 · 상세 · 그래프에서 다르게 선다(ADR 0011) — 목록에서 보여야
                           「왜 검색에 안 나오지」 를 여기서 푼다. */}
@@ -248,6 +255,7 @@ export default function OntologyTypesPage() {
           interfaces={schema?.interfaces ?? []}
           relationTypes={schema?.relation_types ?? []}
           systemSources={schema?.system_sources ?? []}
+          types={schema?.types ?? []}
           onClose={() => setEditing(null)}
           onChanged={reload}
         />
@@ -356,8 +364,8 @@ function NewTypeForm({
         타입 생성
       </Button>
       <p className="text-muted-foreground w-full text-xs">
-        slug 는 <b>나중에 바꿀 수 없습니다</b> — 주소(
-        <code>/o/&lt;slug&gt;</code>)와 관계·MCP 도구 이름이 여기 물립니다. <b>기록</b>(시장 서비스
+        slug 는 주소(<code>/o/&lt;slug&gt;</code>)와 관계·MCP 인자가 여기 물립니다 — 나중에는 타입
+        수정 창의 <b>「slug 변경」</b> 으로 바뀌는 자리를 보고 변경합니다. <b>기록</b>(시장 서비스
         건 · 시험 결과처럼 축을 가리키며 쌓이는 것)은 통합 검색에서 건수로, 축의 상세 · 그래프에서는
         「가리키는 기록」 의 수로 섭니다.
       </p>

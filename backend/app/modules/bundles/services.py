@@ -26,22 +26,27 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import engine
 from app.modules.accounts.models import User
 from app.modules.bundles import journal
 from app.modules.bundles import tombstones as graves
-from app.modules.bundles.schemas import BatchOut, BundleIn, BundleOut
-from app.modules.objects import bulk
+from app.modules.bundles.schemas import BatchOut, BundleIn, BundleOut, DocumentPlanOut
+from app.modules.objects import access, bulk
+from app.modules.objects import documents as object_documents
+from app.modules.objects.models import ObjectDocument, ObjectInstance
 from app.modules.objects.schemas import ImportPlanOut as RowsPlanOut
 from app.modules.objects.schemas import ImportRowOut
-from app.modules.ontology import importer
+from app.modules.objects.services import properties_of
+from app.modules.ontology import importer, managed, planview, similar
 from app.modules.ontology.models import ObjectType
 from app.modules.ontology.schemas import ChangeOut
 from app.modules.ontology.schemas import ImportPlanOut as SchemaPlanOut
+from app.modules.workspaces.models import Workspace
 from app.shared import audit, events
 from app.shared.errors import AppError, code
 from app.shared.permissions import resolve_owner_workspace
@@ -58,6 +63,22 @@ class Batch:
         return not self.error and self.plan is not None and self.plan.ok
 
 
+#: 묶음이 쓴 문서 판의 「어디서」 — 판 목록에서 사람이 쓴 판과 가른다.
+BUNDLE_VIA = "묶음 가져오기"
+
+
+@dataclass
+class DocumentPlan:
+    type_slug: str
+    key: str
+    property: str
+    action: str
+    chars: int
+    digest: str
+    message: str = ""
+    workspace_slug: str = ""
+
+
 @dataclass
 class Outcome:
     ontology: importer.Plan | None = None
@@ -65,6 +86,7 @@ class Outcome:
     relations: list[Batch] = field(default_factory=list)
     tombstones: bulk.Plan | None = None
     """허브에서 사라진 것 — 사용 중지 · 합치기 · 끊기."""
+    documents: list[DocumentPlan] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     snapshot_id: uuid.UUID | None = None
     run_id: uuid.UUID | None = None
@@ -76,6 +98,8 @@ class Outcome:
         if self.errors or (self.ontology is not None and self.ontology.errors):
             return False
         if self.tombstones is not None and not self.tombstones.ok:
+            return False
+        if any(one.action == "error" for one in self.documents):
             return False
         return all(one.ok for one in [*self.objects, *self.relations])
 
@@ -99,6 +123,8 @@ class Outcome:
         for action, count in (self.tombstones.counts if self.tombstones else {}).items():
             if count:
                 out[f"tombstones_{action}"] = count
+        for doc in self.documents:
+            out[f"documents_{doc.action}"] = out.get(f"documents_{doc.action}", 0) + 1
         return out
 
 
@@ -110,6 +136,7 @@ def run(
     on_progress: bulk.Progress = None,
     before_commit: Callable[[Outcome], None] | None = None,
     commit_check: Callable[[Session], None] | None = None,
+    keep_reserved: bool = False,
 ) -> Outcome:
     """미리 보기(`apply` 거짓)는 늘 롤백, 적용은 **전부 괜찮을 때만** 커밋.
 
@@ -141,7 +168,15 @@ def run(
                 label=_label_of(bundle),
                 origin=bundle.origin.model_dump() if bundle.origin else None,
             )
-        _stages(db, user, bundle, outcome, max_rows=max_rows, on_progress=on_progress)
+        _stages(
+            db,
+            user,
+            bundle,
+            outcome,
+            max_rows=max_rows,
+            on_progress=on_progress,
+            keep_reserved=keep_reserved,
+        )
         if bundle.apply and outcome.ok and before_commit is not None:
             before_commit(outcome)
         if bundle.apply and outcome.ok:
@@ -241,6 +276,7 @@ def _stages(
     *,
     max_rows: int = bulk.MAX_ROWS,
     on_progress: bulk.Progress = None,
+    keep_reserved: bool = False,
 ) -> None:
     if bundle.source and not user.is_system_admin:
         out.errors.append(
@@ -259,7 +295,12 @@ def _stages(
             out.snapshot_id = importer.take_snapshot(db, user, reason="묶음 가져오기").id
         try:
             planned = importer.apply(
-                db, bundle.ontology, source=bundle.source, actor=user, reason="묶음 가져오기"
+                db,
+                bundle.ontology,
+                source=bundle.source,
+                actor=user,
+                reason="묶음 가져오기",
+                keep_reserved=keep_reserved,
             )
         except ValueError as caught:
             out.errors.append(f"정의: {caught}")
@@ -270,6 +311,10 @@ def _stages(
             out.errors.append(f"정의: {caught.message}")
             return
         out.ontology = planned
+        if not bundle.apply:
+            # **미리 보기는 비슷한 정의를 함께 말한다**(ADR 0091) — 정의 가져오기와 같다.
+            found = similar.check(db, bundle.ontology, planned.changes)
+            planned.warnings.extend(found.lines())
         if planned.errors:
             # **정의가 안 서면 객체를 맞춰 볼 수 없다** — 거기서 멈추고 정의의 오류를 보인다.
             return
@@ -381,6 +426,9 @@ def _stages(
             continue
         out.relations.append(Batch(links.type_slug, planned_links))
 
+    if bundle.documents:
+        _documents(db, user, bundle, out, types, light=light, pending=pending)
+
     if bundle.tombstones is not None and (
         bundle.tombstones.objects or bundle.tombstones.relations
     ):
@@ -398,6 +446,127 @@ def _stages(
         out.tombstones = graves.run(
             db, user, bundle.tombstones, source=bundle.source, apply=True
         )
+
+
+def _documents(
+    db: Session,
+    user: User,
+    bundle: BundleIn,
+    out: Outcome,
+    types: dict[str, ObjectType],
+    *,
+    light: bool,
+    pending: dict[str, set[str]] | None,
+) -> None:
+    """**문서 본문을 쓴다**(ADR 0053) — 객체 · 관계 단계 뒤라 이 묶음이 만든 객체에도 쓴다.
+    미리 보기도 쓴다(바깥이 롤백한다 — 적용과 같은 판정). 가벼운 미리 보기는 쓰지 않고, 이
+    묶음이 만들 객체는 `pending` 이다. 권한은 화면의 문서 수정과 같다(그 객체를 고칠 수 있는
+    사람 · 원천 잠금)."""
+    defs: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, str, str, str]] = set()
+    spaces: dict[str, uuid.UUID | None] = {}
+    # 객체 단계(COPY)가 적은 「고친 때」 와 같은 시각 — 묶음 되돌리기가 이 묶음이 만든 객체를
+    # 「그 뒤에 고쳐졌다」 로 보지 않게(ADR 0097 보강).
+    touched_at = db.scalar(select(func.now()))
+    for doc in bundle.documents:
+        body = doc.body.replace("\r\n", "\n")
+        plan = DocumentPlan(
+            doc.type_slug,
+            doc.key,
+            doc.property,
+            "error",
+            len(body),
+            hashlib.sha256(body.encode("utf-8")).hexdigest()[:16],
+            workspace_slug=doc.workspace_slug or "",
+        )
+        out.documents.append(plan)
+        mark = (doc.type_slug, doc.workspace_slug or "", doc.key, doc.property)
+        if mark in seen:
+            # 같은 칸에 본문 둘 — 어느 것이 남을지 모른다. 전에는 둘째가 아직 안 내린 첫째를 못
+            # 봐 같은 판을 두 번 넣어 작업 전체가 DB 오류로 죽었다.
+            plan.message = (
+                "같은 객체 · 문서 칸의 본문이 이 묶음에 또 있습니다 — 하나만 보냅니다"
+            )
+            continue
+        seen.add(mark)
+        object_type = types.get(doc.type_slug)
+        if object_type is None:
+            plan.message = f"타입을 찾을 수 없습니다: {doc.type_slug}"
+            continue
+        if doc.type_slug not in defs:
+            defs[doc.type_slug] = {one.key: one for one in properties_of(db, object_type.id)}
+        definition = defs[doc.type_slug].get(doc.property)
+        if definition is None or definition.data_type != "document":
+            plan.message = f"{doc.type_slug} 에 문서 칸 {doc.property!r} 이 없습니다"
+            continue
+        refused = managed.objects_refusal(
+            object_type, source=bundle.source or "", what="문서를 고치지"
+        )
+        if refused:
+            plan.message = refused
+            continue
+        where: list[Any] = [
+            ObjectInstance.type_id == object_type.id,
+            ObjectInstance.key == doc.key,
+            ObjectInstance.deleted_at.is_(None),
+        ]
+        if object_type.key_scope == "workspace" and doc.workspace_slug:
+            # 범위가 부서면 **그 부서 안에서만** 같은 식별자다(객체 단계와 같다).
+            if doc.workspace_slug not in spaces:
+                spaces[doc.workspace_slug] = db.scalar(
+                    select(Workspace.id).where(Workspace.slug == doc.workspace_slug)
+                )
+            space = spaces[doc.workspace_slug]
+            if space is None:
+                plan.message = f"부서를 찾을 수 없습니다: {doc.workspace_slug}"
+                continue
+            where.append(ObjectInstance.owner_workspace_id == space)
+        rows = list(db.scalars(select(ObjectInstance).where(*where).limit(2)))
+        if len(rows) > 1:
+            plan.message = (
+                f"식별자 {doc.key} 인 {doc.type_slug} 가 부서 여럿에 있습니다 — "
+                "workspace_slug 로 어느 부서의 것인지 적어 주세요"
+            )
+            continue
+        row = rows[0] if rows else None
+        if row is None:
+            if light and doc.key in (pending or {}).get(doc.type_slug, set()):
+                plan.action = "pending"
+                plan.message = "이 묶음이 만들 객체 — 적용할 때 씁니다"
+            else:
+                plan.message = f"객체를 찾을 수 없습니다: {doc.type_slug} {doc.key}"
+            continue
+        try:
+            access.require_edit(db, user, object_type, row, code_value=code("BUNDLES", 35))
+        except AppError as denied:
+            plan.message = denied.message
+            continue
+        found = db.scalar(
+            select(ObjectDocument).where(
+                ObjectDocument.object_id == row.id, ObjectDocument.key == doc.property
+            )
+        )
+        if found is not None and found.body == body:
+            plan.action = "unchanged"
+            continue
+        plan.action = "create" if found is None else "update"
+        if light:
+            continue
+        object_documents.write_body(
+            db,
+            user,
+            row,
+            doc.property,
+            body,
+            note=doc.note or f"묶음 가져오기 — {_label_of(bundle)}",
+            found=found,
+            # 묶음은 작업(워커)이 쓴다 — 요청의 토큰이 없고, 화면에서 사람이 적용하기도 한다.
+            # 누가 적용했는지는 묶음의 판(`run_id`)이 남긴다.
+            via=BUNDLE_VIA,
+            touched_at=touched_at,
+        )
+        # 세션은 저절로 내리지 않는다 — 다음 줄의 질의가 이 판 · 언급을 보게 바로 내린다.
+        db.flush()
 
 
 def _staged(on_progress: bulk.Progress, prefix: str) -> bulk.Progress:
@@ -429,6 +598,18 @@ def outcome_out(outcome: Outcome) -> BundleOut:
             if outcome.tombstones is not None
             else None
         ),
+        documents=[
+            DocumentPlanOut(
+                type_slug=one.type_slug,
+                workspace_slug=one.workspace_slug or None,
+                key=one.key,
+                property=one.property,
+                action=one.action,  # type: ignore[arg-type]
+                chars=one.chars,
+                message=one.message,
+            )
+            for one in outcome.documents
+        ],
         errors=outcome.errors,
         snapshot_id=outcome.snapshot_id,
         run_id=outcome.run_id,
@@ -437,8 +618,14 @@ def outcome_out(outcome: Outcome) -> BundleOut:
 
 
 def fingerprint(outcome: Outcome) -> str:
-    """미리 본 결과와 적용 직전 결과가 **같은 계획**인지. id · 스냅샷은 뺀다."""
-    body = {
+    """미리 본 결과와 적용 직전 결과가 **같은 계획**인지. id · 스냅샷은 뺀다.
+
+    정의 쪽은 바뀌는 것(종류 · 이름 · 어떻게 · 칸)에 더해 **잃는 값의 수**를 본다
+    (`planview.losses` — 종류 변경의 「N개 비움」 · 시각을 버리는 값 …, 정의 제안과 같은 규칙,
+    ADR 0101). 전에는 바뀌는 것만 봐, 1개를 비우는 계획 작업을 읽고 고른 적용(키트의
+    `run_apply` 포함)이 그 사이 값이 늘어 1만 2천 개를 비우는 적용에도 그대로 통했다. 잃는
+    것이 없는 묶음의 지문은 예전과 같다."""
+    body: dict[str, Any] = {
         "ontology": [
             (c.kind, c.slug, c.action, sorted(c.fields))
             for c in (outcome.ontology.changes if outcome.ontology else [])
@@ -469,8 +656,24 @@ def fingerprint(outcome: Outcome) -> str:
             (r.row, r.action, r.label, r.message)
             for r in (outcome.tombstones.rows if outcome.tombstones else [])
         ],
+        # 본문의 지문까지 — 미리 본 뒤 본문이 바뀌면 다른 계획이다.
+        "documents": [
+            (
+                one.type_slug,
+                one.workspace_slug,
+                one.key,
+                one.property,
+                one.action,
+                one.digest,
+                one.message,
+            )
+            for one in outcome.documents
+        ],
         "errors": outcome.errors,
     }
+    lost = planview.losses_in(outcome.ontology.warnings) if outcome.ontology else []
+    if lost:
+        body["ontology_losses"] = lost
     raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

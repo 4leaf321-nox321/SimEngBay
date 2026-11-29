@@ -427,6 +427,48 @@ def test_SPARQL_은_표기를_바꿔도_바깥을_부르지_않는다(
     assert called == []
 
 
+def test_SPARQL_차단어는_글자_IRI_주석_안에서는_막지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """차단어(`drop` · `load` …)를 질의 전체에서 찾던 때는 `CONTAINS(STR(?l), "Drop")` ·
+    이름 `"Load case 1"@ko` · IRI 마디 `/load/` 같은 **읽기**가 409 로 막혔다(2026-11-28).
+    글자 · IRI · 주석을 지운 뒤에 찾는다 — 쓰기 · 바깥 호출은 그대로 막힌다."""
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_object(client, admin, part, key="L-1", label="Load case 1")
+    _make_object(client, admin, part, key="D-1", label="Drop 시험")
+
+    def ask(text: str) -> Any:
+        got = client.post(
+            "/api/rdf/query", json={"query": text, "types": [part]}, headers=admin.headers
+        )
+        return got.status_code, got.json()
+
+    status, body = ask(
+        f"SELECT ?k WHERE {{ ?x a sp:{part} ; rdfs:label ?l ; dcterms:identifier ?k "
+        'FILTER(CONTAINS(STR(?l), "Drop")) }'
+    )
+    assert status == 200, body
+    assert [row["k"] for row in body["rows"]] == ["D-1"]
+    status, body = ask(
+        f'SELECT ?k WHERE {{ ?x a sp:{part} ; rdfs:label "Load case 1"@ko ; '
+        "dcterms:identifier ?k }  # with a comment: delete"
+    )
+    assert status == 200, body
+    assert [row["k"] for row in body["rows"]] == ["L-1"]
+    status, body = ask("SELECT ?x WHERE { ?x <http://example.org/load/drop> ?o }")
+    assert status == 200, body
+    assert body["rows"] == []
+
+    for refused in (
+        "SELECT * WHERE { SERVICE <http://example.org/load/> { ?s ?p ?o } }",
+        "INSERT { ?s ?p 1 } WHERE { SELECT ?s ?p WHERE { ?s ?p ?o } }",
+        'SELECT * WHERE { ?s ?p "load" } LOAD <http://example.org/x>',
+    ):
+        status, body = ask(refused)
+        assert status == 409, refused
+        assert body["error"]["code"] == code("RDF", 2), refused
+
+
 def test_SPARQL_그래프는_범위_밖_기록이_늘어도_다시_세우지_않고_범위_안이_바뀌면_다시_세운다(
     client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,3 +563,71 @@ def test_SPARQL_의_걸린_시간은_줄을_꺼내는_데까지_잰다(
     body = asked.json()
     assert body["truncated"] is True and len(body["rows"]) == 2000
     assert body["elapsed_ms"] >= 1
+
+
+def test_관계의_칸이_선의_진술로_나가고_0건이면_까닭을_짐작한다(
+    client: TestClient, admin: Signed
+) -> None:
+    """적용 뒤 값 대조가 안 됐다 — 관계의 칸이 RDF 에 없었다. 꼬리표 없는 글자로 견주면 오류
+    없이 0건이었다(값은 "…"@ko) — 0건이면 까닭을 짐작해 말한다."""
+    from tests.api.test_edge_fields import _bom_kind
+    from tests.api.test_ontology import _link
+
+    product = _make_type(client, admin, label="제품", key_policy="optional")
+    part = _make_type(client, admin, label="부품", key_policy="optional")
+    _make_property(
+        client, admin, part, key="grade", label="등급", data_type="enum", enum_options=["A"]
+    )
+    kind = _bom_kind(client, admin, product, part)
+    p1 = _make_object(client, admin, product, label="제품1", key="P-1")
+    x = _make_object(client, admin, part, label="볼트", key="X-1", properties={"grade": "A"})
+    made = _link(
+        client,
+        admin,
+        product,
+        p1["id"],
+        kind,
+        x["id"],
+        properties={"qty": 4, "opts": ["A", "B"], "memo": "주"},
+    )
+    assert made.status_code == 201, made.text
+
+    def ask(body: str) -> dict[str, Any]:
+        got = client.post(
+            "/api/rdf/query",
+            json={
+                "query": "PREFIX sp: <http://testserver/ns#> "
+                "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> "
+                "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> " + body,
+                "types": [product, part],
+            },
+            headers=admin.headers,
+        )
+        assert got.status_code == 200, got.text
+        return dict(got.json())
+
+    found = ask(
+        f"SELECT ?qty ?opt WHERE {{ ?st a rdf:Statement ; rdf:predicate sp:rel.{kind} ; "
+        f"sp:rel.{kind}-qty ?qty ; sp:rel.{kind}-opts ?opt }}"
+    )
+    assert sorted(row["opt"] for row in found["rows"]) == ["A", "B"], found
+    assert {str(row["qty"]) for row in found["rows"]} == {"4"}
+    assert found["notes"] == []
+
+    # 고를 값은 꼬리표 없는 글자로 맞는다(rdflib 은 "A"^^xsd:string 과 "A" 를 갈랐다).
+    graded = ask(f'SELECT ?s WHERE {{ VALUES ?g {{ "A" }} ?s sp:{part}.grade ?g }}')
+    assert len(graded["rows"]) == 1, graded
+    # 이름은 "…"@ko — 꼬리표 없이 견주면 0건이고, 까닭을 짐작해 말한다. VALUES 의 자리와 무관.
+    for body in (
+        'SELECT ?s WHERE { VALUES ?l { "볼트" } ?s rdfs:label ?l }',
+        'SELECT ?s WHERE { ?s rdfs:label ?l VALUES ?l { "볼트" } }',
+        'SELECT ?s WHERE { ?s rdfs:label ?l FILTER(?l = "볼트") }',
+    ):
+        empty = ask(body)
+        assert empty["rows"] == [] and any("@ko" in one for one in empty["notes"]), empty
+    tagged = ask('SELECT ?s WHERE { VALUES ?l { "볼트"@ko } ?s rdfs:label ?l }')
+    assert len(tagged["rows"]) == 1 and tagged["notes"] == []
+    fine = ask('SELECT ?s WHERE { ?s rdfs:label ?l FILTER(STR(?l) = "없는이름") }')
+    assert fine["rows"] == [] and fine["notes"] == [], "STR() 로 견준 것은 맞는 꼴이다"
+    wrong = ask("SELECT ?s WHERE { ?s sp:key ?k }")
+    assert any("sp:key" in one or "ns#key" in one for one in wrong["notes"]), wrong

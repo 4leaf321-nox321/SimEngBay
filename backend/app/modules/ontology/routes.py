@@ -14,9 +14,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.coreapi.schemas import CoreStatusOut
@@ -30,6 +31,7 @@ from app.modules.objects import edges as edge_rule
 from app.modules.objects import proposals as objects_proposals
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
 from app.modules.ontology import (
+    checkup,
     codebook,
     datascope,
     importer,
@@ -37,10 +39,15 @@ from app.modules.ontology import (
     interfaces,
     linking,
     managed,
+    move,
+    planview,
     quantity,
+    rename,
     reset,
     retype,
     revision,
+    revived,
+    similar,
     views,
 )
 from app.modules.ontology import (
@@ -65,7 +72,8 @@ from app.modules.ontology.models import (
     RelationType,
 )
 from app.modules.ontology.schemas import (
-    ChangeOut,
+    CheckItemOut,
+    DefinitionUnlockOut,
     DeleteBlockOut,
     DeleteKind,
     DeletePlanOut,
@@ -78,6 +86,9 @@ from app.modules.ontology.schemas import (
     InferColumnOut,
     InferOut,
     InterfaceUsageOut,
+    MoveFieldOut,
+    MoveOut,
+    MoveRequest,
     NavGroupNode,
     NavGroupOut,
     NavGroupPatchRequest,
@@ -90,10 +101,12 @@ from app.modules.ontology.schemas import (
     ObjectTypePatchRequest,
     ObjectTypeSchema,
     ObjectTypeWriteRequest,
+    OntologyCheckOut,
     OntologySchemaOut,
     PromoteOptionOut,
     PromoteOut,
     PromoteRequest,
+    PropertyCreatedOut,
     PropertyDefOut,
     PropertyDefWriteRequest,
     PropertyUsage,
@@ -103,6 +116,9 @@ from app.modules.ontology.schemas import (
     RelationTypeWriteRequest,
     RenameOptionOut,
     RenameOptionRequest,
+    RenameOut,
+    RenamePlaceOut,
+    RenameRequest,
     ResetItemOut,
     ResetPlanOut,
     ResetRequest,
@@ -119,12 +135,13 @@ from app.modules.ontology.services import (
     group_color,
     group_parent_error,
     require_choice,
-    require_key,
+    require_new_key,
     require_slug,
     require_system_source,
     reserved_slug_error,
     validate_properties,
 )
+from app.modules.semantic.models import SemanticTarget
 from app.modules.slides.models import SlideTemplate
 from app.shared import sheets, system_sources
 from app.shared.audit import record as record_audit
@@ -135,7 +152,14 @@ router = APIRouter(prefix="/ontology", tags=["ontology"])
 
 
 def _audit(
-    db: Session, user: User, *, action: str, table: str, row_id: uuid.UUID, label: str
+    db: Session,
+    user: User,
+    *,
+    action: str,
+    table: str,
+    row_id: uuid.UUID,
+    label: str,
+    reason: str | None = None,
 ) -> None:
     """**메타모델 변경도 감사 대상이다.** 속성 하나가 화면의 모양을 바꾸고, 값이
     안 보이게 만든다 — 그것이 언제 누구 손에 바뀌었는지 물을 자리가 있어야 한다."""
@@ -146,7 +170,15 @@ def _audit(
         target_table=table,
         target_id=row_id,
         target_label=label,
+        reason=reason,
     )
+
+
+#: 정의 삭제의 `source` — 잠근 원천이 제 정의를 지울 때(ADR 0090 보강).
+DELETE_SOURCE = (
+    "원천 이름 — 그 정의를 잠근 원천(`managed_by`)이 제 정의를 지울 때만 적는다. 같으면 원천 "
+    "잠금을 넘어 지우고 감사 기록에 남긴다. 다르면 지금처럼 막는다"
+)
 
 
 @dataclasses.dataclass
@@ -161,6 +193,8 @@ class _Deletion:
     """
 
     label: str
+    managed_by: str = ""
+    """잠근 원천(속성이면 그 주인의) — 미리 보기가 그대로 싣는다(ADR 0090 보강)."""
     blocking: list[AppError] = dataclasses.field(default_factory=list)
     removes: list[str] = dataclasses.field(default_factory=list)
     keeps: list[str] = dataclasses.field(default_factory=list)
@@ -773,9 +807,9 @@ def _check_type_choices(payload: ObjectTypeWriteRequest) -> None:
     require_choice(payload.usage, USAGES, what="축 · 기록")
 
 
-def _type_deletion(db: Session, row: ObjectType) -> _Deletion:
-    found = _Deletion(label=row.label)
-    found.check(lambda: managed.require_definition_editable(row))
+def _type_deletion(db: Session, row: ObjectType, *, source: str = "") -> _Deletion:
+    found = _Deletion(label=row.label, managed_by=managed.owner_of(row))
+    found.check(lambda: managed.require_definition_deletable(row, source=source))
     if row.core:
         # **끄는 것 자체가 알리는 행동이다.** 열린 채로 지우면 남의 동기화가 404 를 받고,
         # 그쪽은 그것이 「잠깐 장애」 인지 「없어진 것」 인지 구별할 수 없다.
@@ -912,7 +946,28 @@ def _type_deletion(db: Session, row: ObjectType) -> _Deletion:
                 f"관계 종류 {kind.slug} 의 끝에 이 타입이 있습니다 — "
                 "지우면 그 끝에서 빠집니다."
             )
+    moved_warning = _moved_warning(db, row)
+    if moved_warning:
+        found.warnings.append(moved_warning)
     return found
+
+
+def _moved_warning(db: Session, row: ObjectType) -> str | None:
+    """공개 중에 객체를 다른 타입으로 옮긴 원 타입 — 지우면 카탈로그의 옮긴 기록(`moved_at` ·
+    `moved_to`, ADR 0102 §4)도 빠진다. 옮긴 뒤 한 번도 받지 않은 연동 키트는 그 기록을 못 보고
+    옛 행을 살려 둔다 — 지우기 전에 안다."""
+    gone = move.public_departure(db, row)
+    if gone is None:
+        return None
+    consumers = _core_consumers(db, row)
+    who = f"({', '.join(consumers)})" if consumers else ""
+    return (
+        f"이 타입의 객체를 {gone.at.astimezone():%Y-%m-%d} 에 {gone.to_slug}(으)로 "
+        "옮겼습니다 — 이 타입에서 옮긴 기록을 수신 시스템이 아직 못 받았을 수 있습니다. "
+        "공개를 해제하거나 삭제하면 카탈로그에서 옮긴 기록(moved_at · moved_to)도 빠져, 그 "
+        "뒤에 처음 받는 연동 키트 · 코어 구독은 옛 행을 살아 있는 채로 둡니다. 수신 시스템"
+        f"{who}이 옮긴 뒤 한 번 받았는지 확인한 뒤 지우십시오."
+    )
 
 
 def _owned_properties(db: Session, owner_kind: str, owner_id: uuid.UUID) -> int:
@@ -933,6 +988,7 @@ def delete_type(
         default=False,
         description="지운 객체만 남은 타입이면 그것까지 영구 삭제함을 확인했는지(ADR 0008)",
     ),
+    source: str = Query(default="", description=DELETE_SOURCE),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> None:
@@ -947,8 +1003,9 @@ def delete_type(
     타입을 RESTRICT 로 붙든다. 되돌릴 수 없으니 `purge_deleted` 로 확인을 받는다(ADR 0008).
     """
     row = _type(db, slug)
-    found = _type_deletion(db, row)
+    found = _type_deletion(db, row, source=source)
     found.require()
+    by_source = managed.deleted_by_source(row, source)
     doomed = found.doomed
     if doomed.objects and not purge_deleted:
         raise Conflict(
@@ -978,7 +1035,15 @@ def delete_type(
             if doomed.objects
             else None
         ),
-        reason=f"지운 객체 {doomed.objects}개 영구 삭제" if doomed.objects else None,
+        reason=" · ".join(
+            one
+            for one in (
+                by_source,
+                f"지운 객체 {doomed.objects}개 영구 삭제" if doomed.objects else None,
+            )
+            if one
+        )
+        or None,
     )
     # 속성 정의는 FK 가 없다(가리키는 표가 둘이라 걸 수 없다) — 여기서 함께 지운다.
     # 안 지우면 같은 slug 로 타입을 다시 만들 때 **옛 속성이 되살아난다.**
@@ -1223,9 +1288,16 @@ def update_relation_type(
     return _relation_types_out(db, [row])[0]
 
 
-def _relation_type_deletion(db: Session, row: RelationType) -> _Deletion:
-    found = _Deletion(label=row.label)
-    found.check(lambda: managed.require_definition_editable(row))
+def _relation_type_deletion(db: Session, row: RelationType, *, source: str = "") -> _Deletion:
+    found = _Deletion(label=row.label, managed_by=managed.owner_of(row))
+    found.check(lambda: managed.require_definition_deletable(row, source=source))
+    if row.slug in [
+        one.strip() for one in get_settings().graph_calc_whole_relations.split(",")
+    ]:
+        found.warnings.append(
+            f".env 의 GRAPH_CALC_WHOLE_RELATIONS 에 「{row.slug}」 가 있습니다 — 지운 뒤에는 "
+            "서버 설정에서 빼십시오(무리 · 다리 역할을 그 선 없이 짓습니다)."
+        )
     # 선은 두 표에 있다 — 양끝이 객체면 `object_relations`, 한쪽이 원 표(계정 · 부서)면
     # `object_links`. 뒤쪽을 안 세서, 계정 → 과제 같은 관계 종류는 맺힌 선이 있어도 지워졌고
     # 그 선은 이름 없이 남았다(2026-10-08).
@@ -1268,6 +1340,7 @@ def _relation_type_deletion(db: Session, row: RelationType) -> _Deletion:
 @router.delete("/relation-types/{slug}", status_code=204)
 def delete_relation_type(
     slug: str,
+    source: str = Query(default="", description=DELETE_SOURCE),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> None:
@@ -1281,7 +1354,7 @@ def delete_relation_type(
     옛 속성이 되살아난다. 그 종류의 **제안된 관계**도 함께 지운다(ADR 0042 — 작업 거리다).
     """
     row = _relation_type(db, slug)
-    _relation_type_deletion(db, row).require()
+    _relation_type_deletion(db, row, source=source).require()
     _snapshot(db, user, reason=f"삭제 직전: 관계 종류 {slug}")
     _audit(
         db,
@@ -1290,6 +1363,7 @@ def delete_relation_type(
         table="relation_types",
         row_id=row.id,
         label=slug,
+        reason=managed.deleted_by_source(row, source),
     )
     db.query(PropertyDef).filter(
         PropertyDef.owner_kind == "relation", PropertyDef.owner_id == row.id
@@ -1505,9 +1579,9 @@ def interface_usage(
     return _interface_usage(db, slug)
 
 
-def _interface_deletion(db: Session, row: ObjectInterface) -> _Deletion:
-    found = _Deletion(label=row.label)
-    found.check(lambda: managed.require_definition_editable(row))
+def _interface_deletion(db: Session, row: ObjectInterface, *, source: str = "") -> _Deletion:
+    found = _Deletion(label=row.label, managed_by=managed.owner_of(row))
+    found.check(lambda: managed.require_definition_deletable(row, source=source))
     usage = _interface_usage(db, row.slug)
     blocking = [
         *(f"구현 타입 {one}" for one in usage.implementers),
@@ -1534,6 +1608,7 @@ def _interface_deletion(db: Session, row: ObjectInterface) -> _Deletion:
 @router.delete("/interfaces/{slug}", status_code=204)
 def delete_interface(
     slug: str,
+    source: str = Query(default="", description=DELETE_SOURCE),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> None:
@@ -1544,7 +1619,7 @@ def delete_interface(
     정의도 함께 지운다 — **구현 타입의 속성은 남는다**(그 타입의 것이다).
     """
     row = _interface(db, slug)
-    _interface_deletion(db, row).require()
+    _interface_deletion(db, row, source=source).require()
     _snapshot(db, user, reason=f"삭제 직전: 인터페이스 {slug}")
     _audit(
         db,
@@ -1553,12 +1628,95 @@ def delete_interface(
         table="object_interfaces",
         row_id=row.id,
         label=slug,
+        reason=managed.deleted_by_source(row, source),
     )
     db.query(PropertyDef).filter(
         PropertyDef.owner_kind == "interface", PropertyDef.owner_id == row.id
     ).delete(synchronize_session=False)
     db.delete(row)
     db.commit()
+
+
+# --- 원천 잠금 풀기(ADR 0090) ---------------------------------------------------
+#
+# 원천(datarelay · 허브)이 보낸 정의는 그 원천만 고친다(`managed_by`). 그런데 원천을 끊거나
+# 시험으로 보낸 타입을 치울 때는 그 잠금이 정의를 영영 붙든다 — 객체를 다 지워도 타입이 남는다.
+# 그래서 시스템 관리자가 화면에서 잠금을 푼다. 그 뒤로는 사람이 평소처럼 고치고 지운다.
+# **원천이 같은 정의를 다시 보내면 다시 잠근다**(가져오기의 규칙 그대로) — 아직 보내는 중인
+# 원천이면 다음 받기가 다시 잠그고 덮어쓴다.
+
+UNLOCK_NOTE = "잠금 해제 — 원천이 같은 정의를 다시 보내면 다시 잠긴다"
+
+
+def _unlock(
+    db: Session,
+    user: User,
+    row: ObjectType | RelationType | ObjectInterface,
+    *,
+    action: str,
+    table: str,
+) -> DefinitionUnlockOut:
+    was = managed.owner_of(row)
+    if was:
+        row.managed_by = ""
+        record_audit(
+            db,
+            action=action,
+            actor=user,
+            target_table=table,
+            target_id=row.id,
+            target_label=row.slug,
+            changes={"managed_by": {"before": was, "after": ""}},
+            reason=UNLOCK_NOTE,
+        )
+        db.commit()
+    return DefinitionUnlockOut(slug=row.slug, was=was)
+
+
+@router.post("/types/{slug}/unlock", response_model=DefinitionUnlockOut)
+def unlock_type(
+    slug: str,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> DefinitionUnlockOut:
+    """타입의 **원천 잠금을 푼다**(`managed_by` 를 비운다) — 그 뒤로 사람이 객체 · 정의를
+    평소처럼 고치고 지운다. 원천이 같은 타입을 다시 보내면 다시 잠근다. 이미 풀려 있으면
+    아무것도 안 바꾼다(`was` 가 빈 값)."""
+    return _unlock(
+        db, user, _type(db, slug), action="ontology.type.unlock", table="object_types"
+    )
+
+
+@router.post("/relation-types/{slug}/unlock", response_model=DefinitionUnlockOut)
+def unlock_relation_type(
+    slug: str,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> DefinitionUnlockOut:
+    """관계 종류의 원천 잠금을 푼다 — 그 뒤로 사람이 그 선을 잇고 끊고, 종류를 지운다."""
+    return _unlock(
+        db,
+        user,
+        _relation_type(db, slug),
+        action="ontology.relation_type.unlock",
+        table="relation_types",
+    )
+
+
+@router.post("/interfaces/{slug}/unlock", response_model=DefinitionUnlockOut)
+def unlock_interface(
+    slug: str,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> DefinitionUnlockOut:
+    """인터페이스의 원천 잠금을 푼다."""
+    return _unlock(
+        db,
+        user,
+        _interface(db, slug),
+        action="ontology.interface.unlock",
+        table="object_interfaces",
+    )
 
 
 # --- 공통 속성 ---------------------------------------------------------------
@@ -1620,7 +1778,7 @@ def create_interface_property(
     한다)."""
     owner = _interface(db, slug)
     managed.require_definition_editable(owner)
-    key = require_key(payload.key)
+    key = require_new_key(payload.key)
     _check_interface_property(db, key, payload)
     catalog = interfaces.load(db)
     if key in catalog.interfaces[slug].props:
@@ -1720,10 +1878,10 @@ def interface_property_usage(
 
 
 def _interface_property_deletion(
-    db: Session, owner: ObjectInterface, row: PropertyDef
+    db: Session, owner: ObjectInterface, row: PropertyDef, *, source: str = ""
 ) -> _Deletion:
-    found = _Deletion(label=f"{owner.label} · {row.label}")
-    found.check(lambda: managed.require_definition_editable(owner))
+    found = _Deletion(label=f"{owner.label} · {row.label}", managed_by=managed.owner_of(owner))
+    found.check(lambda: managed.require_definition_deletable(owner, source=source))
     found.removes.append("공통 속성 정의")
     if views.prune_field(owner.list_view or {}, row.key) != (owner.list_view or {}):
         found.removes.append("인터페이스 목록의 열")
@@ -1740,6 +1898,7 @@ def _interface_property_deletion(
 def delete_interface_property(
     slug: str,
     key: str,
+    source: str = Query(default="", description=DELETE_SOURCE),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> None:
@@ -1747,7 +1906,7 @@ def delete_interface_property(
     타입에서 고칠 수 있다."""
     owner = _interface(db, slug)
     row = _interface_property(db, slug, key)
-    _interface_property_deletion(db, owner, row).require()
+    _interface_property_deletion(db, owner, row, source=source).require()
     _snapshot(db, user, reason=f"삭제 직전: 공통 속성 {slug}.{key}")
     owner.list_view = views.prune_field(owner.list_view or {}, key)
     _touch(owner)
@@ -1758,6 +1917,7 @@ def delete_interface_property(
         table="property_defs",
         row_id=row.id,
         label=f"{slug}.{key}",
+        reason=managed.deleted_by_source(owner, source),
     )
     db.delete(row)
     db.commit()
@@ -1885,16 +2045,19 @@ def _properties_of(db: Session, owner_id: uuid.UUID) -> list[PropertyDef]:
     )
 
 
-@router.post("/types/{slug}/properties", response_model=PropertyDefOut, status_code=201)
+@router.post("/types/{slug}/properties", response_model=PropertyCreatedOut, status_code=201)
 def create_property(
     slug: str,
     payload: PropertyDefWriteRequest,
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
-) -> PropertyDef:
+) -> PropertyCreatedOut:
+    """속성 하나를 만든다. **예전에 지운 같은 키의 속성이 값을 남겼으면** 그 값이 다시 보인다 —
+    새 정의에 안 맞는 값이 있으면 막고(ONTOLOGY-116 — 맞는 종류로 만든 뒤 「종류 변경」, 또는
+    다른 키), 맞으면 만들고 그 수를 `revived` · `warnings` 로 말한다."""
     owner = _type(db, slug)
     managed.require_definition_editable(owner)
-    key = require_key(payload.key)
+    key = require_new_key(payload.key)
     require_choice(payload.data_type, DATA_TYPES, what="속성 종류")
     _check_property_shape(payload)
     _check_ref_target(db, payload.ref_type_slug)
@@ -1933,6 +2096,14 @@ def create_property(
         sort_order=payload.sort_order,
     )
     _check_default(row)
+    # **예전에 지운 같은 키의 값** — 넣기 전에 센다(넣은 뒤면 그 행이 세션에 든다).
+    left = revived.leftover(db, owner, row, in_request=True)
+    if left is not None and left.misfits:
+        raise Conflict(
+            code("ONTOLOGY", 116),
+            revived.refusal(f"{slug}.{key}", row, left),
+            details={"revived": left.count, "misfits": left.misfits},
+        )
     db.add(row)
     db.flush()
     _audit(
@@ -1942,10 +2113,20 @@ def create_property(
         table="property_defs",
         row_id=row.id,
         label=f"{slug}.{key}",
+        reason=(
+            f"남은 저장값 {left.count}건이 다시 보임"
+            if left is not None and left.count
+            else None
+        ),
     )
     db.commit()
     db.refresh(row)
-    return row
+    return PropertyCreatedOut.model_validate(row).model_copy(
+        update={
+            "revived": left.count if left is not None else 0,
+            "warnings": [revived.warning(f"{slug}.{key}", left)] if left is not None else [],
+        }
+    )
 
 
 @router.patch("/types/{slug}/properties/{key}", response_model=PropertyDefOut)
@@ -2548,6 +2729,433 @@ def run_retype_job(
     return body
 
 
+# --- 속성 키 · 타입 slug 바꾸기(ADR 0093) ------------------------------------------
+
+
+def _rename_out(
+    plan: rename.Plan,
+    *,
+    applied: bool,
+    snapshot_id: uuid.UUID | None = None,
+    mark: str | None = None,
+) -> RenameOut:
+    """`mark` — 미리 보기의 지문(경고를 더하기 전에 센 것). 안 주면 지금 계획으로 센다."""
+    return RenameOut(
+        kind=plan.kind,
+        slug=plan.slug,
+        key=plan.key,
+        to=plan.to,
+        label=plan.label,
+        applied=applied,
+        objects=plan.objects,
+        places=[RenamePlaceOut(what=one.what, count=one.count) for one in plan.places],
+        warnings=plan.warnings,
+        errors=plan.errors,
+        core_consumers=plan.core_consumers,
+        snapshot_id=snapshot_id,
+        fingerprint=mark if mark is not None else rename.fingerprint(plan),
+    )
+
+
+def _rename_preview(db: Session, plan: rename.Plan, *, large_ref: bool) -> RenameOut:
+    """계획만 — 지문은 「바꾼 뒤에도 깨지는 뷰 · 지표」 흉내(`residual`)를 더하기 **전에**
+    센다. 적용 직전의 계획은 그 흉내를 안 돌리므로, 더한 뒤에 세면 미리 본 지문과 늘 다르다."""
+    mark = rename.fingerprint(plan)
+    if not plan.errors:
+        plan.warnings.extend(rename.residual(db, plan, large_ref=large_ref))
+    db.rollback()
+    return _rename_out(plan, applied=False, mark=mark)
+
+
+def _same_name(old: str, new: str) -> None:
+    if old == new:
+        raise InvalidValue(code("ONTOLOGY", 104), f"지금 이름과 같습니다: {old}")
+
+
+def _too_big_to_plan(db: Session, owner: ObjectType) -> bool:
+    """계획도 작업으로 보낼 만큼 큰 타입인가 — 타입별 수의 요약을 읽는다(객체를 안 센다)."""
+    return typecounts.counts(db).get(owner.id, 0) > rename.PLAN_INLINE_OBJECTS
+
+
+def _plan_as_job(number: int, path: str, limit: int) -> Conflict:
+    return Conflict(
+        code("ONTOLOGY", number),
+        f"객체가 {limit:,}건을 넘는 타입이라 계획도 작업으로 셉니다(POST {path}/job) — 계획을 "
+        "본 뒤 적용합니다.",
+        details={"limit": limit, "job_path": f"{path}/job"},
+    )
+
+
+def _rename_property(
+    db: Session,
+    user: User,
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[rename.Plan], None] | None = None,
+    progress: rename.Progress = None,
+    job_id: uuid.UUID | None = None,
+) -> RenameOut:
+    owner = _type(db, slug)
+    prop = _property(db, slug, key)
+    to = require_new_key(payload.to)
+    _same_name(prop.key, to)
+    path = f"/api/ontology/types/{slug}/properties/{key}/rename-key"
+    if inline and _too_big_to_plan(db, owner):
+        raise _plan_as_job(105, path, rename.PLAN_INLINE_OBJECTS)
+    plan = rename.plan_property(
+        db, owner, prop, to, consumers=_core_consumers(db, owner), skip_job=job_id
+    )
+    if not payload.apply or plan.errors:
+        large = prop.data_type == "object_ref" and plan.objects > rename.INLINE_OBJECTS
+        return _rename_preview(db, plan, large_ref=large)
+    if inline and plan.objects > rename.INLINE_OBJECTS:
+        raise Conflict(
+            code("ONTOLOGY", 105),
+            f"값이 있는 객체가 {rename.INLINE_OBJECTS:,}건을 넘습니다 — 키 변경을 작업으로 "
+            f"돌립니다(POST {path}/job). 계획을 본 뒤 적용합니다.",
+            details={"limit": rename.INLINE_OBJECTS, "job_path": f"{path}/job"},
+        )
+    if inline:
+        # 화면 · MCP 가 미리 본 지문을 들고 왔으면 그 계획대로만(작업은 제 지문 —
+        # `before_apply`).
+        planview.require_fingerprint(payload.expected_fingerprint, rename.fingerprint(plan))
+    if before_apply is not None:
+        before_apply(plan)
+    _require_core_accepted(db, owner, accepted=payload.accept_core, what="속성 키 변경")
+    old = prop.key
+    snapshot = _snapshot(db, user, reason=f"키 변경 직전: {slug}.{old}")
+    rename.apply_edits(db, plan)
+    rename.move_values(db, owner, old, to, total=plan.objects, progress=progress)
+    owner.updated_at = datetime.now(UTC)
+    # **이력이 이 기록을 읽는다**(`objects/history.py`) — 이 전의 값 기록은 새 키로 읽힌다.
+    record_audit(
+        db,
+        action="ontology.property.rename",
+        actor=user,
+        target_table="object_types",
+        target_id=owner.id,
+        target_label=f"{slug}.{old}",
+        changes={"from": old, "to": to, "objects": plan.objects},
+    )
+    db.commit()
+    return _rename_out(plan, applied=True, snapshot_id=snapshot.id)
+
+
+@router.post("/types/{slug}/properties/{key}/rename-key", response_model=RenameOut)
+def rename_property_key(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    """**속성 키 변경**(ADR 0093) — 정의 · 객체 값 · 타입 화면 설정 · 저장된 뷰 · 지표 ·
+    장표 틀의 주소 · 데이터 소스 칸 대응 · 뜻으로 찾기 대상 · 그래프 지도 · 검토함의 기억을 한
+    번에 바꾼다.
+
+    `apply=false`(기본)면 계획: 바뀌는 자리와 건수(`places`), 바꿀 수 없는 바깥 자리와
+    바꾼 뒤에도 깨지는 뷰 · 지표(`warnings`), 막는 것(`errors` — 문서 · 파일 속성, 공통
+    속성, 원천 잠금, 확장이 쓰는 타입, 이미 있는 키 · 남은 저장값 …). 적용 직전 정의를
+    스냅샷으로 남긴다. 객체의 `updated_at` 은 그대로이고, 이력은 이 전의 기록을 새 키로 읽는다.
+    값이 있는 객체가 2만 건을 넘으면 ONTOLOGY-105 — `…/rename-key/job` 으로 작업을 만든다.
+    적용할 때 미리 본 계획의 `fingerprint` 를 `expected_fingerprint` 로 보내면 그 사이 계획이
+    달라졌을 때 바꾸지 않는다(ONTOLOGY-114 — 다시 미리 본다)."""
+    return _rename_property(db, user, slug, key, payload)
+
+
+@router.post(
+    "/types/{slug}/properties/{key}/rename-key/job", response_model=JobOut, status_code=202
+)
+def rename_property_key_job(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """키 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST
+    /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다)."""
+    _property(db, slug, key)
+    _same_name(key, require_new_key(payload.to))
+    job = job_services.enqueue(
+        db,
+        kind="ontology_rename",
+        params={
+            "slug": slug,
+            "key": key,
+            # 미리 본 지문은 작업이 제 것(계획 작업의 결과)을 든다 — 요청의 것은 싣지 않는다.
+            "request": payload.model_dump(
+                mode="json", exclude={"apply", "expected_fingerprint"}
+            ),
+            "needs_scope": "ontology:write",
+        },
+        user=user,
+        workspace_id=None,
+        input_file=None,
+    )
+    db.commit()
+    db.refresh(job)
+    return jobs_routes._out(db, job)
+
+
+def run_rename_job(
+    db: Session,
+    user: User,
+    params: dict[str, Any],
+    progress: rename.Progress,
+    *,
+    job_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """작업(`ontology_rename`)의 몸 — 화면과 **같은 함수**. 적용이면 미리 본 계획의 지문이 지금
+    계획과 같아야 쓴다."""
+    payload = RenameRequest(**params.get("request", {}), apply=bool(params.get("apply")))
+    wanted = params.get("fingerprint")
+
+    def guard(planned: rename.Plan) -> None:
+        if wanted and rename.fingerprint(planned) != wanted:
+            raise Conflict(
+                code("JOBS", 20),
+                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 바꿨습니다. 아무것도 바꾸지 "
+                "않았으니 다시 계획을 보고 적용하세요.",
+            )
+
+    result = _rename_property(
+        db,
+        user,
+        str(params.get("slug") or ""),
+        str(params.get("key") or ""),
+        payload,
+        inline=False,
+        before_apply=guard,
+        progress=progress,
+        job_id=job_id,
+    )
+    return result.model_dump(mode="json")
+
+
+def _move_out(
+    plan: move.Plan,
+    *,
+    applied: bool,
+    snapshot_id: uuid.UUID | None = None,
+    done: dict[str, int] | None = None,
+) -> MoveOut:
+    return MoveOut(
+        source=plan.source,
+        target=plan.target,
+        label=plan.label,
+        applied=applied,
+        objects=plan.objects,
+        live=plan.live,
+        duplicates=plan.duplicates,
+        fields=[MoveFieldOut(**dataclasses.asdict(one)) for one in plan.fields],
+        places=[RenamePlaceOut(what=one.what, count=one.count) for one in plan.places],
+        warnings=plan.warnings,
+        errors=plan.errors,
+        core_consumers=plan.core_consumers,
+        snapshot_id=snapshot_id,
+        moved=(done or {}).get("moved", 0),
+        merged=(done or {}).get("merged", 0),
+        fingerprint=move.fingerprint(plan),
+    )
+
+
+def _move_type(
+    db: Session,
+    user: User,
+    slug: str,
+    payload: MoveRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[move.Plan], None] | None = None,
+    progress: rename.Progress = None,
+    job_id: uuid.UUID | None = None,
+) -> MoveOut:
+    source = _type(db, slug)
+    target = _type(db, payload.to)
+    path = f"/api/ontology/types/{slug}/move"
+    if inline and _too_big_to_plan(db, source):
+        raise _plan_as_job(106, path, rename.PLAN_INLINE_OBJECTS)
+    plan = move.plan(
+        db,
+        source,
+        target,
+        mapping=payload.mapping,
+        merge_duplicates=payload.merge_duplicates,
+        consumers=_core_consumers(db, source),
+        skip_job=job_id,
+    )
+    if not payload.apply or plan.errors:
+        db.rollback()
+        return _move_out(plan, applied=False)
+    if inline and plan.objects > move.INLINE_OBJECTS:
+        raise Conflict(
+            code("ONTOLOGY", 106),
+            f"옮길 객체가 {move.INLINE_OBJECTS:,}건을 넘습니다 — 작업으로 돌립니다(POST "
+            f"{path}/job). 계획을 본 뒤 적용합니다.",
+            details={"limit": move.INLINE_OBJECTS, "job_path": f"{path}/job"},
+        )
+    if inline:
+        # 병합할 짝 · 버리는 값의 수가 미리 본 것과 같을 때만 — 둘 다 되돌릴 수 없다.
+        planview.require_fingerprint(payload.expected_fingerprint, move.fingerprint(plan))
+    if before_apply is not None:
+        before_apply(plan)
+    _require_core_accepted(db, source, accepted=payload.accept_core, what="객체 옮기기")
+    snapshot = _snapshot(db, user, reason=f"옮기기 직전: {source.slug} → {target.slug}")
+    done = move.apply(db, user, source, target, plan, progress=progress)
+    now = datetime.now(UTC)
+    for row in (source, target):
+        row.updated_at = now
+    # **이력이 이 기록을 읽는다**(`objects/history.py`) — 옮기기 전의 값 기록은 대상의
+    # 키로 읽힌다.
+    record_audit(
+        db,
+        action="ontology.type.move",
+        actor=user,
+        target_table="object_types",
+        target_id=target.id,
+        target_label=f"{source.slug} → {target.slug}",
+        # `carried` — 함께 옮긴 정의 없는 옛 값의 키. 대상에 그 키로 속성을 만들 때
+        # 남은 값을 세는 자리가 이것을 본다(`revived`).
+        changes={
+            "from": source.slug,
+            "to": target.slug,
+            "keys": plan.keys,
+            "carried": plan.carried,
+            **done,
+        },
+    )
+    db.commit()
+    return _move_out(plan, applied=True, snapshot_id=snapshot.id, done=done)
+
+
+@router.post("/types/{slug}/move", response_model=MoveOut)
+def move_type_objects(
+    slug: str,
+    payload: MoveRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> MoveOut:
+    """**객체를 다른 타입으로 옮기기 · 타입 합치기**(ADR 0094) — 객체 id 를 그대로 둔 채 타입을
+    바꾼다. 참조 칸 · 관계 · 첨부 · 문서 · 이력은 id 로 이어져 따라온다.
+
+    `apply=false`(기본)면 계획: 칸 대응(`fields` — 같은 키 · 다른 키 · 새로 만들기 ·
+    버림, 값 건수, 막는 까닭), 바뀌는 자리(`places`), 원 타입에 남는 것 · 빌 필수
+    칸(`warnings`), 막는 것(`errors` — 모양이 다른 칸 · 겹치는 식별자(`merge_duplicates` 로
+    병합) · 같은 별칭 · 식별자 정책 · 원천 잠금 · 데이터 소스가 넣는 중 …). 원 타입은 빈 채로
+    남는다 — 삭제는 삭제 미리 보기로. 옮길 객체가 2만 건을 넘으면 ONTOLOGY-106 —
+    `…/move/job`. 적용할 때 미리 본 계획의 `fingerprint` 를 `expected_fingerprint` 로 보내면
+    병합할 짝 · 버리는 값의 수 · 경고가 그 사이 달라졌을 때 옮기지 않는다(ONTOLOGY-114)."""
+    return _move_type(db, user, slug, payload)
+
+
+@router.post("/types/{slug}/move/job", response_model=JobOut, status_code=202)
+def move_type_objects_job(
+    slug: str,
+    payload: MoveRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """옮기기를 **작업으로** — 계획 작업을 만든다. 결과를 보고 `POST /api/jobs/{id}/apply`."""
+    _type(db, slug)
+    _type(db, payload.to)
+    job = job_services.enqueue(
+        db,
+        kind="ontology_move",
+        params={
+            "slug": slug,
+            "type_slug": payload.to,
+            "request": payload.model_dump(
+                mode="json", exclude={"apply", "expected_fingerprint"}
+            ),
+            "needs_scope": "ontology:write",
+        },
+        user=user,
+        workspace_id=None,
+        input_file=None,
+    )
+    db.commit()
+    db.refresh(job)
+    return jobs_routes._out(db, job)
+
+
+def run_move_job(
+    db: Session,
+    user: User,
+    params: dict[str, Any],
+    progress: rename.Progress,
+    *,
+    job_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """작업(`ontology_move`)의 몸 — 화면과 같은 함수. 적용이면 지문이 같아야 쓴다."""
+    payload = MoveRequest(**params.get("request", {}), apply=bool(params.get("apply")))
+    wanted = params.get("fingerprint")
+
+    def guard(planned: move.Plan) -> None:
+        if wanted and move.fingerprint(planned) != wanted:
+            raise Conflict(
+                code("JOBS", 20),
+                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 바꿨습니다. 아무것도 바꾸지 "
+                "않았으니 다시 계획을 보고 적용하세요.",
+            )
+
+    result = _move_type(
+        db,
+        user,
+        str(params.get("slug") or ""),
+        payload,
+        inline=False,
+        before_apply=guard,
+        progress=progress,
+        job_id=job_id,
+    )
+    return result.model_dump(mode="json")
+
+
+@router.post("/types/{slug}/rename", response_model=RenameOut)
+def rename_type_slug(
+    slug: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    """**타입 slug 변경**(ADR 0093) — 정의 · 참조 속성의 대상 · 관계 종류의 끝 · 화면
+    설정의 트리 · 저장된 뷰 · 지표 · 장표 틀의 주소(`in.<slug>:<키>`) · 원 표와 맺은 관계 ·
+    못 찾은 말 · 웹훅 · 검토함 · 알림 링크를 한 번에 바꾼다. 객체는 id 로 타입을 가리켜
+    그대로다.
+
+    `apply=false`(기본)면 계획(`places` · `warnings` · `errors`). 외부 공개 타입은 주소
+    (`/api/core/<slug>`)가 바뀌므로 `accept_core`. 옛 주소(`/o/<옛 slug>`)로 열면 새 slug 를
+    안내한다. `expected_fingerprint` 는 키 변경과 같다(ONTOLOGY-114)."""
+    owner = _type(db, slug)
+    to = require_slug(payload.to, what="타입 slug")
+    _same_name(slug, to)
+    _refuse_reserved(to, what="타입")
+    plan = rename.plan_type(db, owner, to, consumers=_core_consumers(db, owner))
+    if not payload.apply or plan.errors:
+        return _rename_preview(db, plan, large_ref=False)
+    planview.require_fingerprint(payload.expected_fingerprint, rename.fingerprint(plan))
+    _require_core_accepted(db, owner, accepted=payload.accept_core, what="타입 slug 변경")
+    snapshot = _snapshot(db, user, reason=f"slug 변경 직전: {slug}")
+    rename.apply_edits(db, plan)
+    rename.type_side_tables(db, slug, to)
+    owner.updated_at = datetime.now(UTC)
+    record_audit(
+        db,
+        action="ontology.type.rename",
+        actor=user,
+        target_table="object_types",
+        target_id=owner.id,
+        target_label=slug,
+        changes={"from": slug, "to": to},
+    )
+    db.commit()
+    return _rename_out(plan, applied=True, snapshot_id=snapshot.id)
+
+
 def _promote_out(
     plan: codebook.PromotePlan, *, applied: bool, snapshot_id: uuid.UUID | None
 ) -> PromoteOut:
@@ -2620,9 +3228,11 @@ def property_usage(
     )
 
 
-def _property_deletion(db: Session, owner: ObjectType, row: PropertyDef) -> _Deletion:
-    found = _Deletion(label=f"{owner.label} · {row.label}")
-    found.check(lambda: managed.require_definition_editable(owner))
+def _property_deletion(
+    db: Session, owner: ObjectType, row: PropertyDef, *, source: str = ""
+) -> _Deletion:
+    found = _Deletion(label=f"{owner.label} · {row.label}", managed_by=managed.owner_of(owner))
+    found.check(lambda: managed.require_definition_deletable(owner, source=source))
     found.check(lambda: _refuse_bound(db, owner.slug, row.key, what="삭제하지 않습니다"))
     # 개정 칸이면 막는다(ADR 0041) — 지우면 그 타입을 원천으로 둔 파생물의 판정이 흔들린다.
     found.check(lambda: revision.require_not_revision(owner, row.key, what="삭제할"))
@@ -2653,13 +3263,30 @@ def _property_deletion(db: Session, owner: ObjectType, row: PropertyDef) -> _Del
 
     found.warnings.extend(retype.breaking(db, drop))
     field = f"properties.{row.key}"
-    for source in db.scalars(select(DataSource).where(DataSource.type_id == owner.id)):
-        columns = (source.mapping or {}).get("columns") or []
+    for feed in db.scalars(select(DataSource).where(DataSource.type_id == owner.id)):
+        columns = (feed.mapping or {}).get("columns") or []
         if any(isinstance(one, dict) and one.get("target") == field for one in columns):
             found.warnings.append(
-                f"데이터 소스 「{source.name}」 이 이 속성에 넣습니다 — 지운 뒤에는 그 열의 "
+                f"데이터 소스 「{feed.name}」 이 이 속성에 넣습니다 — 지운 뒤에는 그 열의 "
                 "대응을 고치세요(안 고치면 다음 동기화가 그 열을 넣을 곳이 없습니다)."
             )
+    env = rename._env_mentions(field.replace("properties.", f"{owner.slug}.", 1))
+    if env:
+        found.warnings.append(
+            f".env 의 {' · '.join(env)} 에 이 칸이 있습니다 — 지운 뒤에는 서버 설정에서 "
+            "빼십시오(그 색인 · 그래프 계산에서 빠집니다)."
+        )
+    if db.scalar(
+        select(SemanticTarget.type_id).where(
+            SemanticTarget.type_id == owner.id,
+            func.coalesce(SemanticTarget.fields, text("'[]'::jsonb")).op("?")(row.key),
+        )
+    ):
+        found.warnings.append(
+            "뜻으로 찾기가 이 칸의 글을 읽습니다 — 지우면 그 칸 없이 읽고, 고른 칸이 모두 "
+            "없어지면 그 타입은 뜻으로 찾기에서 멈춥니다(서버 › 뜻으로 찾기에서 칸을 다시 "
+            "고르세요)."
+        )
     # 막지는 않는다 — 확인을 받는다(`accept_core`). 그 확인은 삭제 경로가 따로 묻는다.
     found.core_consumers = _core_consumers(db, owner)
     if owner.core:
@@ -2695,6 +3322,7 @@ def delete_property(
     accept_core: bool = Query(
         default=False, description="외부 공개 타입의 속성 삭제를 확인했는지 여부"
     ),
+    source: str = Query(default="", description=DELETE_SOURCE),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> None:
@@ -2706,7 +3334,7 @@ def delete_property(
     """
     row = _property(db, slug, key)
     owner = _type(db, slug)
-    _property_deletion(db, owner, row).require()
+    _property_deletion(db, owner, row, source=source).require()
     _require_core_accepted(db, owner, accepted=accept_core, what="이 속성 삭제")
     _snapshot(db, user, reason=f"삭제 직전: 속성 {slug}.{key}")
     # **안 걷어내면 그 뒤로 타입을 고칠 때마다 「없는 속성」 이라고 거절당한다** —
@@ -2724,6 +3352,7 @@ def delete_property(
         table="property_defs",
         row_id=row.id,
         label=f"{slug}.{key}",
+        reason=managed.deleted_by_source(owner, source),
     )
     db.delete(row)
     db.commit()
@@ -3046,19 +3675,7 @@ def _snapshot(db: Session, user: User, *, reason: str) -> OntologySnapshot:
     return importer.take_snapshot(db, user, reason=reason)
 
 
-def _plan_out(
-    prepared: importer.Plan, *, applied: bool, snapshot_id: uuid.UUID | None
-) -> ImportPlanOut:
-    return ImportPlanOut(
-        applied=applied,
-        changes=[
-            ChangeOut(kind=c.kind, slug=c.slug, action=c.action, fields=c.fields, via=c.via)
-            for c in prepared.changes
-        ],
-        warnings=prepared.warnings,
-        errors=prepared.errors,
-        snapshot_id=snapshot_id,
-    )
+_plan_out = planview.plan_out
 
 
 @router.post("/infer", response_model=InferOut)
@@ -3112,7 +3729,7 @@ def build_from_inferred(
     taken: set[str] = set()
     for column in columns:
         if column.role == "property":
-            column.key = require_key(column.key)
+            column.key = require_new_key(column.key)
             if column.key in taken:
                 raise Conflict(code("ONTOLOGY", 72), f"속성 키가 겹칩니다: {column.key}")
             taken.add(column.key)
@@ -3152,6 +3769,12 @@ def import_schema(
         "세우는 타입 · 관계 종류 · 인터페이스가 그 원천의 것으로 잠긴다(묶음 가져오기의 "
         "`source` 와 같다)",
     ),
+    expected_fingerprint: str | None = Query(
+        default=None,
+        max_length=128,
+        description="미리 본 계획의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 적용한다"
+        "(다르면 ONTOLOGY-114). 안 주면 지금 계획대로",
+    ),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> ImportPlanOut:
@@ -3162,6 +3785,11 @@ def import_schema(
 
     **더하고 고치기만 한다.** 「스키마에 없으니 지운다」 로 만들면 부분 스키마를
     한 번 보낸 날 그 타입의 객체가 통째로 갈 곳을 잃는다.
+
+    적용(`dry_run=false`)에 미리 보기의 `fingerprint` 를 `expected_fingerprint` 로 주면 사람이
+    읽은 그 계획대로만 적용한다 — 그 사이 다른 가져오기 · 화면 수정 · 동기화가 계획을 바꿨으면
+    ONTOLOGY-114. 값이 있는 객체가 2만 건을 넘는 종류 변경은 요청 안에서 값을 세지 않고
+    (경고), 적용은 ONTOLOGY-115 — 「종류 변경」 작업이나 묶음 가져오기 작업으로.
     """
     # **적용 직전의 모습을 남긴다.** 감사 로그는 누가 뭘 했는지는 알려 주지만
     # 되돌려 주지는 않는다. 적용은 **한 번만** 한다 — 예전에는 한 번 적용해 오류를 보고
@@ -3170,20 +3798,37 @@ def import_schema(
     snapshot = None if dry_run else _snapshot(db, user, reason="가져오기")
     try:
         prepared = (
-            importer.plan(db, payload, source=source)
+            importer.plan(db, payload, source=source, in_request=True)
             if dry_run
-            else importer.apply(db, payload, source=source, actor=user)
+            else importer.apply(
+                db,
+                payload,
+                source=source,
+                actor=user,
+                in_request=True,
+                before_apply=_fingerprint_guard(expected_fingerprint),
+                hint=importer.BUNDLE_HINT,
+            )
         )
     except ValueError as caught:
         # **모르는 항목은 거절한다.** 조용히 무시하면 보낸 쪽은 적용된 줄 안다.
         db.rollback()
         raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+    except AppError:
+        # 미리 본 것과 다르다(114) · 값이 많은 종류 변경(115) — 남긴 스냅샷도 함께 되돌린다.
+        db.rollback()
+        raise
 
     if snapshot is None or prepared.errors:
+        # **미리 보기는 비슷한 정의를 함께 말한다**(ADR 0091) — 적용에서는 늦다.
+        found = similar.check(db, payload, prepared.changes) if dry_run else None
         # 오류가 하나라도 있으면 **아무것도 안 바꾼다**(남긴 스냅샷도 함께 되돌린다).
         db.rollback()
         return _unlocked(
-            request, source, prepared, _plan_out(prepared, applied=False, snapshot_id=None)
+            request,
+            source,
+            prepared,
+            _plan_out(prepared, applied=False, snapshot_id=None, found=found),
         )
 
     _audit(
@@ -3200,13 +3845,17 @@ def import_schema(
     )
 
 
-#: 원천 잠금 없이 새 정의를 세운다는 경고 — 기계(토큰)가 부를 때만(ADR 0087).
-UNLOCKED_WARNING = (
-    "source 없이 새 정의({names})를 생성합니다 — 원천 잠금(managed_by)이 없어 화면 · 파일 · "
-    "MCP 로 누구나 수정할 수 있고, 원천이 다시 적재하면 사람이 수정한 값을 덮어씁니다. 원천 "
-    "시스템이 관리하는 정의면 source=<원천 이름>(묶음 가져오기의 source · 원천이 적재할 때 "
-    "쓰는 이름과 같게)으로 다시 보내세요. 이 설치에서 직접 관리할 정의면 그대로 두어도 됩니다."
-)
+UNLOCKED_WARNING = planview.UNLOCKED_WARNING
+
+
+def _fingerprint_guard(expected: str | None) -> Callable[[importer.Plan], None]:
+    """정의 가져오기 · 스냅샷 복원의 적용 직전 — 미리 본 지문과 지금 계획(`importer.apply` 가
+    쓰기 전에 센 것)이 같아야 한다."""
+
+    def check(prepared: importer.Plan) -> None:
+        planview.require_fingerprint(expected, planview.fingerprint(prepared))
+
+    return check
 
 
 def _unlocked(
@@ -3217,14 +3866,9 @@ def _unlocked(
     사람이 자기 정의를 만드는 것까지 경고하면 그 경고는 곧 안 읽힌다."""
     if source or getattr(request.state, "token_scopes", None) is None:
         return out
-    made = [
-        one.slug
-        for one in prepared.changes
-        if one.action == "create" and one.kind in ("type", "relation_type", "interface")
-    ]
-    if made:
-        shown = ", ".join(made[:5]) + (f" 외 {len(made) - 5}개" if len(made) > 5 else "")
-        out.warnings.append(UNLOCKED_WARNING.format(names=shown))
+    warning = planview.unlocked_warning(prepared)
+    if warning:
+        out.warnings.append(warning)
     return out
 
 
@@ -3233,6 +3877,7 @@ def delete_plan(
     kind: DeleteKind,
     slug: str,
     key: str | None = None,
+    source: str = Query(default="", description=DELETE_SOURCE),
     _: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> DeletePlanOut:
@@ -3250,18 +3895,20 @@ def delete_plan(
     if kind == "group":
         found = _group_deletion(db, _group(db, slug))
     elif kind == "type":
-        found = _type_deletion(db, _type(db, slug))
+        found = _type_deletion(db, _type(db, slug), source=source)
     elif kind == "relation_type":
-        found = _relation_type_deletion(db, _relation_type(db, slug))
+        found = _relation_type_deletion(db, _relation_type(db, slug), source=source)
     elif kind == "interface":
-        found = _interface_deletion(db, _interface(db, slug))
+        found = _interface_deletion(db, _interface(db, slug), source=source)
     elif kind == "property":
         assert key is not None
-        found = _property_deletion(db, _type(db, slug), _property(db, slug, key))
+        found = _property_deletion(
+            db, _type(db, slug), _property(db, slug, key), source=source
+        )
     else:
         assert key is not None
         found = _interface_property_deletion(
-            db, _interface(db, slug), _interface_property(db, slug, key)
+            db, _interface(db, slug), _interface_property(db, slug, key), source=source
         )
     return DeletePlanOut(
         kind=kind,
@@ -3277,6 +3924,37 @@ def delete_plan(
         warnings=found.warnings,
         core_consumers=found.core_consumers,
         purge_deleted=found.doomed.objects,
+        managed_by=found.managed_by,
+    )
+
+
+@router.get("/check", response_model=OntologyCheckOut)
+def check_ontology(
+    kind: str | None = Query(
+        default=None,
+        description="한 종류만 — " + " · ".join(checkup.KINDS),
+    ),
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> OntologyCheckOut:
+    """**정의 점검** — 지우거나 묶을 후보(ADR 0092). 아무것도 안 바꾼다.
+
+    아무도 안 채우고 안 쓰는 속성 · 따로 있는 같은 속성(인터페이스 후보) · 타입마다 종류가 다른
+    같은 키 · 아무도 안 고른 선택 값 · 오래 빈 타입 · 맺힌 관계가 없는 관계 종류 · 설명 없는
+    공개 타입. 줄마다 까닭(`reason`)과 다음 걸음(`next` — 삭제 미리 보기 · 종류 변경 · 정의
+    가져오기)을 싣는다. 정리는 그 미리 보기를 거쳐 사람이 정한다. 큰 타입은 표본 어림이다
+    (`estimated`). 객체 수까지 세므로 시스템 관리자만."""
+    if kind is not None and kind not in checkup.KINDS:
+        raise InvalidValue(
+            code("ONTOLOGY", 103),
+            f"점검 종류는 {' · '.join(checkup.KINDS)} 중 하나입니다: {kind}",
+        )
+    found = checkup.run(db, user, kind=kind)
+    return OntologyCheckOut(
+        items=[CheckItemOut(**dataclasses.asdict(one)) for one in found.items],
+        counts=found.counts,
+        kinds=dict(checkup.KIND_LABELS),
+        notes=found.notes,
     )
 
 
@@ -3356,6 +4034,12 @@ def restore_snapshot(
     dry_run: bool = Query(
         default=False, description="되돌리지 않고 계획만 본다 — 무엇이 바뀌고 무엇을 잃는지"
     ),
+    expected_fingerprint: str | None = Query(
+        default=None,
+        max_length=128,
+        description="미리 본 계획(`dry_run=true`)의 `fingerprint` — 주면 지금 계획이 그것과 "
+        "같을 때만 되돌린다(다르면 ONTOLOGY-114)",
+    ),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> ImportPlanOut:
@@ -3365,7 +4049,9 @@ def restore_snapshot(
     곳을 잃는다 — 되돌리기가 그것까지 하면 되돌리기 자체가 위험해진다.
 
     `dry_run` 은 가져오기의 미리 보기와 같은 계획이다(기계가 되돌리기 전에 사람에게 보일
-    자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다.
+    자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다. 미리 본 계획의
+    `fingerprint` 를 `expected_fingerprint` 로 주면 그 계획대로만 되돌린다(ONTOLOGY-114).
+    값이 많은 종류 변경이 들면 ONTOLOGY-115 — 그 속성을 「종류 변경」 작업으로 먼저.
     """
     row = db.get(OntologySnapshot, snapshot_id)
     if row is None:
@@ -3375,22 +4061,35 @@ def restore_snapshot(
     schema, notes = importer.upgrade_snapshot(row.schema or {})
     if dry_run:
         try:
-            planned = importer.plan(db, schema)
+            planned = importer.plan(db, schema, keep_reserved=True, in_request=True)
         except ValueError as caught:
             db.rollback()
             raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+        # 지문은 옛 모양 알림(`notes`)을 더하기 전에 — 적용 직전의 계획에는 그것이 없다.
+        mark = planview.fingerprint(planned)
         planned.warnings.extend(notes)
         db.rollback()
-        return _plan_out(planned, applied=False, snapshot_id=None)
+        return _plan_out(planned, applied=False, snapshot_id=None, mark=mark)
 
     # 되돌리기 **직전**도 남긴다 — 되돌린 것을 되돌릴 수 있어야 한다.
     before = _snapshot(db, user, reason=f"복원 직전 ({row.taken_at:%Y-%m-%d %H:%M})")
     try:
         # 누가 되돌렸는지가 값 변환의 이력에도 남는다(종류가 바뀐 뒤의 복원은 값도 변환한다).
-        prepared = importer.apply(db, schema, actor=user, reason="스냅샷 복원")
+        prepared = importer.apply(
+            db,
+            schema,
+            actor=user,
+            reason="스냅샷 복원",
+            keep_reserved=True,
+            in_request=True,
+            before_apply=_fingerprint_guard(expected_fingerprint),
+        )
     except ValueError as caught:
         db.rollback()
         raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+    except AppError:
+        db.rollback()
+        raise
     prepared.warnings.extend(notes)
     if prepared.errors:
         db.rollback()

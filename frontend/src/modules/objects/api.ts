@@ -312,15 +312,20 @@ export interface ImportRow {
   /** 바뀌는 칸. 「고침」 이 무엇을 고치는지 — 안 보여 주면 사람은 안 누른다. */
   changes: string[]
   message: string
+  /** 막지 않지만 읽고 적용할 것 — 문서 올리기의 빈 본문 · 그림 꼴로 못 읽은 자리(ADR 0099). */
+  warnings?: string[]
 }
 
 export interface ImportPlan {
   applied: boolean
   rows: ImportRow[]
-  /** 행과 무관한 오류(모르는 열, 상한). **하나라도 있으면 아무것도 안 넣는다.** */
+  /** 행과 무관한 오류(모르는 열, 상한). **하나라도 있으면 아무것도 안 넣는다.** 문서 올리기의
+   *  0.4.107 결과에는 없다 — 읽는 쪽이 없는 것으로 본다. */
   errors: string[]
   counts: Record<'create' | 'update' | 'unchanged' | 'unlink' | 'error', number> &
     Partial<Record<'delete' | 'merge' | 'deprecate', number>>
+  /** 경고가 있는 줄 수(문서 올리기). */
+  warned?: number
 }
 
 /** 여럿 골라 한 칸 바꾸기의 계획 — 행마다 무엇이 되는지. */
@@ -1474,10 +1479,14 @@ export const objectApi = {
   /** 이 객체의 이력 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. */
   history: (typeSlug: string, id: string) =>
     api.get<HistoryEntry[]>(`/objects/${typeSlug}/${id}/history`),
-  /** 그 시점 값으로 고친다 — 저장과 같은 검증을 거쳐서. */
-  restore: (typeSlug: string, id: string, entryId: string) =>
+  /**
+   * 그 시점 값으로 고친다 — 저장과 같은 검증을 거쳐서. `baseUpdatedAt` 은 견준 화면을 그린 객체의
+   * `updated_at` — 그 사이 누가 수정했으면 409(OBJECTS-0162, `isStaleEdit`).
+   */
+  restore: (typeSlug: string, id: string, entryId: string, baseUpdatedAt?: string) =>
     api.post<ObjectRow>(`/objects/${typeSlug}/${id}/restore`, {
       entry_id: entryId,
+      ...(baseUpdatedAt ? { base_updated_at: baseUpdatedAt } : {}),
     }),
   /** 삭제 전에 — 이 객체를 가리키는 것. */
   references: (typeSlug: string, id: string) =>

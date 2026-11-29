@@ -45,6 +45,15 @@ class ObjectTombstoneIn(BaseModel):
     merged_into: str | None = None
     """다른 것에 **합쳐져** 사라졌으면 이긴 쪽의 식별자. 받는 쪽은 합치기를 계획에 올린다 —
     그래야 이쪽에서 그것을 가리키던 참조 · 관계가 이긴 쪽으로 옮겨진다."""
+    action: Literal["deprecate", "delete"] = "deprecate"
+    """받는 쪽이 무엇을 하나(ADR 0090) — `deprecate`(기본)는 사용 중지로 둔다. `delete` 는
+    화면의 삭제와 같다(`deleted_at` — 이력 · 감사 기록은 남고, 되살리는 길은 없다).
+
+    `delete` 는 **그 타입을 잠근 원천의 묶음만**(`managed_by == source`) 쓴다 — 시험으로 보낸
+    것 · 잘못 보낸 것을 보낸 쪽이 치우는 길이다. 이미 사용 중지된 객체에도 된다. 가리키는
+    것(다른 객체의 칸 · 선)이 있으면 화면의 막기(`mode=block`)처럼 그 줄을 오류로 둔다 — 같은
+    묶음이 함께 끊는 선 · 함께 지우는 객체는 빼고 센다. 합치기(`merged_into`)와 함께 적지
+    않는다."""
 
 
 class RelationTombstoneIn(BaseModel):
@@ -102,12 +111,45 @@ class BundleOriginIn(BaseModel):
         return value
 
 
+class DocumentIn(BaseModel):
+    """**문서 본문** 하나(ADR 0053) — 행에 붙인 마크다운을 그 객체의 문서 칸에 쓴다. 객체는
+    식별자(`key`)로 찾는다 — 같은 묶음이 만드는 객체여도 된다(객체 단계 뒤에 쓴다)."""
+
+    type_slug: str = Field(min_length=1)
+    workspace_slug: str | None = None
+    """객체의 부서 — 식별자 범위가 부서(`key_scope="workspace"`)인 타입에서 어느 부서의
+    것인지 가른다(객체 묶음의 `workspace_slug` 와 같은 값). 비우면 그 식별자가 한 부서에만
+    있을 때 그것, 여럿이면 줄 오류."""
+    key: str = Field(min_length=1)
+    """객체의 식별자 — 이름으로는 안 찾는다(같은 이름이 여럿일 수 있다)."""
+    property: str = Field(min_length=1)
+    """문서 칸의 키(`data_type="document"`)."""
+    body: str = Field(max_length=1_000_000)
+    note: str = Field(default="", max_length=200)
+    """판의 까닭 한 줄 — 비우면 「묶음 가져오기」."""
+
+
+class DocumentPlanOut(BaseModel):
+    type_slug: str
+    workspace_slug: str | None = None
+    key: str
+    property: str
+    action: Literal["create", "update", "unchanged", "pending", "error"]
+    """`create` 첫 판 · `update` 판이 오름 · `unchanged` 본문이 그대로 · `pending` 이 묶음이
+    만들 객체(가벼운 미리 보기 — 적용할 때 쓴다) · `error`."""
+    chars: int
+    message: str = ""
+
+
 class BundleIn(BaseModel):
     ontology: dict[str, Any] | None = None
     """`ontology/import` 와 같은 스키마. 없으면 정의는 안 건드린다."""
     objects: list[ObjectBatchIn] = Field(default_factory=list)
     """**적는 차례대로 넣는다** — 다른 타입을 참조하는 타입은 그 뒤에 둔다."""
     relations: list[RelationBatchIn] = Field(default_factory=list)
+    documents: list[DocumentIn] = Field(default_factory=list)
+    """**문서 본문** — 객체 · 관계 단계 뒤에 그 객체의 문서 칸에 쓴다(판이 오른다). 묶음
+    되돌리기는 문서를 되돌리지 않는다 — 문서의 판이 남아 옛 판으로 돌린다."""
     tombstones: TombstonesIn | None = None
     """허브에서 **사라진 것** — 지운 객체와 끊긴 선. 받는 쪽은 지우지 않는다: 객체는
     **사용 중지**, 합쳐진 것은 **합치기**, 선은 **끊기**로 계획에 올린다."""
@@ -177,7 +219,10 @@ class BundleOut(BaseModel):
     objects: list[BatchOut]
     relations: list[BatchOut]
     tombstones: RowsPlanOut | None = None
-    """사라진 것을 어떻게 할지 — 줄마다 `merge` · `deprecate` · `unlink` · `unchanged`."""
+    """사라진 것을 어떻게 할지 — 줄마다 `merge` · `deprecate`(사용 중지) · `delete`(원천이
+    지움, ADR 0090) · `unlink` · `unchanged` · `error`."""
+    documents: list[DocumentPlanOut] = []
+    """문서 본문마다 무엇이 되나."""
     errors: list[str]
     """묶음 전체에 걸린 오류(권한 등)."""
     snapshot_id: uuid.UUID | None

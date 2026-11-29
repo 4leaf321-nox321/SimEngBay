@@ -215,7 +215,7 @@ def _fingerprint_guard(work: Work) -> Callable[[bulk.Plan], None]:
         if wanted and fingerprint(plan) != wanted:
             raise Conflict(
                 code("JOBS", 20),
-                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 바꿨습니다. 아무것도 넣지 "
+                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 변경했습니다. 아무것도 적용하지 "
                 "않았으니 다시 미리 보고 적용하세요.",
             )
 
@@ -313,7 +313,7 @@ def bundle_import(work: Work) -> dict[str, Any]:
         if wanted and bundle_services.fingerprint(outcome) != wanted:
             raise Conflict(
                 code("JOBS", 20),
-                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 바꿨습니다. 아무것도 넣지 "
+                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 변경했습니다. 아무것도 적용하지 "
                 "않았으니 다시 미리 보고 적용하세요.",
             )
 
@@ -924,7 +924,7 @@ def _sync_in_order(
             source = work.db.get(DataSource, planned.id, populate_existing=True)
             if source is None:  # 차례가 도는 사이 지워졌다
                 done.append(
-                    {"slug": planned.slug, "status": "skipped", "error": "지워졌습니다"}
+                    {"slug": planned.slug, "status": "skipped", "error": "삭제됐습니다"}
                 )
                 continue
             if not source.is_active:
@@ -996,6 +996,7 @@ def filestore_gc(work: Work) -> dict[str, Any]:
     found = gc.scan(work.db, progress=work.progress)
     size = _megabytes(found.orphan_bytes + found.temp_bytes)
     if not work.params.get("apply"):
+        foreign = gc.looks_foreign(found)
         return {
             "applied": False,
             "ok": bool(found.orphans or found.temp),
@@ -1005,13 +1006,16 @@ def filestore_gc(work: Work) -> dict[str, Any]:
             "recent": found.recent,
             "scanned": found.scanned,
             "sample": [relative for relative, _ in found.orphans[: gc.SAMPLE]],
+            # 저장소 대부분이 고아 — 적용 전에 사람이 읽을 경고(자동 정리는 여기서 멈춘다).
+            "warnings": [foreign] if foreign else [],
             "summary": (
-                f"지울 것 — 고아 파일 {len(found.orphans):,}개 · 임시 파일 "
-                f"{len(found.temp):,}개({size}) · 훑은 파일 {found.scanned:,}개 · 하루가 안 "
-                f"지나 남길 것 {found.recent:,}개"
+                f"삭제할 것 — 고아 파일 {len(found.orphans):,}개 · 임시 파일 "
+                f"{len(found.temp):,}개({size}) · 탐색한 파일 {found.scanned:,}개 · 업로드한 "
+                f"지 하루가 안 되어 남길 것 {found.recent:,}개"
+                + (f" — 주의: {foreign}" if foreign else "")
             ),
         }
-    work.progress("지우기", 0, 0)
+    work.progress("삭제", 0, 0)
     done = gc.clean(work.db, found)
     return {
         "applied": True,
@@ -1159,12 +1163,14 @@ def webhook_dispatch(work: Work) -> dict[str, Any]:
     """밀린 웹훅을 보낸다 — `webhooks/services.deliver_pending` 이 제 연결로 한 건씩 커밋한다.
 
     남은 수(다시 보낼 것)를 결과에 적는다. 워커가 `RETRY_AFTER_SECONDS` 뒤에 남은 것을 보고
-    작업을 다시 넣는다 — 전에는 프로세스 안의 타이머였고, 그래서 재시작하면 사라졌다.
+    작업을 다시 넣는다 — 전에는 프로세스 안의 타이머였고, 그래서 재시작하면 사라졌다. 보낸 수를
+    진행으로 적는다 — 받는 쪽이 느리면 한 바퀴가 2분까지 가고(`RUN_BUDGET_SECONDS`), 그동안
+    「보내기 0/0」 만 보이면 멎은 것과 구별되지 않는다.
     """
     from app.modules.webhooks import services as webhook_services
 
     work.progress("보내기", 0, 0)
-    left = webhook_services.dispatcher.deliver_pending()
+    left = webhook_services.dispatcher.deliver_pending(progress=work.progress)
     return {"left": left}
 
 
@@ -1178,6 +1184,31 @@ def ontology_retype(work: Work) -> dict[str, Any]:
     from app.modules.ontology import routes as ontology_routes
 
     return ontology_routes.run_retype_job(work.db, user, work.params, work.progress)
+
+
+def ontology_rename(work: Work) -> dict[str, Any]:
+    """속성 키 변경 — 값이 있는 객체가 많은 타입(ADR 0093). 계획 → 사람 확정 → 적용.
+    화면과 **같은 함수**(`ontology.routes.run_rename_job`)를 부른다."""
+    user = _user(work)
+    if not user.is_system_admin:
+        raise Forbidden(code("JOBS", 21), "키 변경은 시스템 관리자만 합니다.")
+    from app.modules.ontology import routes as ontology_routes
+
+    return ontology_routes.run_rename_job(
+        work.db, user, work.params, work.progress, job_id=work.job.id
+    )
+
+
+def ontology_move(work: Work) -> dict[str, Any]:
+    """객체를 다른 타입으로 옮기기(ADR 0094) — 계획 → 사람 확정 → 적용. 화면과 같은 함수."""
+    user = _user(work)
+    if not user.is_system_admin:
+        raise Forbidden(code("JOBS", 21), "객체 옮기기는 시스템 관리자만 합니다.")
+    from app.modules.ontology import routes as ontology_routes
+
+    return ontology_routes.run_move_job(
+        work.db, user, work.params, work.progress, job_id=work.job.id
+    )
 
 
 def objects_rewrite(work: Work) -> dict[str, Any]:
@@ -1199,6 +1230,16 @@ def objects_photos(work: Work) -> dict[str, Any]:
     # 않는다. 저장소(`_jobs/`)의 큰 것은 그 파일을, DB 의 작은 것은 그 바이트를 같은 모양으로.
     with work.open_input() as source:
         return photos.run(work.db, _user(work), work.params, source, progress=work.progress)
+
+
+def documents_push(work: Work) -> dict[str, Any]:
+    """문서 올리기 — zip 하나(목록 · 마크다운 · 그림)로 여러 객체의 문서 칸에 본문을 쓴다
+    (`objects/docpush.py`, ADR 0099). 계획 → 사람 확정 → 적용. 정제 키트의 `document_push` 가
+    zip 을 만들어 넣는다 — 본문이 모델의 도구 인자를 거치지 않는다."""
+    from app.modules.objects import docpush
+
+    with work.open_input() as source:
+        return docpush.run(work.db, _user(work), work.params, source, progress=work.progress)
 
 
 # --- 부서 통폐합 -----------------------------------------------------------------
@@ -1261,10 +1302,26 @@ register(
         max_file_setting="job_photos_max_bytes",
     )
 )
+register(
+    Kind(
+        "documents_push",
+        "문서 올리기",
+        True,
+        True,
+        documents_push,
+        public=True,
+        # 그림이 든 zip — 사진 일괄 업로드와 같은 상한.
+        max_file_setting="job_photos_max_bytes",
+    )
+)
 register(Kind("objects_rewrite", "병합 · 참조 비우고 지우기", False, False, objects_rewrite))
 register(
     Kind("ontology_retype", "속성 종류 변경", False, True, ontology_retype, admin_only=True)
 )
+register(
+    Kind("ontology_rename", "속성 키 변경", False, True, ontology_rename, admin_only=True)
+)
+register(Kind("ontology_move", "객체 옮기기", False, True, ontology_move, admin_only=True))
 register(Kind("relations_import", "관계 일괄 입력", True, True, relations_import, public=True))
 register(Kind("bundle_import", "묶음 가져오기", True, True, bundle_import))
 register(Kind("bundle_undo", "묶음 되돌리기", False, True, bundle_undo))

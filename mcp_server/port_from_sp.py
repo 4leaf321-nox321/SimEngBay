@@ -1,15 +1,14 @@
 """SP 의 MCP 서버 · 안내서 · 시험에서 **온톨로지 도구**를 SimEngBay 로 옮긴다(ADR 0015 D 단계).
 
     python3 mcp_server/port_from_sp.py ../StandardPlatform f530538
-    cd backend && .venv/bin/ruff check --fix ../mcp_server tests/api/test_mcp_ontology*.py \\
-        --config pyproject.toml && .venv/bin/ruff format ../mcp_server tests/api --config pyproject.toml
 
 SP 저장소의 그 판에서 `mcp_server/server.py` · `guide/GUIDE.md` · `tests/test_server.py` 와 백엔드 시험
 `tests/api/test_mcp_tools.py` · `test_mcp_admin_tools.py` 를 읽어(git, 읽기만) 다음을 **다시 쓴다**:
 `mcp_server/ontology.py` · `mcp_server/tests/test_ontology_sp.py` · `guide/GUIDE.md` 의 표시 사이
 (`<!-- port_from_sp.py 가 쓴다: 시작 -->` … `끝`) · `backend/tests/api/test_mcp_ontology_tools.py` ·
-`test_mcp_ontology_admin_tools.py`. 모두 손으로 고치지 말고 이 스크립트를 고친다(뒤의 ruff 는 쓰지 않게
-된 import 를 걷고 줄을 맞출 뿐이다). 손으로 줄 번호를 박지 않는다: 최상위 덩어리로 잘라 이름으로 고르므로
+`test_mcp_ontology_admin_tools.py`. 모두 손으로 고치지 말고 이 스크립트를 고친다. 끝에서 그 다섯에 백엔드
+venv 의 ruff(`check --fix` · `format`)를 스스로 돌린다 — 쓰지 않게 된 import 를 걷고 줄을 맞출 뿐이고, 그래야
+CI 의 ruff 를 지나 다시 만들어도 같다. 손으로 줄 번호를 박지 않는다: 최상위 덩어리로 잘라 이름으로 고르므로
 SP 가 바뀌어도 같은 방법으로 다시 옮긴다(CompCore `mcp_server/port_from_sp.py` 와 같은 방식).
 
 SP 판을 바꿀 때는 백엔드도 같은 판이어야 한다 — 도구 인자가 백엔드의 경로 · 칸에 묶여 있다.
@@ -19,6 +18,7 @@ SP 판을 바꿀 때는 백엔드도 같은 판이어야 한다 — 도구 인�
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -551,3 +551,23 @@ for out, src, name in (
     src = '"""' + NOTE.format(name=name) + src[3:]
     out.write_text("# ruff: noqa: E501\n" + src.rstrip() + "\n", encoding="utf-8")
 print("backend tests:", OUT_BACKEND.name, OUT_ADMIN.name)
+
+# --- 마무리 — 생성물에 ruff(쓰지 않게 된 import 걷기 · 차례 · 줄 맞추기) --------------------
+# CI 의 ruff 를 그대로 지나야 「다시 만들어도 같다」 가 선다. 백엔드 venv 의 ruff 를 쓴다(판이 고정돼 있다).
+BACKEND = HERE.parent / "backend"
+ruff = BACKEND / ".venv" / "bin" / "ruff"
+ruff_bin = str(ruff) if ruff.exists() else shutil.which("ruff")
+made = [OUT, OUT_TESTS, OUT_BACKEND, OUT_ADMIN]
+if ruff_bin is None:
+    sys.exit(
+        "ruff 를 찾지 못했다 — backend 에서 이것을 돌린다: .venv/bin/ruff check --fix "
+        + " ".join(str(one) for one in made)
+        + " --config pyproject.toml && .venv/bin/ruff format <같은 파일> --config pyproject.toml"
+    )
+for args in (["check", "--fix", "--quiet"], ["format", "--quiet"]):
+    subprocess.run(
+        [ruff_bin, *args, *(str(one) for one in made), "--config", "pyproject.toml"],
+        cwd=BACKEND,
+        check=True,
+    )
+print("ruff: check --fix · format —", len(made), "files")

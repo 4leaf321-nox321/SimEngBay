@@ -99,7 +99,6 @@ DROP = {
     "BASE_INSTRUCTIONS",
     "mcp",
     "__main__",
-    "transport_security",
     # 접속마다 안내문 첫머리에 싣는 자기소개(SP ADR 0019) — SimEngBay 껍데기는 고정 안내문이다.
     # 플랫폼을 가르는 단서는 `whoami` 의 `platform` 과 `platform_profile` 이 준다.
     "PROFILE_TTL",
@@ -212,7 +211,8 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   `guide/GUIDE.md` 의 표시 사이, SP 의 overview 는 주제 `ontology`).
 - **들이지 않은 것** — 접속마다 안내문 첫머리에 싣는 자기소개(SP ADR 0019 — SimEngBay 껍데기는
   고정 안내문이다; 소개는 `whoami` 의 `platform` · `platform_profile` 로 읽는다), 서버
-  껍데기(이름 · 안내문 · 기동 · 받을 Host).
+  껍데기(이름 · 안내문 · 기동). 받을 Host · Origin 규칙(`transport_security`)은 들여 `server.py`
+  의 기동부가 쓴다(포털 nginx 의 `<id>-mcp` 길 — 사용자 결정 2026-11-29).
 - **들인 감싸기**(SP 의 `tool()` 그대로): `_named`(도구 이름을 백엔드로, SP ADR 0078) ·
   `_traced` · `_with_screen_urls` · `_admin_only`(이 모듈의 `DESTRUCTIVE_TOOLS` 는 MCP 로는
   시스템 관리자만, SP ADR 0030) · `_paths_guarded`(인자로 경로를 바꾸지 못한다, SP ADR 0102
@@ -242,6 +242,7 @@ import re
 import secrets
 import shlex
 import time
+from collections.abc import Mapping
 from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -380,9 +381,6 @@ DROP_TESTS = {
     "test_안내문_첫머리는_사람의_소개_지금_담긴_것_낡음을_함께_싣는다",
     "test_접속하는_사람의_토큰으로_지금_담긴_것을_세어_안내문에_싣는다",
     "test_whoami_와_안내서는_지금의_플랫폼을_싣는다",  # SimEngBay 의 whoami — test_server.py
-    "test_localhost_에_묶이면_라이브러리처럼_localhost_만_받는다",
-    "test_허용_Host_에_포털_호스트를_적으면_그_Host_와_Origin_을_받는다",
-    "test_Origin_만_다른_곳은_따로_적고_아무것도_안_적으면_검사를_끈다",
     "test_토큰마다_짧게_붙들고_백엔드가_안_닿으면_붙들던_것으로",  # 접속마다의 자기소개 캐시
     "test_요청서_틀의_위험_도구_목록이_서버와_같다",  # 합집합(해석 + 온톨로지)은 test_server.py 가
 }

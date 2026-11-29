@@ -9,7 +9,8 @@
   `guide/GUIDE.md` 의 표시 사이, SP 의 overview 는 주제 `ontology`).
 - **들이지 않은 것** — 접속마다 안내문 첫머리에 싣는 자기소개(SP ADR 0019 — SimEngBay 껍데기는
   고정 안내문이다; 소개는 `whoami` 의 `platform` · `platform_profile` 로 읽는다), 서버
-  껍데기(이름 · 안내문 · 기동 · 받을 Host).
+  껍데기(이름 · 안내문 · 기동). 받을 Host · Origin 규칙(`transport_security`)은 들여 `server.py`
+  의 기동부가 쓴다(포털 nginx 의 `<id>-mcp` 길 — 사용자 결정 2026-11-29).
 - **들인 감싸기**(SP 의 `tool()` 그대로): `_named`(도구 이름을 백엔드로, SP ADR 0078) ·
   `_traced` · `_with_screen_urls` · `_admin_only`(이 모듈의 `DESTRUCTIVE_TOOLS` 는 MCP 로는
   시스템 관리자만, SP ADR 0030) · `_paths_guarded`(인자로 경로를 바꾸지 못한다, SP ADR 0102
@@ -39,6 +40,7 @@ import re
 import secrets
 import shlex
 import time
+from collections.abc import Mapping
 from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -5750,6 +5752,45 @@ def _has_port(host: str) -> bool:
     """`host:8042` · `[::1]:8042` · `host:*` — 대괄호 안의 `:` 는 IPv6 주소다."""
     tail = host.rsplit("]", 1)[-1]
     return ":" in tail
+
+
+def transport_security(env: Mapping[str, str]) -> Any:
+    """들어오는 요청의 Host · Origin 을 무엇까지 받나 — 기동 때 환경으로 정한다.
+
+    - 보호를 켜는 때: localhost 에 묶였거나(라이브러리와 같다) `MCP_ALLOWED_HOSTS` 를 적었을
+      때. 목록은 localhost(위) + 적은 것.
+    - 0.0.0.0 처럼 바깥에 열고 아무것도 안 적었으면 끈다 — 인증은 토큰(백엔드가 검증), 망
+      보호는 방화벽 · 앞의 nginx 에 맡기는 사내망.
+    - 포트 없이 적은 호스트(`portal.example`)는 포트가 붙어 와도(`portal.example:443`) 받는다 —
+      라이브러리의 `:*` 는 포트가 있을 때만 맞는다.
+    - 적은 호스트마다 `http://<호스트>` · `https://<호스트>` 를 Origin 으로도 받는다. 같은
+      호스트의 화면이 부르는 것이다. 그 밖의 Origin 은 `MCP_ALLOWED_ORIGINS`(쉼표 구분)에.
+    """
+    # 여기서 읽는다 — 백엔드 시험은 `mcp.server.fastmcp` 만 대역으로 두고 이 모듈을
+    # import 한다.
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    host = env.get("MCP_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    extra_hosts = _listed(env.get("MCP_ALLOWED_HOSTS", ""))
+    if host not in ("127.0.0.1", "localhost", "::1") and not extra_hosts:
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    hosts: list[str] = list(LOCAL_HOSTS)
+    origins: list[str] = list(LOCAL_ORIGINS)
+    for one in extra_hosts:
+        base = one[:-2] if one.endswith(":*") else one
+        hosts.append(one)
+        if not _has_port(one):
+            hosts.append(f"{one}:*")
+        for scheme in ("http", "https"):
+            origins.append(f"{scheme}://{base}")
+            if not _has_port(base):
+                origins.append(f"{scheme}://{base}:*")
+    origins.extend(_listed(env.get("MCP_ALLOWED_ORIGINS", "")))
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys(hosts)),
+        allowed_origins=list(dict.fromkeys(origins)),
+    )
 
 
 # --- 기동 ----------------------------------------------------------------------

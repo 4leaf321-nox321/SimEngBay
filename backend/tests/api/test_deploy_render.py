@@ -586,6 +586,46 @@ def test_위임_비밀은_env_에만_있고_요청서와_화면에_없다(bundle
     assert "새로 만들어" not in shown
 
 
+def test_요청서는_포털_호스트를_MCP_가_받을_Host_로_적는_명령을_보인다(
+    bundle: Path, tmp_path: Path
+) -> None:
+    """포털 nginx 의 `<id>-mcp` 라우트(사용자 결정 2026-11-29 — SP ADR 0028 보강, 요청서
+    3절)는 Host 에 포털 호스트를 싣는다 — 우리 MCP 가 받을 Host 에 없으면 421 · 403 이고,
+    포털이 중계를 따로 둬야 한다. 요청서를 만들 때 이 설치에 맞는 명령(포털 호스트 ·
+    게이트웨이가 부르는 서버 주소)을 보인다. **옛 호스트는 남긴다** — 포털이 그 길을 열기
+    전에는 게이트웨이 · 직접 주소가 그것으로 붙는다."""
+    ha = {**HA_ENV, "DATA_DIR": str(tmp_path / "data" / "vibrobay")}
+    env_file = Path(ha["DATA_DIR"]) / ".env"
+    env_file.parent.mkdir(parents=True)
+    shutil.copy(DEPLOY / ".env.production.example", env_file)
+    with env_file.open("a", encoding="utf-8") as out:
+        out.write("PORTAL_LAUNCH_URL=https://portal.example/launch/vibrobay\n")
+    want = "MCP_ALLOWED_HOSTS=portal.example,10.0.0.1:8072,10.0.0.2:8072"
+    # 바깥에 열고 받을 Host 를 안 적었다 — 검사가 꺼져 있다고 말하고, 켜는 명령을 보인다.
+    shown, _, _ = _hwax_request(
+        bundle, tmp_path, "vibrobay", port=8070, MCP_HOST="0.0.0.0", **ha
+    )
+    assert "검사가 꺼져 있습니다" in shown and want in shown
+    # 받을 Host 를 적었는데 포털 호스트가 없다 — 경고하고, 옛 것을 남긴 채 더하는 명령을
+    # 보인다.
+    shown, _, _ = _hwax_request(
+        bundle,
+        tmp_path,
+        "vibrobay",
+        port=8070,
+        MCP_HOST="0.0.0.0",
+        MCP_ALLOWED_HOSTS="10.0.0.1:8072",
+        **ha,
+    )
+    assert "포털 호스트(portal.example)가 없습니다" in shown
+    assert "MCP_ALLOWED_HOSTS=10.0.0.1:8072,portal.example" in shown
+    # 이 서버 안에만 열렸으면 바인딩과 받을 Host 를 함께 고치는 명령이다.
+    shown, _, _ = _hwax_request(
+        bundle, tmp_path, "vibrobay", port=8070, MCP_HOST="127.0.0.1", **ha
+    )
+    assert f"MCP_HOST=0.0.0.0 {want}" in shown
+
+
 def test_요청서의_위험_도구는_틀과_같다(bundle: Path, tmp_path: Path) -> None:
     """포털 담당이 `_INVOKE_DENY_EXACT` 에 넣을 목록이 채운 요청서에도 그대로 실린다(틀과
     서버의 목록이 같은지는 MCP 시험이 본다)."""

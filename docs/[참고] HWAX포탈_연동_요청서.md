@@ -27,14 +27,14 @@
 | 항 | 포털 · 게이트웨이 쪽 변경 |
 | --- | --- |
 | 2 | 이름은 하나 — `{{ID}}` (경로 id = 타일 id = audience = 게이트웨이 키 = 위임 키 = 권한 plat id) |
-| 3 | `routes.local.env` 의 `{{ID}}=http://<A 주소>:{{APP_PORT}}/` · `loc_extras()` 에 `{{ID}}` |
+| 3 | `routes.local.env` 의 `{{ID}}=http://<A 주소>:{{APP_PORT}}/` · `{{ID}}-mcp=http://<A 주소>:{{MCP_PORT}}/` · `loc_extras()` 에 `{{ID}}` |
 | 4 | `systems.yaml` 타일(jwt-handoff) · 포털 JWKS 주소를 우리에게 |
 | 5 | 게이트웨이 MCP 백엔드 `{{ID}}` + 사람별 위임 `PER_USER_SSO_APPS` 의 `{{ID}}:{{PREFIX}}` |
 | 6 | `access.local.yaml` 의 플랫폼 `{{ID}}` |
 | 7 | 우리 위험 도구를 게이트웨이 `_INVOKE_DENY_EXACT` 에(한 번) |
 | 7-1 | 결과 화면(MCP Apps 패널) — **요청 없음**, 포털 패널 호스트가 그대로 띄운다(알림) |
 | 8 | B 전환 — 사람이 주소를 바꾸고 `update-all` 다시 |
-| 11 | 요청하지 않는 것 — `/{{ID}}/mcp` 라우트 · 포털 「연결」(PAT 등록부) · B 자동 전환 |
+| 11 | 요청하지 않는 것 — 포털 「연결」(PAT 등록부) · B 자동 전환 |
 
 ## 1. 주소와 방화벽
 
@@ -45,7 +45,7 @@
 | 앱 | `:{{APP_PORT}}` — 한 프로세스가 화면 + API(`/api/…`). 포털 nginx 는 **접두어를 벗겨** 넘긴다(끝 `/`) — 우리 `PUBLIC_PATH=/{{ID}}` 가 화면 · 쿠키 · 돌아갈 곳을 그 아래로 맞춘다 |
 | 포털 로그인 콜백 | `/{{ID}}/api/auth/portal-callback` — POST, 폼 필드 `token`(포털 기본 `handoff_param`) |
 | 사람별 위임 발급 | `http://<A 주소>:{{APP_PORT}}/api/auth/sso` — 게이트웨이가 **직접** 부른다(포털 nginx 를 안 거친다 · 접두어 없음) |
-| MCP | `http://<A 주소>:{{MCP_PORT}}/mcp`(streamable-http) — **게이트웨이만** 부른다. 포털 nginx 경로로는 열지 않는다(RA 와 같다) |
+| MCP | `http://<A 주소>:{{MCP_PORT}}/mcp`(streamable-http) — 게이트웨이가 부르고(5절), 우리 토큰으로 직접 붙는 사람은 포털 nginx 의 `/{{ID}}-mcp/` 로 온다(3절 둘째 줄) |
 | 방화벽 | 포털 박스(nginx · 게이트웨이) → 우리 서버의 `:{{APP_PORT}}` · `:{{MCP_PORT}}`. 우리 서버 → 포털 `:8088`(JWKS — 4절) |
 
 ## 2. 이름은 하나로 — `{{ID}}`
@@ -58,11 +58,19 @@
 
 ## 3. 화면 라우트
 
-`backend/config/routes.local.env`(gitignore) — 한 줄:
+`backend/config/routes.local.env`(gitignore) — 두 줄:
 
 ```bash
 {{ID}}=http://<A 주소>:{{APP_PORT}}/        # 끝 / = 접두어 STRIP — 앱은 /api/… 로 받는다
+{{ID}}-mcp=http://<A 주소>:{{MCP_PORT}}/    # 우리 토큰으로 직접 붙는 MCP — /{{ID}}-mcp/mcp → :{{MCP_PORT}}/mcp
 ```
+
+둘째 줄은 사람이 우리 화면(「내 정보」)에서 토큰을 발급해 Claude 를 직접 붙이는 길이다 — 발급 화면이
+`https://<포털 호스트>/{{ID}}-mcp/mcp` 를 안내한다. 포털 개인 토큰으로 붙는 게이트웨이(5절)와는 따로다.
+
+**중계는 두지 않는다.** 둘째 줄은 Host · Origin 을 고치지 않고 그대로 넘기면 된다. 우리 MCP 가 포털 호스트를 받을
+Host 로 둔다(우리 쪽 `MCP_ALLOWED_HOSTS` — 그 호스트의 Origin 도 받는다). 우리가 그 값을 적기 전에는 421 · 403 이 나므로,
+421 · 403 이면 우리에게 알려 준다.
 
 `infra/scripts/gen-nginx-conf.sh` 의 `loc_extras()` — RA 와 같은 갈래에 id 하나:
 
@@ -159,8 +167,9 @@ PER_USER_SSO_APPS="… {{ID}}:{{PREFIX}}"                       # 이미 있는 
 
 ### 5-4. 도구 이름
 
-우리 MCP 는 도구 20개를 낸다(`get_guide` · `recipe_schema` · `folder_find` · `folder_preview` · `jobs_create` · `job_get` · `job_result` ·
-`study_get` …). 다른 앱과 겹치는 이름(`whoami` · `get_guide` · `jobs_list` …)은 게이트웨이 규칙대로 `{{ID}}_<도구>` 로 노출된다.
+우리 MCP 는 해석 도구(`get_guide` · `recipe_schema` · `folder_find` · `folder_preview` · `jobs_create` · `job_get` · `job_result` ·
+`study_get` … 30개)와 온톨로지 도구(Standard Platform 과 같은 이름 — `ontology_schema` · `objects_list` · `task_apply` … 119개)를
+낸다. 다른 앱과 겹치는 이름(`whoami` · `get_guide` · `jobs_list` · 온톨로지 도구 전부 …)은 게이트웨이 규칙대로 `{{ID}}_<도구>` 로 노출된다.
 `{{ID}}_<도구>` 별칭으로는 늘 부를 수 있다. 우리 쪽에서 할 것은 없다.
 
 ## 6. 권한 표 — `backend/config/access.local.yaml`(박스 파일)
@@ -230,8 +239,8 @@ platforms:
 
 ## 8. B 전환
 
-A 가 죽으면 **사람이** 주소를 B 로 바꾸고 `./infra/scripts/update-all.sh` 를 다시 돌린다(RA 와 같다). 세 자리를 같이 바꾼다 —
-`routes.local.env` 의 `{{ID}}=` · `provision.env` 의 `{{PREFIX}}_SSO_URL` · `gateway_config.json` 의 `{{ID}}.url`. 자동 전환은
+A 가 죽으면 **사람이** 주소를 B 로 바꾸고 `./infra/scripts/update-all.sh` 를 다시 돌린다(RA 와 같다). 네 자리를 같이 바꾼다 —
+`routes.local.env` 의 `{{ID}}=` · `{{ID}}-mcp=` · `provision.env` 의 `{{PREFIX}}_SSO_URL` · `gateway_config.json` 의 `{{ID}}.url`. 자동 전환은
 요청하지 않는다.
 
 ## 9. 진단 — 우리가 답하는 숫자
@@ -291,10 +300,11 @@ curl -s http://127.0.0.1:9110/tools-map | python3 -c 'import json,sys; print(sum
                                                                        # 20 — 우리 도구가 보인다
 ```
 
-- [ ] ① 위 숫자 — 화면 200 · health · 콜백 **303** · 게이트웨이 백엔드 True · 도구 20
+- [ ] ① 위 숫자 — 화면 200 · health · 콜백 **303** · 게이트웨이 백엔드 True · 도구 149(해석 30 + 온톨로지 119)
 - [ ] ② 9-2 — 점검 204, 승인된 사람으로 200 + `access_token`
 - [ ] ③ 포털 타일 「{{NAME}}」 을 누르면 로그인된 첫 화면(`/{{ID}}/`). 처음 보는 사람은 우리 로그인 화면에 「가입 승인을 기다립니다」
 - [ ] ④ Claude 를 포털 `/mcp-gw/mcp` 로 붙여 `{{ID}}_whoami`(또는 `whoami`)가 **그 사람**을 말한다 — 게이트웨이 감사에 `mode=as-user-pat`
+- [ ] ④-2 우리 화면 「내 정보」 에서 발급한 토큰으로 `https://<포털 호스트>/{{ID}}-mcp/mcp` 에 붙여 `whoami` 가 **그 사람**(3절 둘째 줄)
 - [ ] ⑤ 범용 실행기로 `{{ID}}_job_cancel` 을 부르면 「파괴·제어성 도구라 범용 실행기로 부를 수 없습니다」(7절)
 - [ ] ⑥ 해석 작업 「파일」 탭의 전체 다운로드(zip)가 504 없이 끝난다(3절)
 - [ ] ⑦ 다른 앱 라우트 무영향
@@ -302,6 +312,6 @@ curl -s http://127.0.0.1:9110/tools-map | python3 -c 'import json,sys; print(sum
 
 ## 11. 이번에 요청하지 않는 것
 
-- **`/{{ID}}/mcp` 라우트** — 포털 nginx 로 MCP 를 열지 않는다. 사람들의 Claude 는 게이트웨이로만 붙는다(RA 와 같다).
+- **`/{{ID}}/mcp` 라우트** — 그 길은 앱이다. 우리 토큰으로 직접 붙는 MCP 는 `/{{ID}}-mcp/`(3절 둘째 줄)다.
 - **포털 「연결」(PAT 등록부)** — 위임(5절)이 대신한다.
 - B 자동 전환 · 포털 `groups` 를 우리 부서로 옮기기(처음 보는 사람은 가입 신청으로 받고 부서는 우리 관리자가 정한다).

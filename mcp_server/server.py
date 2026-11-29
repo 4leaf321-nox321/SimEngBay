@@ -1409,22 +1409,16 @@ if __name__ == "__main__":
     host = os.environ.get("MCP_HOST", "127.0.0.1")
     mcp.settings.host = host
     mcp.settings.port = int(os.environ.get("MCP_PORT", "8072"))
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        # FastMCP 는 localhost 로 고정된 DNS rebinding 보호를 켠다 — 다른 주소로 열면 421
-        # 이 난다. 허용 Host 를 주거나(권장 — HWAX 게이트웨이가 부르는 `<주소>:<포트>`
-        # 까지) 보호를 끈다(사내망 · 방화벽 뒤, 인증은 백엔드가 토큰으로 한다).
-        from mcp.server.transport_security import TransportSecuritySettings
-
-        allowed = [
-            one.strip()
-            for one in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",")
-            if one.strip()
-        ]
-        mcp.settings.transport_security = (
-            TransportSecuritySettings(
-                enable_dns_rebinding_protection=True, allowed_hosts=allowed, allowed_origins=[]
-            )
-            if allowed
-            else TransportSecuritySettings(enable_dns_rebinding_protection=False)
-        )
+    # 받을 Host · Origin — SP 의 규칙 그대로(`ontology.transport_security`, SP ADR 0028
+    # 보강): localhost 에 묶이면 라이브러리처럼 localhost 만, `MCP_ALLOWED_HOSTS` 를 적으면 그
+    # 호스트와 그 Origin 까지(포털 nginx 의 `<slug>-mcp` 길은 Host 에 포털 호스트를 싣는다),
+    # 바깥에 열고 아무것도 안 적으면 검사를 끈다(사내망 — 인증은 백엔드가 토큰으로). 그 밖의
+    # Origin 은 `MCP_ALLOWED_ORIGINS`.
+    guard = ontology.transport_security(os.environ)
+    mcp.settings.transport_security = guard
+    if guard.enable_dns_rebinding_protection:
+        hosts, origins = ", ".join(guard.allowed_hosts), ", ".join(guard.allowed_origins)
+        print(f"Host · Origin 검사: 켬 — Host {hosts} · Origin {origins}", flush=True)
+    else:
+        print("Host · Origin 검사: 끔(받을 Host 없이 바깥에 열림 — 인증은 토큰)", flush=True)
     mcp.run(transport="streamable-http")

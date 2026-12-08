@@ -111,16 +111,23 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # 인증보다 바깥에 있어서 스스로는 사용자를 알 수 없다. **범위 검사보다 먼저** — 범위에
         # 막힌 쓰기야말로 「누가 무엇을 하려 했나」 를 물을 줄이다.
         request.scope[USER_ID_SCOPE_KEY] = user.id
+        granted = list(pat.scopes or [])
         if pat.delegated_client:
             # **HWAX 게이트웨이가 위임 발급으로 받아 간 토큰**(ADR 0009) — 그 사람 명의로
             # Claude 가 게이트웨이를 거쳐 한 일이다. 범위에 막힌 요청도 그 통로로 남게 먼저
             # 적는다. 통로는 서버가 정한다(머리의 X-Client 는 믿지 않는다).
             set_actor_client(delegation.CLIENT)
             request.scope[ACTION_SCOPE_KEY] = GATEWAY_API
-        _enforce_token_scope(request, list(pat.scopes or []), scope_path(request))
+            # **범위는 부를 때마다 센다** — 위임 토큰의 범위는 「그 사람이 화면에서 받을 수
+            # 있는 최대」 라, 발급 때 굳혀 두면 갱신이 범위를 더한 뒤(0015 의 ontology:write ·
+            # objects:write) 그 토큰이 바뀔 때까지(하루 · 게이트웨이 캐시 12시간) 새 쓰기가
+            # 403 이었다 — 403 이면 게이트웨이가 다시 받지도 않는다. 확장을 끄면 곧바로
+            # 줄어든다. 사람이 만든 토큰은 저장한 범위 그대로다(사람이 고른 것이다).
+            granted = delegation.granted_scopes(db)
+        _enforce_token_scope(request, granted, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
-        request.state.token_scopes = list(pat.scopes or [])
+        request.state.token_scopes = granted
         # **감사에 토큰 이름을 남긴다.** 소유자만 남기면 사람이 넣은 것과 기계가
         # 넣은 것이 구별되지 않는다.
         set_actor_token(pat.name)

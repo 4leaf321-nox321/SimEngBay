@@ -575,3 +575,51 @@ def test_점검의_거절도_서버_화면의_마지막_거절에_잡힌다(
     ]["last_refusal"]
     assert refusal is not None and refusal["status"] == 401
     assert "비밀이 다르다" in refusal["reason"]
+
+
+# --- 위임 토큰의 범위는 부를 때마다 센다(우리 쪽에서 다른 것 — ADR 0009) ------------------
+
+
+def _token(db: Session, user: User, scopes_: list[str], *, delegated: str | None) -> str:
+    raw, prefix, token_hash = security.new_pat()
+    db.add(
+        PersonalAccessToken(
+            user_id=user.id,
+            name=f"t-{uuid.uuid4().hex[:8]}",
+            prefix=prefix,
+            token_hash=token_hash,
+            scopes=scopes_,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+            delegated_client=delegated,
+        )
+    )
+    db.commit()
+    return raw
+
+
+def test_갱신_전에_받은_위임_토큰도_지금의_쓰기_범위로_부른다(
+    client: TestClient, db: Session, admin: Signed
+) -> None:
+    """v0.40.1 의 위임 토큰은 `read` · `simulations:write` 만 들고 있다. 0015 가
+    `ontology:write` · `objects:write` 를 더한 뒤에도 그 토큰이 바뀔 때까지(하루 · 게이트웨이
+    캐시 12시간) 온톨로지 쓰기가 403(AUTH-106)이었고, 403 이면 게이트웨이가 다시 받지도
+    않았다."""
+    user = db.scalar(select(User).where(User.email == admin.email))
+    assert user is not None
+    old = ["read", "simulations:write"]
+    body = {"slug": f"t_{uuid.uuid4().hex[:8]}", "label": "위임으로 만든 타입"}
+    raw = _token(db, user, old, delegated="gateway")
+    made = client.post("/api/ontology/types", json=body, headers=_bearer(raw))
+    assert made.status_code == 201, made.text
+    # 사람이 만든 토큰은 저장한 범위 그대로다 — 사람이 고른 것이다.
+    mine = _token(db, user, old, delegated=None)
+    body["slug"] = f"t_{uuid.uuid4().hex[:8]}"
+    refused = client.post("/api/ontology/types", json=body, headers=_bearer(mine))
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == code("AUTH", 106)
+
+
+def test_위임_토큰의_지금_범위에도_관리_범위는_없다(db: Session) -> None:
+    granted = delegation.granted_scopes(db)
+    assert granted[0] == scopes.READ and "core:read" not in granted
+    assert not [one for one in granted if one == "admin" or one.endswith(":admin")]

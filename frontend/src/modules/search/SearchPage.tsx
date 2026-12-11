@@ -38,6 +38,18 @@ const MATCHED: Record<string, string> = {
   alias: '별칭',
 }
 
+/**
+ * 머리말의 「뜻으로 찾기」 한 문장 — **서버가 답한 상태대로.** 늘 「뜻이 가까운 것을 함께 표시합니다」
+ * 라고 적던 때는 뜻으로 찾기를 끈 설치(운영 기본)에서도 그렇게 말했다(2026-12-12 (h) 실측). 아직 안
+ * 찾았으면 상태를 모르니 말하지 않는다. `off` 는 꺼짐 또는 켠 타입이 없음 — 어느 쪽이든 글자로만 찾는다.
+ */
+function meaningNote(state: string | undefined): string {
+  if (state === 'off') return ' 뜻으로 찾기는 꺼져 있어 글자로만 찾습니다.'
+  if (state === 'ready' || state === 'unavailable')
+    return ' 관리자가 대상으로 지정한 타입은 글자가 달라도 뜻이 가까운 것을 함께 표시합니다.'
+  return ''
+}
+
 export default function SearchPage() {
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
@@ -126,7 +138,7 @@ export default function SearchPage() {
     <div className="mx-auto max-w-3xl">
       <PageHeader
         title="검색"
-        description="타입을 가리지 않고 이름·식별자·별칭으로 찾습니다. 띄어 쓴 낱말은 모두 포함된 것을 찾습니다. 볼 수 있는 것만 나옵니다. 게시판 글은 제목·본문으로 함께 찾고, 관리자가 대상으로 지정한 타입은 글자가 달라도 뜻이 가까운 것을 함께 표시합니다."
+        description={`타입을 가리지 않고 이름·식별자·별칭으로 찾습니다. 띄어 쓴 낱말은 모두 포함된 것을 찾습니다. 볼 수 있는 것만 나옵니다. 게시판 글은 제목·본문으로 함께 찾습니다.${meaningNote(data?.meaning_state)}`}
       />
 
       <form

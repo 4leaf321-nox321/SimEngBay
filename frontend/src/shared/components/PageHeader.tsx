@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 
 interface PageHeaderProps {
   title: ReactNode
-  /** 제목 아래 한 줄. 이 화면이 무엇에 답하는지 적는다. */
+  /** 제목 아래 한 줄. 이 화면이 무엇에 답하는지 적는다. 목록 같은 블록을 실어도 된다(`<div>` 로 감싼다). */
   description?: ReactNode
   actions?: ReactNode
   /**
@@ -33,7 +33,9 @@ export function PageHeader({ title, description, actions, back }: PageHeaderProp
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
+          {/* <p> 가 아니라 <div> — 설명에 목록(DOE 스터디의 기준정보 칩)이 실리면 <p> 안의 <ul> 은
+              HTML 이 허락하지 않아 콘솔 경고가 났다(2026-12-12). 모양은 같다(여백은 클래스가 준다). */}
+          {description && <div className="text-muted-foreground mt-1 text-sm">{description}</div>}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>

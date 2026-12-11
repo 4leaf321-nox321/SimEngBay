@@ -349,6 +349,28 @@ describe('검색', () => {
     expect(screen.queryByText(/일부만 표시되었을 수 있습니다/)).not.toBeInTheDocument()
   })
 
+  it('뜻으로 찾기가 꺼져 있으면 머리말이 「뜻이 가까운 것」 을 약속하지 않는다', async () => {
+    // 운영 기본은 끔이다 — 늘 「뜻이 가까운 것을 함께 표시합니다」 라고 적던 때는 끈 설치에서도
+    // 그렇게 말했다(2026-12-12 (h) 실측).
+    searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'off' })
+    await open('/search?q=ansys')
+    expect(await screen.findByText(/뜻으로 찾기는 꺼져 있어 글자로만 찾습니다/)).toBeInTheDocument()
+    expect(screen.queryByText(/뜻이 가까운 것을 함께 표시합니다/)).not.toBeInTheDocument()
+  })
+
+  it('뜻으로 찾기가 켜져 있으면 머리말이 그렇게 말한다', async () => {
+    searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'ready' })
+    await open('/search?q=ansys')
+    expect(await screen.findByText(/뜻이 가까운 것을 함께 표시합니다/)).toBeInTheDocument()
+    expect(screen.queryByText(/꺼져 있어 글자로만/)).not.toBeInTheDocument()
+  })
+
+  it('아직 안 찾았으면 뜻으로 찾기의 상태를 모르니 말하지 않는다', async () => {
+    await open('/search')
+    expect(screen.getByText(/게시판 글은 제목·본문으로 함께 찾습니다\./)).toBeInTheDocument()
+    expect(screen.queryByText(/뜻이 가까운 것을 함께|꺼져 있어 글자로만/)).not.toBeInTheDocument()
+  })
+
   it('뜻으로 찾기를 쓸 수 없으면 그렇다고 말한다', async () => {
     searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'unavailable' })
     await open('/search?q=ansys')

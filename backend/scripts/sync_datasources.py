@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -163,9 +164,51 @@ def _enqueue_round(
         workspace_id=None,
     )
     db.commit()
-    checked = f"코어 구독 {len(ids)}개를 확인한 뒤 " if ids else ""
-    print(f"작업 {job.id} 넣음 — {checked}이 순서로 돕니다: {' → '.join(slugs) or '(없음)'}")
+    picked = [one for one in sources if one.slug in slugs]
+    print(round_text(str(job.id), round_order(db, picked, ids), checks=len(ids)))
     return 0
+
+
+def round_order(
+    db: Session, sources: list[DataSource], subscription_ids: list[str]
+) -> tuple[list[str], int]:
+    """이 차례에 돌 소스의 차례와 그중 구독의 소스 수 — **확인할 구독의 활성 소스까지.**
+
+    구독의 소스는 `services.due` 가 고르지 않는다(작업이 구독을 확인한 뒤 함께 돌린다 —
+    `jobs/kinds._reconcile_all`). 그래서 넣은 목록만 찍으면 구독만 있는 서버의 타이머 기록은
+    늘 「(없음)」 이었다 — 실제로는 그 구독의 소스가 다 도는데(2026-12-12 (h) 실측). 확인이
+    허브에 맞춰 소스를 더하거나 뺄 수 있으니 지금의 모양이다."""
+    keys = [uuid.UUID(one) for one in subscription_ids]
+    owned = (
+        list(
+            db.scalars(
+                select(DataSource).where(
+                    DataSource.subscription_id.in_(keys), DataSource.is_active.is_(True)
+                )
+            )
+        )
+        if keys
+        else []
+    )
+    seen = {one.slug for one in sources}
+    extra = [one for one in owned if one.slug not in seen]
+    ordered = services.sync_order(db, [*sources, *extra])
+    return [one.slug for one in ordered], len(extra)
+
+
+def round_text(job_id: str, order: tuple[list[str], int], *, checks: int) -> str:
+    """타이머 기록 한 줄 — 무엇이 어떤 차례로 도나(`checks` 는 확인할 구독 수)."""
+    slugs, owned = order
+    head = f"코어 구독 {checks}개를 확인한 뒤 " if checks else ""
+    if slugs:
+        shown = " → ".join(slugs)
+        if owned:
+            shown += f" (그중 구독의 소스 {owned}개)"
+    elif checks:
+        shown = "구독의 소스가 아직 없어 확인이 정합니다"
+    else:
+        shown = "(없음)"
+    return f"작업 {job_id} 넣음 — {head}이 순서로 돕니다: {shown}"
 
 
 def _run_now(db: Session, args: argparse.Namespace) -> int:

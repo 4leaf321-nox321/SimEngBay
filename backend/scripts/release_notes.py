@@ -39,8 +39,14 @@ ENV_EXAMPLE = "deploy/.env.production.example"
 _SQL_DROPS = re.compile(
     r"\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE|DELETE\s+FROM)\b[^;'\"]{0,60}", re.IGNORECASE
 )
-#: 판 올림 커밋 — 「바뀐 것」 에 안 넣는다(그 판의 요약이라 겹친다).
-_VERSION_BUMP = re.compile(r"^버전 \d+\.\d+\.\d+")
+#: 판 올림 커밋 — 「바뀐 것」 에 안 넣는다(그 판의 요약이라 겹친다). SimEngBay 는
+#: 「v0.41.0 — 요약」, SP 는 「버전 0.4.98 — 요약」 — SP 의 식만 두면 버전 커밋이 맨 위에 선다.
+_VERSION_BUMP = re.compile(r"^(버전 |v)\d+\.\d+\.\d+(\s|$)")
+#: 문서만 고친 커밋 — `docs/`(계획 · ADR · 판 글 초안)는 번들 · 이미지에 안 든다(운영자가
+#: 받는 것이 안 바뀐다).
+_DOCS = "docs/"
+#: 한글 — 머리에 이것이 없으면(「E (f)」 · 「WIP」 같은 표시) 뜻은 뒤에 있다.
+_HANGUL = re.compile(r"[가-힣]")
 #: .env 보기 파일의 키 줄 — 주석으로 둔 키(`# KEY=`)도 그 판이 아는 키다.
 _ENV_KEY = re.compile(r"^#?\s*([A-Z][A-Z0-9_]+)=", re.MULTILINE)
 
@@ -158,11 +164,33 @@ def _git(*args: str) -> str:
 
 
 def _headline(subject: str) -> str:
-    """커밋 제목의 머리 — 「제목 — 설명」 의 앞. 머리가 「고침」 처럼 짧으면 뒤를 쓴다."""
+    """커밋 제목의 머리 — 「제목 — 설명」 의 앞. 머리가 「고침」 처럼 짧거나 「E (f)」 처럼
+    표시뿐이면 뒤를 쓴다."""
     head, sep, rest = subject.partition(" — ")
-    # 머리가 짧으면 뒤의 첫 문장만 — 「고침 — A 를 고친다. 까닭은 …」.
-    text = head if not sep or len(head) > 4 else rest.split(". ", 1)[0]
+    # 뒤의 첫 문장만 — 「고침 — A 를 고친다. 까닭은 …」 · 「E (a) — pgvector 를 갖춘다」.
+    plain = len(head) > 4 and _HANGUL.search(head)
+    text = head if not sep or plain else rest.split(". ", 1)[0]
     return text if len(text) <= 90 else text[:89] + "…"
+
+
+def _subjects(since: str, revision: str) -> tuple[list[str], int]:
+    """앞 릴리스 이후의 커밋 제목(새것부터)과 문서만 고쳐 뺀 수 — 판 올림 커밋은 안 센다."""
+    raw = _git(
+        "-c", "core.quotePath=false",
+        "log", "--no-merges", "--format=%x1e%s", "--name-only", f"{since}..{revision}",
+    )  # fmt: skip
+    out: list[str] = []
+    docs = 0
+    for record in raw.split("\x1e")[1:]:
+        subject, *paths = [line for line in record.splitlines() if line.strip()] or [""]
+        if not subject or _VERSION_BUMP.match(subject):
+            continue
+        # 빈 커밋(파일 없음)은 문서만 고친 것이 아니다 — 뺄 까닭이 없다.
+        if paths and all(path.startswith(_DOCS) for path in paths):
+            docs += 1
+            continue
+        out.append(subject)
+    return out, docs
 
 
 def _env_keys(revision: str) -> set[str]:
@@ -189,9 +217,9 @@ def _rollback(found: list[Migration]) -> list[str]:
         names = " · ".join(one.revision.split("_", 1)[0] for one in drops)
         lines.append(
             f"- ⚠ **데이터를 지우는 마이그레이션이 있다**({names}). 되돌려도 지운 값은 "
-            "돌아오지 않는다 — 갱신 **전에** 백업을 확인한다(update 가 최근 백업 시각을 "
-            "보여 주고 묻는다). 이중화는 두 대를 빠르게 잇달아 올린다(README 8.2 — 옛 "
-            "이미지가 도는 동안 오류가 날 수 있다)."
+            "돌아오지 않는다 — update 가 서비스를 내리기 **전에**, 옛 판이 도는 동안 백업을 "
+            "한 번 받는다(백업 폴더를 모르면 최근 백업 시각을 보여 주고 묻는다). 이중화는 두 "
+            "대를 빠르게 잇달아 올린다(README 8.2 — 옛 이미지가 도는 동안 오류가 날 수 있다)."
         )
     else:
         lines.append(
@@ -211,13 +239,7 @@ def notes(since: str, revision: str, version: str) -> str:
         ]
         return "\n".join(out)
     when = _git("log", "-1", "--format=%cs", since).strip()
-    subjects = [
-        line
-        for line in _git(
-            "log", "--no-merges", "--format=%s", f"{since}..{revision}"
-        ).splitlines()
-        if line and not _VERSION_BUMP.match(line)
-    ]
+    subjects, docs = _subjects(since, revision)
     added = [
         path
         for path in _git(
@@ -233,14 +255,15 @@ def notes(since: str, revision: str, version: str) -> str:
         if one is not None
     ]
     before, now = _env_keys(since), _env_keys(revision)
-    out += [f"앞 릴리스 {since}({when}) 이후 — 커밋 {len(subjects)}개.", ""]
+    skipped = f"(문서만 고친 {docs}개는 뺐다)" if docs else ""
+    out += [f"앞 릴리스 {since}({when}) 이후 — 커밋 {len(subjects)}개{skipped}.", ""]
     out += ["## 갱신 전에 볼 것", "", *_rollback(found)]
     new_keys, gone_keys = sorted(now - before), sorted(before - now)
     if new_keys:
         out.append(
             "- 새로 생긴 `.env` 값: "
             + " · ".join(f"`{key}`" for key in new_keys)
-            + " — 뜻 · 기본값은 `운영-env-설정.md`."
+            + " — 뜻 · 기본값은 번들의 `.env.example`."
         )
     if gone_keys:
         out.append("- 없어진 `.env` 값: " + " · ".join(f"`{key}`" for key in gone_keys))

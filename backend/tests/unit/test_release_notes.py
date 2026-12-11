@@ -167,6 +167,41 @@ def test_판_기록은_앞_릴리스_이후의_변경_마이그레이션_새_env
     assert "버전 0.1.1" not in text.split("## 바뀐 것")[1]
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git 이 없다")
+def test_바뀐_것은_SimEngBay_판_올림과_문서만_고친_커밋을_빼고_표시뿐인_머리는_뒤를_쓴다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """온톨로지 판(v0.41.0)에서 본 것 — 「v0.41.0 — 요약」 이 맨 위에 서고, 판 글 초안 · 계획
+    커밋과 「E (f)」 같은 머리가 운영자 글에 그대로 실렸다."""
+    repo = tmp_path / "repo"
+    (repo / "backend" / "migrations" / "versions").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / "backend" / "app.py").write_text("x = 1\n", "utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "v0.1.0 — 처음")
+    _git(repo, "tag", "v0.1.0")
+    (repo / "docs" / "판-글-초안.md").write_text("초안\n", "utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "판 글 초안 — 문서만 고친다")
+    (repo / "backend" / "app.py").write_text("x = 2\n", "utf-8")
+    (repo / "docs" / "계획.md").write_text("계획\n", "utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "E (a) — pgvector 를 폐쇄망 전제로 갖춘다(SP 판)")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "WIP — 이식을 옮긴다")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "v0.1.1 — 요약")
+    monkeypatch.setattr(notes, "ROOT", repo)
+
+    text = notes.notes("v0.1.0", "HEAD", "v0.1.1")
+    # 코드와 문서를 함께 고친 커밋 · 빈 커밋은 남는다 — 「문서만」 이 아니다.
+    assert "커밋 2개(문서만 고친 1개는 뺐다)" in text
+    changed = text.split("## 바뀐 것")[1]
+    assert "- pgvector 를 폐쇄망 전제로 갖춘다(SP 판)\n- 이식을 옮긴다\n" in changed
+    assert "판 글 초안" not in changed and "v0.1.1" not in changed
+    # 한글 머리는 그대로다(짧지 않으면) — 「검색 순위 — …」 는 위 시험이 본다.
+    assert notes._headline("SP v0.4.111 따라잡기 ③ — 백엔드") == "SP v0.4.111 따라잡기 ③"
+
+
 def test_앞_릴리스를_모르면_모른다고_적는다() -> None:
     text = notes.notes("", "HEAD", "ci-abc")
     assert "앞 릴리스를 몰라" in text and "지금 DB 기준으로" in text

@@ -35,6 +35,13 @@ BEAM = "조건_외팔보_두케이스"
 BOLTED = "조건_볼트예압_두케이스_솔버없음"
 #: SECC 기둥의 무게(N) — 10 x 10 x 100 mm³ x 7,850 kg/m³ x 9.80665.
 WEIGHT = 1e-5 * 7850 * 9.80665
+#: 한 단계의 시간 제한(초). **볼트를 조이는 사슬은 자유도 15만 남짓의 접촉
+#: 문제라 GitHub 러너에서 30분을 넘기도 한다** — v0.41.0 의 CI · Release 네 번 중
+#: 세 번 CalculiX 가 1800초에 끊겼다(솔버 코드 · CalculiX 2.21 · gmsh 는 앞 판과
+#: 같았다, 2026-12-12). 개발 PC 에서도 1545초다 — 판-판이 실제로 닿는 비선형 접촉이라
+#: (모달 사슬은 판-판을 묶어 선형으로 풀어 231초). 시험이 보는 것은 끝 상태의 값이지
+#: 걸린 시간이 아니다. 제품의 시간 제한(설정)은 따로다.
+STAGE_SECONDS = 3600
 
 
 @pytest.fixture
@@ -77,7 +84,7 @@ def _solve(
             version=252,
             ansys_root=None,
             solver_processes=2,
-            timeout_seconds=1800,
+            timeout_seconds=STAGE_SECONDS,
             visual_modes=6,
         )
     result: dict[str, Any] = json.loads((workdir / "result.json").read_text(encoding="utf-8"))

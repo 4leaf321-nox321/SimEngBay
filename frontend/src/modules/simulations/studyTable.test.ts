@@ -66,6 +66,37 @@ describe('columnsOf', () => {
     expect(keys).toContain('mass_kg')
   })
 
+  it('다물체는 이력마다 크기의 시간 최대 — 서버 analysis.MULTIBODY_RESULTS 와 같은 열', () => {
+    const one = study(
+      [
+        point(1, { 두께: 2, 폭: 10 }, {
+          recipe: 'multibody',
+          joint_force_n: { '크랭크 핀': 0.53 },
+          driver_torque_nmm: { 모터: 16.9 },
+          driver_torque_rms_nmm: { 모터: 4.87 },
+          motion_displacement_mm: { 피스톤: 80 },
+          motion_velocity_mm_s: { 피스톤: 265 },
+          motion_acceleration_mm_s2: { 피스톤: 2399 },
+          mass_kg: null,
+        }),
+        point(2, { 두께: 3, 폭: 10 }, { recipe: 'multibody', driver_torque_nmm: { 모터: 21 }, mass_kg: null }),
+      ],
+      { recipe: 'multibody' },
+    )
+    const results = columnsOf(one).filter((column) => column.kind === 'result')
+    expect(results.map((column) => [column.key, column.label, column.unit])).toEqual([
+      ['joint-force:크랭크 핀', '조인트 크랭크 핀 반력 최대', 'N'],
+      ['driver-torque:모터', '구동 모터 토크 최대', 'N·mm'],
+      ['driver-torque-rms:모터', '구동 모터 토크 RMS', 'N·mm'],
+      ['motion:피스톤', '바디 피스톤 변위 최대', 'mm'],
+      ['motion-velocity:피스톤', '바디 피스톤 속도 최대', 'mm/s'],
+      ['motion-acceleration:피스톤', '바디 피스톤 가속도 최대', 'mm/s²'],
+    ])
+    // 반력을 가리지 못한 점은 그 칸만 빈다(0 이 아니다).
+    expect(results[0].value(one.points[1])).toBeNull()
+    expect(results[1].value(one.points[1])).toBe(21)
+  })
+
   it('글자 값이 하나라도 있으면 범주(숫자 축에 못 놓는다)', () => {
     const one = study([point(1, { 두께: 2, 폭: 'SS400' }), point(2, { 두께: 3, 폭: 'AL6061' })])
     const 폭 = columnsOf(one).find((column) => column.key === 'factor:폭')

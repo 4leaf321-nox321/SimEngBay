@@ -39,12 +39,25 @@ def test_솔버마다_한_장을_낸다(client: TestClient, member: Signed) -> N
         assert one["receiver"] == get_settings().app_slug
         assert one["receiver_version"] == current()
         assert one["contract"] == list(contract.VERSIONS)
-        assert list(one["analyses"]) == list(capabilities.RECIPES)
+        assert list(one["analyses"]) == list(capabilities.analyses(one["solver"]))
         assert one["analyses"] == capabilities.analyses(one["solver"])
     ansys = next(one for one in tables if one["solver"] == "ansys")
     version = get_settings().ansys_version
     assert ansys["version"] == f"20{version // 10} R{version % 10}"
     assert next(one for one in tables if one["solver"] == "calculix")["version"] is None
+    # 다물체(ADR 0017 M-3)는 Exudyn 의 장에 하나 — 기구 묶음은 그 장에만 있고, 구조 해석의
+    # 장에는 `null` 로도 나가지 않는다(CompCore 는 묶음이 없으면 거르지 않는다).
+    exudyn = next(one for one in tables if one["solver"] == "exudyn")
+    assert list(exudyn["analyses"]) == ["multibody"]
+    multibody = exudyn["analyses"]["multibody"]
+    assert multibody["joints"] == ["revolute", "translational"]
+    assert multibody["drivers"] == ["angular_velocity"]
+    assert multibody["force_elements"] == [] and multibody["body_loads"] == []
+    assert multibody["histories"] == ["joint_reaction", "driver_effort", "body_motion"]
+    for one in tables:
+        for recipe in capabilities.RECIPES:
+            if recipe in one["analyses"]:
+                assert "joints" not in one["analyses"][recipe], (one["solver"], recipe)
 
 
 def test_한_솔버만_고른다(client: TestClient, member: Signed) -> None:
@@ -97,6 +110,40 @@ def test_조화의_선응력은_작업을_만들_때_막는다(
     error = refused.json()["error"]
     assert error["code"].endswith("SIMULATIONS-0030"), error
     assert "조화 응답은 선응력을 받지 않습니다" in error["message"]
+
+
+def test_Exudyn_판은_살아_있는_Exudyn_워커가_잰_판(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    """워커는 고정한 판(`exudyn_adapter.PINNED`)일 때만 Exudyn 을 집는다 — 그 워커가 기동 때
+    잰 판(`toolcheck.exudyn_version`)이 장의 판이다. 집는 워커가 없으면 모른다."""
+    name = "cap-worker:exudyn"
+    try:
+        alone = client.get(
+            "/api/simulations/capabilities",
+            params={"solver": "exudyn"},
+            headers=member.headers,
+        ).json()
+        assert [one["solver"] for one in alone] == ["exudyn"]
+        assert alone[0]["version"] is None
+        services.beat(
+            db,
+            name,
+            state="idle",
+            solvers=["calculix", "exudyn"],
+            tools={"ccx_version": "2.21", "exudyn": "1.14.6"},
+        )
+        shown = client.get(
+            "/api/simulations/capabilities",
+            params={"solver": "exudyn"},
+            headers=member.headers,
+        ).json()
+        assert shown[0]["version"] == "1.14.6"
+    finally:
+        row = db.get(SimulationWorker, name)
+        if row is not None:
+            db.delete(row)
+        db.commit()
 
 
 def test_CalculiX_판은_살아_있는_워커들이_잰_ccx_판이_하나일_때만(

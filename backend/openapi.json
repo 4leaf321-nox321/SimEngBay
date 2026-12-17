@@ -22971,7 +22971,7 @@
           "simulations"
         ],
         "summary": "Capabilities",
-        "description": "**능력표** — 솔버마다 CompCore 조건에서 무엇을 받나(해석별 구속 · 하중 · 접촉 ·\n초기조건 · 읽는 해석 설정 칸 · 재료 모델). CompCore 가 관리 화면에서 불러 복사본을 두고\n케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼 신원을 본다(PAT 읽기 범위로\n된다).",
+        "description": "**능력표** — 솔버마다 CompCore 조건에서 무엇을 받나(해석별 구속 · 하중 · 접촉 ·\n초기조건 · 읽는 해석 설정 칸 · 재료 모델, 다물체는 조인트 · 구동 · 이력 …). CompCore 가\n관리 화면에서 불러 복사본을 두고 케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼\n신원을 본다(PAT 읽기 범위로 된다).",
         "operationId": "capabilities_api_simulations_capabilities_get",
         "parameters": [
           {
@@ -22987,10 +22987,10 @@
                   "type": "null"
                 }
               ],
-              "description": "calculix · ansys — 비우면 둘 다",
+              "description": "calculix · ansys · exudyn — 비우면 전부",
               "title": "Solver"
             },
-            "description": "calculix · ansys — 비우면 둘 다"
+            "description": "calculix · ansys · exudyn — 비우면 전부"
           }
         ],
         "responses": {
@@ -26898,6 +26898,116 @@
             "type": "array",
             "title": "Initial"
           },
+          "joints": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joints",
+            "description": "받는 조인트 종류(다물체만)"
+          },
+          "force_elements": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Force Elements",
+            "description": "받는 힘 요소 종류(다물체만)"
+          },
+          "drivers": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drivers",
+            "description": "받는 구동 종류 — 구동 줄의 `kind`(다물체만)"
+          },
+          "body_loads": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Loads",
+            "description": "받는 바디 외력 종류(다물체만)"
+          },
+          "histories": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Histories",
+            "description": "받는 시간 이력 종류(다물체만)"
+          },
           "fields": {
             "additionalProperties": {
               "items": {
@@ -26934,7 +27044,7 @@
           "materials"
         ],
         "title": "AnalysisCapabilitiesOut",
-        "description": "해석 하나에서 받는 것 — 묶음마다 종류(CompCore 의 `type` 이름), 읽는 해석 설정 칸, 재료\n모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다."
+        "description": "해석 하나에서 받는 것 — 묶음마다 종류(CompCore 의 `type` 이름), 읽는 해석 설정 칸, 재료\n모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다.\n\n기구 다섯 묶음(`joints` · `force_elements` · `drivers` · `body_loads` · `histories`)은\n**다물체 동역학의 장에만** 싣는다(ADR 0017). 구조 해석의 장에서는 칸째 빠진다 — 빈 목록은\n「아무것도 받지 않음」 이고, 없으면 CompCore 가 거르지 않는다(경로가 설정되지 않은 칸을\n빼고 낸다)."
       },
       "AnalysisColumnOut": {
         "properties": {
@@ -30004,7 +30114,7 @@
           "solver": {
             "type": "string",
             "title": "Solver",
-            "description": "작업 스펙의 `solver` 값 — calculix · ansys"
+            "description": "작업 스펙의 `solver` 값 — calculix · ansys · exudyn"
           },
           "version": {
             "anyOf": [
@@ -30016,7 +30126,7 @@
               }
             ],
             "title": "Version",
-            "description": "솔버 판(Ansys 「2025 R2」) — 모르면 비운다"
+            "description": "솔버 판(Ansys 「2025 R2」 · Exudyn 「1.14.6」) — 모르면 비운다"
           },
           "receiver_version": {
             "type": "string",
@@ -65064,6 +65174,55 @@
             "type": "object",
             "title": "Relative Mm"
           },
+          "joint_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Force N"
+          },
+          "joint_moment_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Moment Nmm"
+          },
+          "driver_torque_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Nmm"
+          },
+          "driver_torque_rms_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Rms Nmm"
+          },
+          "motion_displacement_mm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Displacement Mm"
+          },
+          "motion_velocity_mm_s": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Velocity Mm S"
+          },
+          "motion_acceleration_mm_s2": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Acceleration Mm S2"
+          },
           "mode_mass": {
             "items": {
               "additionalProperties": {
@@ -67026,6 +67185,55 @@
             },
             "type": "object",
             "title": "Probes Mm"
+          },
+          "joint_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Force N"
+          },
+          "joint_moment_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Moment Nmm"
+          },
+          "driver_torque_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Nmm"
+          },
+          "driver_torque_rms_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Rms Nmm"
+          },
+          "motion_displacement_mm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Displacement Mm"
+          },
+          "motion_velocity_mm_s": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Velocity Mm S"
+          },
+          "motion_acceleration_mm_s2": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Acceleration Mm S2"
           }
         },
         "type": "object",

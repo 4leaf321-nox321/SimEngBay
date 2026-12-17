@@ -182,6 +182,77 @@
   실행기의 `mechanism.json` · `histories.npz` · `result.json` 이 바이트까지 같았다. API 로 받은 결과에서 잰 주기는
   0.716296 · 0.616432 s(+0.0178 % · +0.0181 %).
 
+### M-3 — 능력표 · 결과 그림 · 견줄 값 · MCP 안내(2026-12-18)
+
+- **능력표**(`app/core/capabilities.py`): `exudyn` 장이 선다 — 해석은 `multibody` 하나. 받는 종류는 `multibody.read`
+  의 상수 그대로다(`GROUPS` — 기구 다섯 묶음 `joints` · `force_elements` · `drivers` · `body_loads` · `histories`,
+  하중 `LOADS`, 초기조건 `INITIAL`). 칸은 `fields.analysis`(`ANALYSIS_FIELDS`) · `fields.loads`(`GRAVITY_KEYS`) ·
+  받는 종류가 있는 묶음의 `fields.<묶음>`(`FIELDS` — 이력은 종류마다 읽는 칸을 합쳤다, CompCore 는 묶음 단위로
+  거른다). 구속 · 접촉 · `follows` 는 빈 목록이고 재료 모델은 전부 싣는다 — 강체는 재료 모델을 읽지 않으므로 무엇이
+  와도 답이 같다(CompCore 도 다물체의 재료는 거르지 않는다). **어느 솔버의 장에 싣나는 `MULTIBODY_SOLVERS`(솔버 →
+  다섯 묶음) 한 줄이 정한다** — M-5 가 `ansys` 줄을 더하면 그 장에도 `multibody` 가 선다. 판(`version`)은 살아 있는
+  워커가 잰 `tools.exudyn`. 구조 해석 장에는 다섯 묶음 칸을 싣지 않는다(`response_model_exclude_unset`). 지금의 장:
+
+  ```json
+  {"multibody": {"constraints": [], "loads": ["standard_earth_gravity"], "contacts": [], "initial": [],
+    "joints": ["revolute", "translational"], "force_elements": [], "drivers": ["angular_velocity"],
+    "body_loads": [], "histories": ["joint_reaction", "driver_effort", "body_motion"],
+    "fields": {"analysis": ["end_time", "output_count", "max_time_step"],
+      "loads": ["name", "type", "cs", "direction"], "joints": ["name", "type", "base", "action", "cs"],
+      "drivers": ["name", "joint", "kind", "value", "unit", "time_table", "curve"],
+      "histories": ["type", "joint", "driver", "body", "at"]},
+    "materials": ["linear_elastic", "bilinear_isotropic", "multilinear_isotropic"], "follows": []}}
+  ```
+
+- **CompCore 의 거르기로 확인했다**(CompCore 1de9439, 읽기만 — CompCore 시험은 시험 DB 를 지우므로 돌리지 않는다):
+  이 장을 넣은 능력표로 `check_untargeted` · 대상 솔버 `exudyn` 의 `findings` 가 세 픽스처 모두 막힘 없음, 장이
+  없으면(지금 운영) 「… 다물체 동역학(기구) 해석을 받는 솔버가 없습니다」 로 막힌다. 같은 판단을 흉내 낸 시험이
+  `tests/unit/test_capabilities.py` 에 있다(픽스처의 점 파일마다). 장의 항목은 종류마다 점 파일을 지어 실제 기구
+  읽기와 견준다 — 받는 종류는 읽히고, 뺀 종류는 그 줄 하나로 막힌다. 칸은 읽기가 실제로 본 열쇠와 같다.
+- **견줄 값**(`core/values.py`, `ValuesOut` · `StudyPointOut` 의 칸 일곱 — 스터디 화면 · CSV · 분석 · MCP 가 같은 값):
+
+  | 칸(분석 열) | 정의 | 단위 |
+  | --- | --- | --- |
+  | `joint_force_n`(`joint-force:<조인트>`) | 반력 힘 크기 \|(x, y, z)\| 의 시간 최대, 정해진 성분만 | N |
+  | `joint_moment_nmm`(`joint-moment:<조인트>`) | 반력 모멘트 크기의 시간 최대, 정해진 성분만 | N·mm |
+  | `driver_torque_nmm`(`driver-torque:<구동>`) | \|토크\| 의 시간 최대 | N·mm |
+  | `driver_torque_rms_nmm`(`driver-torque-rms:<구동>`) | 토크의 RMS | N·mm |
+  | `motion_displacement_mm`(`motion:<바디>`) | 처음 자리에서의 변위 크기의 시간 최대 | mm |
+  | `motion_velocity_mm_s`(`motion-velocity:<바디>`) | 속도 크기의 시간 최대 | mm/s |
+  | `motion_acceleration_mm_s2`(`motion-acceleration:<바디>`) | 가속도 크기의 시간 최대 | mm/s² |
+
+  바디 운동의 이름은 바디, 점을 골랐으면 「바디 @ 좌표계」. **정해지지 않은 성분(`undetermined`)은 빼고 잰다** — 빼고
+  남은 것이 내내 0 이면(조인트가 묶지 않는 자유 축뿐) 비운다. `undetermined` 가 없으면(가리지 못함 · 다른 솔버) 중복
+  구속이 0 일 때만 재고 아니면 비운다. 구동 토크는 `undetermined` 가 참이면 비운다. 값이 없는 시각(`null`, M-5 의
+  Mechanical 은 0 s 를 모른다)은 건너뛴다. 단위는 결과의 `units` 로 옮기고 모르면 비운다(구조 쪽과 같은 규칙). 힘
+  구동(M-4)은 칸을 따로 둘 때까지 싣지 않는다. 세 픽스처 p0001(Exudyn 1.14.6): 진자 피벗 3.04655 N · 막대 변위
+  9.5403 mm · 속도 41.8647 mm/s · 가속도 367.168 mm/s², 슬라이더크랭크 모터 토크 최대 16.9011 · RMS 4.86864 N·mm ·
+  크랭크 핀 0.536194 N(모멘트는 x · y 가 정해지지 않고 z 는 자유라 비움) · 피스톤 변위 80 mm, 비대칭 회전체 회전
+  0.120084 N · 11.4079 N·mm(구동 축의 Z 는 0 이라 굽힘 모멘트만).
+- **설계 초안과 다르게 한 것**: 초안 2.5 의 「이력마다 최대 \|값\| · 최소 · 끝 값」 대신 크기의 최대(구동 토크는
+  RMS 도)만 낸다 — 성분의 최소 · 끝 값은 조인트 좌표계의 부호에 매여 설계점끼리 견주는 뜻이 약하고 열만 세 배가
+  된다(필요하면 더한다). 초안 4.1 의 재료 `["linear_elastic"]` 대신 전부(위). 그림은 다른 결과 화면(조화 · 랜덤)과
+  같은 `shared/charts` 의 `Chart` 다(plotly 는 스터디 「다변수」 탭만 쓴다).
+- **결과 화면**(`MultibodyResult.tsx`): 점검 띠 아래에서 이력을 골라 시간 축 꺾은선으로 그린다. 조인트 반력은 힘 ·
+  모멘트를 갈라 `frame` · `base` · `on` 을 적고, 정해지지 않은 성분은 흐린 색과 까닭(중복 구속)으로, `driven_by` 면
+  「Z 모멘트는 그 구동의 토크」 안내와 그 이력으로 가는 단추(이력이 없으면 없다고). 바디 운동은 변위 · 속도 ·
+  가속도 · 각속도 · 각가속도. 단위는 `result.units`, `null` 시각은 선을 끊는다. 그림 옆 「크기 최대」 는 견줄 값과
+  같은 규칙의 한 벌이다(`multibody.ts`). 결과 한눈은 자유도 · 일률 균형 · 구동 토크 최대 · 반력 최대, 목록 한 줄은
+  「자유도 N · 일률 P %」.
+- **MCP**: 안내서(`GUIDE_VERSION 2026-12-18`)의 overview · run(다물체 걸기) · conditions(기구 조건 표) · results(값과
+  `result.json` 읽는 법 — 틀, `driven_by`, `undetermined`, `checks`, 단위) · compare(열), 도구 설명(`capabilities` ·
+  `jobs_create` · `job_result` · `study_get` · `study_analyze`)과 첫 안내문. MCP 코드는 그대로다(ADR 0010).
+- **API 모양**: `openapi.json` 이 바뀐다 — `AnalysisCapabilitiesOut` 에 선택 칸 다섯(다물체 장에만), `ValuesOut` ·
+  `StudyPointOut` 에 칸 일곱. 새 오류 코드는 없다. 가짜 실행기의 다물체 결과에도 다른 레시피처럼 `fake: true`.
+- **끝까지 돌려 봤다**(2026-12-18, 버리는 DB · 개발 서버 `run.py` 18762 · 실행기 `local` · 진짜 Exudyn): 진자 DOE 두
+  점이 4.2 s 에 끝났고, `/values` · 스터디 점 · 분석 열(`joint-force:피벗` …) · 최적점(`joint-force:피벗` 최소 → 길이
+  150) · CSV 머리줄(「조인트 피벗 반력 최대 (N)」 …)이 위의 정의대로 나왔다(p0001 3.04655 N, p0002 2.27513 N).
+  능력표의 `exudyn` 판은 살아 있는 워커가 잰 1.14.6.
+- **남은 것**: 운영 배포 뒤 CompCore 가 능력표를 다시 받아야(자동 갱신 또는 손으로) 다물체 DOE 막기가 풀린다 — 운영
+  안내는 `_handoff/multibody-m3-2026-12-18/`(공지 · 운영 메모 초안, 저장소의 공지 씨앗에는 아직 넣지 않았다). 평면
+  기구에서 이론상 0 인 성분은 셈 찌꺼기로 남는다(진자 피벗 모멘트 3.7e-18 · 8.0e-17 N·mm) — 견줄 값 · 분석 열에
+  그대로 실린다. 문턱(솔버 허용오차)으로 0 을 적을지는 Mechanical 대조(M-5)의 찌꺼기를 보고 함께 정한다.
+
 ## 단계
 
 | 단계 | 무엇 | 끝의 기준 |

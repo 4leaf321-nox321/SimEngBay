@@ -288,35 +288,111 @@ export interface BoltRow {
 }
 
 /**
- * 다물체 동역학의 결과(ADR 0017) — 모드도 응력도 아닌 **시간 이력**이다. 그림 · 비교 화면은 다음
- * 판이라 여기에는 화면이 지금 읽는 칸만 적는다(나머지는 `result.json` 을 다운로드해 본다).
+ * 다물체 동역학의 결과(ADR 0017) — 모드도 응력도 아닌 **시간 이력**이다(`result.json` 그대로,
+ * `backend/app/core/multibody/extract.py`). 값은 점 파일의 내보내기 계 단위다(`units` — mm · N · t
+ * 면 길이 mm · 모멘트 N*mm). 결과 API 는 파일을 그대로 내므로 이 타입은 손으로 적는다.
  */
 export interface MultibodyResult {
   recipe: 'multibody'
   solver?: string
   solver_version?: string | null
   case?: string | null
-  units: { system?: string; time?: string }
+  units: MultibodyUnits
+  /** 출력 시각(s) — `output_count` = N 이면 0 s 를 넣어 N + 1 점. */
   time: number[]
   histories: MultibodyHistory[]
+  /** 풀이에 쓴 질량 · 무게중심 · 관성(내보내기 계 단위) — Mechanical 대조가 이것과 견준다. */
+  bodies?: { name: string; mass: number; center: number[]; inertia: number[] }[]
   checks: {
     dof: number | null
     redundant: number | null
+    constraints?: number | null
     steps: number | null
     step_s: number | null
+    spectral_radius?: number | null
     power_balance_pct: number | null
+    /** 풀이 중 조인트의 두 틀이 가장 벌어진 자리 — 길이는 `units.length`, 각은 rad. */
+    constraint_residual?: { joint: string | null; position: number | null; angle_rad: number | null }
   }
   warnings: string[]
   fake?: boolean
 }
 
-/** 시간 이력 한 줄의 머리 — 종류와 대상(조인트 · 구동 · 파트). 값의 줄은 화면이 아직 안 그린다. */
-export interface MultibodyHistory {
-  type: 'joint_reaction' | 'driver_effort' | 'body_motion' | string
-  joint?: string
-  driver?: string
-  body?: string
+/** 결과의 단위 이름 — `N*mm` · `mm/s^2` 처럼 적힌다(화면은 `N·mm` · `mm/s²` 로 보인다). */
+export interface MultibodyUnits {
+  system?: string
+  time?: string
+  angle?: string
+  angular_velocity?: string
+  angular_acceleration?: string
+  length?: string
+  velocity?: string
+  acceleration?: string
+  force?: string
+  moment?: string
+  mass?: string
+  inertia?: string
 }
+
+/**
+ * 시각마다의 값 — `time` 과 같은 길이. **값이 없는 시각은 `null`** 이다(Mechanical 대조는 0 s 의
+ * 반력 · 가속도를 모른다). 그 자리는 선이 끊긴다.
+ */
+export type MultibodySeries = (number | null)[]
+export interface MultibodyComponents {
+  x: MultibodySeries
+  y: MultibodySeries
+  z: MultibodySeries
+}
+
+/**
+ * 조인트 반력 — 조인트가 움직이는 파트(`on` = 조인트의 action)에 거는 힘 · 모멘트를, 기준 파트
+ * (`base`)에 붙어 함께 도는 조인트 좌표계(`frame`) 성분으로 적는다(`base` 가 ground 면 전역에 선
+ * 틀). `undetermined` 는 중복 구속으로 하나로 정해지지 않는 성분(`force.z` …) — `null` 이면 가리지
+ * 못했다. `driven_by` 가 있으면 구동이 걸린 축의 성분(회전 구동은 Z 모멘트)은 0 이고 그 값은 그
+ * 구동의 힘 · 토크 이력에 있다.
+ */
+export interface JointReactionHistory {
+  type: 'joint_reaction'
+  joint: string
+  frame?: string
+  base?: string
+  on?: string
+  force?: MultibodyComponents
+  moment?: MultibodyComponents
+  undetermined?: string[] | null
+  driven_by?: string
+}
+
+/** 구동 힘 · 토크 — 구동이 움직이는 파트에 거는 조인트 Z 축 성분(회전은 토크). */
+export interface DriverEffortHistory {
+  type: 'driver_effort'
+  driver: string
+  joint?: string
+  quantity?: string
+  unit?: string
+  value?: MultibodySeries
+  undetermined?: boolean | null
+}
+
+/**
+ * 바디 운동 — 파트의 한 점(`at` 좌표계의 원점, 비우면 무게중심)의 처음 자리(`start`)에서의 변위 ·
+ * 속도 · 가속도와 파트의 각속도 · 각가속도. 모두 전역 성분이다.
+ */
+export interface BodyMotionHistory {
+  type: 'body_motion'
+  body: string
+  at?: string | null
+  frame?: string
+  start?: number[]
+  displacement?: MultibodyComponents
+  velocity?: MultibodyComponents
+  acceleration?: MultibodyComponents
+  angular_velocity?: MultibodyComponents
+  angular_acceleration?: MultibodyComponents
+}
+
+export type MultibodyHistory = JointReactionHistory | DriverEffortHistory | BodyMotionHistory
 
 export interface SimulationResult {
   recipe: string

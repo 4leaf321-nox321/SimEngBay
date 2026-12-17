@@ -70,6 +70,16 @@ FORCE_ELEMENTS: tuple[str, ...] = ()
 BODY_LOADS: tuple[str, ...] = ()
 #: 해석 설정에서 읽는 칸(`type` 밖).
 ANALYSIS_FIELDS: tuple[str, ...] = ("end_time", "output_count", "max_time_step")
+#: 기구 다섯 묶음(CompCore 능력표의 묶음 이름) → 받는 종류. 능력표(`capabilities`)가 이 표를
+#: 그대로 싣는다 — 받는 목록의 정본은 위 상수 하나다. 종류는 구동만 `kind`, 나머지는 `type`
+#: 칸이다(CompCore `_GROUPS`).
+GROUPS: dict[str, tuple[str, ...]] = {
+    "joints": JOINTS,
+    "force_elements": FORCE_ELEMENTS,
+    "drivers": DRIVERS,
+    "body_loads": BODY_LOADS,
+    "histories": HISTORIES,
+}
 
 # --- 계약(CompCore ADR 0014)에는 있지만 아직 받지 않는 것 — M-4 -------------------------
 
@@ -124,6 +134,13 @@ HISTORY_KEYS: dict[str, tuple[str, ...]] = {
     "body_motion": ("type", "body", "at"),
 }
 GRAVITY_KEYS = ("name", "type", "cs", "direction")
+#: 묶음마다 읽는 칸 — 능력표의 `fields.<묶음>`. 이력은 종류마다 읽는 칸을 합친다(CompCore 는
+#: 묶음 단위로 거른다). 받는 종류가 없는 묶음(힘 요소 · 바디 외력)은 읽는 칸도 없다.
+FIELDS: dict[str, tuple[str, ...]] = {
+    "joints": JOINT_KEYS,
+    "drivers": DRIVER_KEYS,
+    "histories": tuple(dict.fromkeys(key for keys in HISTORY_KEYS.values() for key in keys)),
+}
 
 #: 표준 중력(m/s²) — CompCore · Mechanical 의 「Standard Earth Gravity」(9.80665).
 STANDARD_GRAVITY = 9.80665

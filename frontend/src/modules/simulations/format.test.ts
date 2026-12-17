@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { massScale, shownMass, withUnit } from '@/modules/simulations/format'
+import type { SimulationSummary } from '@/modules/simulations/api'
+import { massScale, shownMass, shownOutcome, withUnit } from '@/modules/simulations/format'
 import { shownNumber } from '@/shared/charts/palette'
 
 describe('shownMass', () => {
@@ -41,5 +42,15 @@ describe('withUnit', () => {
   it('무차원(빈 단위)이면 이름만 — 빈 괄호를 두지 않는다', () => {
     expect(withUnit('최대 상당응력', 'MPa')).toBe('최대 상당응력 (MPa)')
     expect(withUnit('최대 등가 소성 변형률', '')).toBe('최대 등가 소성 변형률')
+  })
+})
+
+describe('shownOutcome', () => {
+  it('다물체는 한 수가 없다 — 풀이를 믿어도 되는지(자유도 · 일률 균형)를 적는다', () => {
+    const row = (summary: Record<string, unknown>) =>
+      ({ recipe: 'multibody', summary }) as unknown as SimulationSummary
+    expect(shownOutcome(row({ dof: 1, redundant: 0, power_balance_pct: 0.131 }))).toBe('자유도 1 · 일률 0.131 %')
+    expect(shownOutcome(row({ dof: 0 }))).toBe('자유도 0')
+    expect(shownOutcome(row({}))).toBeNull()
   })
 })

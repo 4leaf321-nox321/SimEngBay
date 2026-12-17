@@ -499,8 +499,8 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
 ## 동역학_* — 다물체 동역학(기구) 셋: 진자 · 슬라이더크랭크 · 비대칭 회전체 (③ 2단계, 2026-11-29)
 
 해석 종류 `multibody` 의 첫 픽스처다. 계약은 CompCore ADR 0014(다물체 동역학 조건의 계약을 먼저 정한다), 칸은
-CompCore `docs/동역학-조건-설계.md` 4장. **받는 해석기가 아직 없다** — SimEngBay 능력표에 `multibody` 가
-없어 운영에서는 DOE 를 만들 때 막힌다. 판정은 해석기(Exudyn · Ansys Motion)가 정해지면 그쪽이 푼다. 스위치를 켜고
+CompCore `docs/동역학-조건-설계.md` 4장. **받는 해석기는 SimEngBay 의 Exudyn(기본) · Ansys Mechanical(대조)**
+(2026-12-18) — 능력표에 `exudyn` 장이 실린 판이 운영에 오르기 전에는 DOE 를 만들 때 막힌다. 판정은 SimEngBay 가 푼다. 스위치를 켜고
 뽑았고(v2 로만 나간다), 대상 솔버는 비웠다.
 
 - **파트**: 모두 SECC(7850 kg/m³) 강체. 조건의 `body_settings` 에 모든 파트의 `behavior: rigid` 가 적힌다(줄이 없는 파트는
@@ -515,8 +515,11 @@ CompCore `docs/동역학-조건-설계.md` 4장. **받는 해석기가 아직 �
   `ground`.
 - **구동**: `drivers[]` 의 값 = `value` × 시간 배율(`time_table`, 선형 보간, 0 s 에서 시작, 마지막 점 뒤는 그 배율 그대로).
   회전 구동의 `unit` 은 적힌 그대로다(rpm · deg/s · rad/s …) — 솔버 단위로는 어댑터가 바꾼다.
-- **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분),
-  `driver_effort` 는 구동이 내는 토크 · 힘, `body_motion` 은 그 파트의 좌표계 원점(비우면 무게중심)의 변위 · 속도 · 가속도.
+- **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분 —
+  그 좌표계는 `base` 에 붙어 함께 돈다. 구동이 걸린 축의 성분은 0), `driver_effort` 는 구동이 `action` 에 거는 Z 축
+  토크 · 힘, `body_motion` 은 그 파트의 좌표계
+  원점(비우면 무게중심)의 변위 · 속도 · 가속도와 파트의 각속도 · 각가속도(모두 전역 성분). 출력 시각은 `output_count` = N
+  이면 t = k · `end_time` / N(k = 0 … N, 0 s 포함 N + 1 점) — ADR 0014 의 12.
 
 | 폴더 | 무엇 | 판정 |
 | --- | --- | --- |
@@ -539,7 +542,8 @@ CompCore `docs/동역학-조건-설계.md` 4장. **받는 해석기가 아직 �
   ω = 10 rad/s 에서 조인트가 회전체에 거는 모멘트는 몸에 붙은 축으로 ω × (I_O ω) = (−T_O,yz ω², T_O,xz ω², 0) = **(0, −11.186,
   0) N·mm** — 팔의 원심력이 +Y 로 넘기려는 것을 조인트가 막는다. 조인트 좌표계(바닥에 붙음)로는 θ(t) = 2.5 + 10 (t − 0.5)
   rad(t ≥ 0.5 s)에서 **M = (11.186 sin θ, −11.186 cos θ, 0) N·mm**, 힘은 F = −m ω² x̄ (cos θ, sin θ, 0) = **0.11775 N** 의 구심력.
-  0.6 s 뒤에서 1 % 안. 부호를 뒤집어 읽으면 M 의 부호가 바뀐다 — 가속 중에는 각가속도 항(T_O,xz α · T_O,yz α · T_O,zz α)이 더해진다.
+  0.6 s 뒤에서 1 % 안. 부호를 뒤집어 읽으면 M 의 부호가 바뀐다 — 가속 중에는 각가속도 항(T_O,xz α · T_O,yz α)이 더해진다. Z 의 T_O,zz α 는 구동 토크(`driver_effort`)로 나오고 반력의 Z 는
+  늘 0 이다(ADR 0014 의 12).
 
 ## 기준정보_태그_적용모델 — 이은 기준정보가 실린 DOE (`study.json` 의 `ontology`)
 
@@ -780,8 +784,9 @@ gmsh · ccx, 점 파일 · STEP 을 그대로 `topology.json` · `input.step` �
 
 - **2026-12-18 — ③ 다물체 동역학 픽스처 셋**(CompCore v0.37.0 — 폴더 `9339919` · README `f757f15`, 트리 해시
   「동역학_진자」 `58d3bbd` · 「동역학_슬라이더크랭크」 `c0a7999` · 「동역학_비대칭회전체」 `346b3f7`, v0.38.1 까지 같다).
-  우리는 다물체를 **Exudyn 으로 풀고 Ansys Mechanical 로 대조한다**(ADR 0017) — 위 README 의 「Exudyn · Ansys Motion」 중
-  Motion 은 쓰지 않는다. 조건은 `app/core/multibody/read.py` 가 읽고 Exudyn 1.14.6 이 푼다(M-2, 2026-12-18):
+  위 README 의 동역학 절 글은 CompCore 다음 판의 문장(로컬 `1de9439`, 2026-12-18 — 받는 해석기 · 이력의 틀 · 구동이 걸린
+  축은 반력에서 0)으로 맞췄다. 점 파일은 그대로다. 우리는 다물체를 **Exudyn 으로 풀고 Ansys Mechanical 로 대조한다**
+  (ADR 0017) — Ansys Motion 은 쓰지 않는다. 조건은 `app/core/multibody/read.py` 가 읽고 Exudyn 1.14.6 이 푼다(M-2, 2026-12-18):
   - 미리 보기가 기구 줄(파트 질량 · 좌표계 · 조인트 · 구동 · 중력 · 이력)을 보이고, 작업 만들기 · DOE 가져오기는 Exudyn
     으로 건다(다른 솔버를 고르면 SIMULATIONS-0047 — Mechanical 대조는 아직). M-1 에는 「풀 솔버가 아직 없습니다」 로 막았다.
   - 손셈의 입력(①의 m · d · I_O → T, ②의 r · l → 피스톤 자리, ③의 T_O,xz → 모멘트)을 **읽은 기구에서** 다시 셈해 위 값과

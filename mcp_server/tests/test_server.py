@@ -357,6 +357,12 @@ def test_안내서는_서버가_쥐고_주제마다_나뉜다() -> None:
     assert "refused" in conditions["content"] and "skipped" in conditions["content"]
     results = asyncio.run(server.get_guide(_ctx(None), topic="RESULTS"))
     assert "mm · MPa · N · Hz" in results["content"] and "첨두" in results["content"]
+    # 다물체(ADR 0017 M-3) — 구동이 걸린 축의 모멘트는 반력에서 0 이고 구동 토크에
+    # 있다, 정해지지 않는 성분은 설계 값이 아니다. 안내서에 없으면 AI 가 반력의 0 을
+    # 「토크가 없다」 로 읽는다.
+    assert "driven_by" in results["content"] and "driver_effort" in results["content"]
+    assert "undetermined" in results["content"]
+    assert "multibody" in conditions["content"]
     publish = asyncio.run(server.get_guide(_ctx(None), topic="publish"))
     assert "사용자가" in publish["content"]
 

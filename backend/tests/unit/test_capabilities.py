@@ -5,10 +5,15 @@
 - 이름만 → 막지도 넘기지도 않는다(받고 쓴다).
 - `{name, note}` → 막지 않는다. 선응력 note 면 선응력을 켰을 때 쓴다.
 - 표에 없음 → 막거나 넘긴다(그 해석에서 안 쓴다).
+
+다물체 동역학의 장(ADR 0017 M-3)은 세 픽스처(`동역학_*`)를 고쳐 다물체 조건 읽기
+(`multibody.read`)에 넣고 견준다. CompCore 가 이 장으로 픽스처를 거를 때 막히지 않는지도 그쪽
+거르기 규칙(`conditions/capabilities.py` 의 `findings` · `check_untargeted`)을 흉내 내 본다.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import typing
 from pathlib import Path
@@ -16,10 +21,17 @@ from typing import Any
 
 import pytest
 
-from app.core import capabilities, cases, conditions
+from app.core import capabilities, cases, conditions, materials
 from app.core.calculix import deck as calculix_deck
 from app.core.mechanical.build import unsupported as ansys_unsupported
-from app.core.spec import RUNNABLE_RECIPES, ModalSpec
+from app.core.multibody import read as multibody_read
+from app.core.spec import (
+    NOT_YET,
+    RUNNABLE_RECIPES,
+    STRUCTURAL_RECIPES,
+    ModalSpec,
+    solvers_of,
+)
 from app.modules.simulations import services
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "doe"
@@ -144,7 +156,7 @@ def _listed(table: dict[str, Any], recipe: str, group: str) -> dict[str, str]:
 
 CASES = [
     (solver, recipe, group, kind)
-    for solver in capabilities.SOLVERS
+    for solver in capabilities.STRUCTURAL_SOLVERS
     for recipe in capabilities.RECIPES
     for group, kinds in COMPCORE_ITEMS.items()
     for kind in kinds
@@ -193,7 +205,7 @@ def test_해석_설정_칸은_읽는_칸만_싣는다() -> None:
     assert asked - {"type"} == declared
     for recipe, fields in conditions.ANALYSIS_FIELDS.items():
         assert set(fields) <= set(COMPCORE_FIELDS[recipe]), recipe
-    for solver in capabilities.SOLVERS:
+    for solver in capabilities.STRUCTURAL_SOLVERS:
         table = capabilities.analyses(solver)
         for recipe in capabilities.RECIPES:
             shown = table[recipe]["fields"]["analysis"]
@@ -235,7 +247,7 @@ def test_하중_칸은_읽는_칸만_싣는다(recipe: str) -> None:
     assert plain == set(conditions.LOAD_FIELDS[recipe])
     if recipe == "random":
         assert shaken == set(conditions.PSD_FIELDS)
-    for solver in capabilities.SOLVERS:
+    for solver in capabilities.STRUCTURAL_SOLVERS:
         shown = capabilities.analyses(solver)[recipe]["fields"]["loads"]
         wanted = set(conditions.PSD_FIELDS) if recipe == "random" else set()
         if recipe in ("static", "harmonic") or recipe in capabilities.prestress_recipes(
@@ -247,13 +259,29 @@ def test_하중_칸은_읽는_칸만_싣는다(recipe: str) -> None:
 
 
 def test_솔버와_해석은_작업_스펙과_같은_이름이다() -> None:
-    """능력표는 구조 해석의 두 솔버 · 네 해석이다. **다물체(Exudyn)는 아직 싣지 않는다** —
-    작업은 걸 수 있지만(M-2) 능력표 장은 M-3 에서 붙는다(ADR 0017). 실으면 CompCore 가 다물체
-    DOE 를 만들 수 있다고 읽는다 — 결과 화면 · 비교 값이 붙기 전에."""
+    """구조 해석은 두 솔버 · 네 해석, 다물체 동역학은 `MULTIBODY_SOLVERS` 의 솔버마다 한
+    해석이다. 다물체를 싣는 솔버 = 작업 스펙이 받고 **풀 길이가 있는** 솔버(`NOT_YET` 밖) —
+    Mechanical 대조(M-5)가 `NOT_YET` 에서 빠지면 표에도 한 줄을 더해야 이 시험이 지난다."""
     literal = typing.get_args(ModalSpec.model_fields["solver"].annotation)
-    assert set(capabilities.SOLVERS) == set(literal) == set(services.SOLVERS) - {"exudyn"}
-    assert set(capabilities.RECIPES) == set(RUNNABLE_RECIPES) - {"multibody"}
-    assert "exudyn" not in capabilities.SOLVERS
+    assert set(capabilities.STRUCTURAL_SOLVERS) == set(literal)
+    assert set(capabilities.SOLVERS) == set(services.SOLVERS)
+    assert set(capabilities.RECIPES) == set(STRUCTURAL_RECIPES)
+    assert {*capabilities.RECIPES, capabilities.MULTIBODY} == set(RUNNABLE_RECIPES)
+    runnable = {
+        one
+        for one in solvers_of(capabilities.MULTIBODY)
+        if (capabilities.MULTIBODY, one) not in NOT_YET
+    }
+    assert set(capabilities.MULTIBODY_SOLVERS) == runnable
+    assert "exudyn" in runnable  # 기본 해석기(결정 1) — Mechanical 은 M-5 가 더한다
+    for solver in capabilities.SOLVERS:
+        shown = capabilities.analyses(solver)
+        structural = solver in capabilities.STRUCTURAL_SOLVERS
+        assert set(capabilities.RECIPES) <= set(shown) or not structural, solver
+        assert not set(capabilities.RECIPES) & set(shown) or structural, solver
+        assert (capabilities.MULTIBODY in shown) == (
+            solver in capabilities.MULTIBODY_SOLVERS
+        ), solver
 
 
 def test_솔버마다_갈리는_곳() -> None:
@@ -294,7 +322,7 @@ def test_모르는_솔버는_표를_내지_않는다() -> None:
         capabilities.analyses("abaqus")
 
 
-@pytest.mark.parametrize("solver", capabilities.SOLVERS)
+@pytest.mark.parametrize("solver", capabilities.STRUCTURAL_SOLVERS)
 @pytest.mark.parametrize("recipe", capabilities.RECIPES)
 def test_follows_는_받는_코드와_같은_말을_한다(solver: str, recipe: str) -> None:
     """「볼트 예압 → 그 해석」 사슬 — `follows` 에 정적이 있으면 사슬 규칙 · 만들 때 점검을
@@ -321,3 +349,269 @@ def test_follows_는_받는_코드와_같은_말을_한다(solver: str, recipe: 
         blocked = bool(refused)
     follows = capabilities.analyses(solver)[recipe]["follows"]
     assert ("static" in follows) == (not blocked), (solver, recipe, why)
+
+
+# --- 다물체 동역학(ADR 0017 M-3) ------------------------------------------------------------
+
+MULTIBODY_FIXTURES = ("동역학_진자", "동역학_슬라이더크랭크", "동역학_비대칭회전체")
+#: 구조 해석의 묶음 — 다물체 케이스에도 칸은 있다(CompCore 판 2 의 케이스 칸).
+STRUCTURAL_GROUPS = ("constraints", "loads", "contacts", "initial")
+#: 묶음마다 종류를 적는 칸(CompCore `_GROUPS`) — 구동만 `kind`.
+KIND_KEY = {"drivers": "kind"}
+#: 공유 칸(케이스 밖)에 적는 묶음 — 나머지는 케이스에 적는다.
+SHARED_GROUPS = ("joints", "force_elements", "contacts")
+#: 다물체 케이스에 올 수 있는 종류(CompCore 계약, ADR 0014) — 구조 묶음은 등록부의 종류 전부.
+MULTIBODY_UNIVERSE: dict[str, tuple[str, ...]] = {
+    **COMPCORE_ITEMS,
+    "joints": multibody_read.CONTRACT_JOINTS,
+    "force_elements": multibody_read.CONTRACT_FORCE_ELEMENTS,
+    "drivers": multibody_read.CONTRACT_DRIVERS,
+    "body_loads": multibody_read.CONTRACT_BODY_LOADS,
+    "histories": multibody_read.CONTRACT_HISTORIES,
+}
+#: 묶음 → 다물체 읽기가 막을 때 적는 줄 갈래(`Flag.kind`).
+LINE = {
+    "constraints": "constraint",
+    "loads": "load",
+    "contacts": "contact",
+    "initial": "initial",
+    "joints": "joint",
+    "force_elements": "force_element",
+    "drivers": "driver",
+    "body_loads": "body_load",
+    "histories": "history",
+}
+#: 받는 종류를 그대로 담은 픽스처 — 표에 있는 종류는 이 점을 막음 없이 읽어야 한다.
+CARRIES = {
+    ("loads", "standard_earth_gravity"): "동역학_진자",
+    ("joints", "revolute"): "동역학_진자",
+    ("joints", "translational"): "동역학_슬라이더크랭크",
+    ("drivers", "angular_velocity"): "동역학_슬라이더크랭크",
+    ("histories", "joint_reaction"): "동역학_진자",
+    ("histories", "body_motion"): "동역학_진자",
+    ("histories", "driver_effort"): "동역학_슬라이더크랭크",
+}
+
+
+def _point(folder: str, point: int = 1) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(
+        (FIXTURES / folder / "points" / f"p{point:04d}.json").read_text(encoding="utf-8")
+    )
+    return loaded
+
+
+def _mechanism_view(payload: dict[str, Any]) -> dict[str, Any]:
+    """사슬 하나의 보기 — 작업을 만드는 길이 다물체 읽기에 넣는 것."""
+    found, broken = cases.chains(payload)
+    assert not broken and len(found) == 1
+    viewed = cases.view(payload, found[0])
+    assert viewed is not None
+    return viewed
+
+
+def _rows_of(payload: dict[str, Any], group: str) -> list[dict[str, Any]]:
+    block = payload["conditions"]
+    rows: list[dict[str, Any]] = (
+        block[group] if group in SHARED_GROUPS else block["cases"][0][group]
+    )
+    return rows
+
+
+def _with_unlisted(group: str, kind: str) -> dict[str, Any]:
+    """진자 점에 표에 없는 종류 하나를 넣는다 — 있는 줄은 종류만 바꾸고, 없는 묶음은 줄을
+    더한다(값은 그럴듯하게 — 막힌 까닭이 종류여야 뜻이 있다)."""
+    payload = copy.deepcopy(_point("동역학_진자"))
+    rows = _rows_of(payload, group)
+    key = KIND_KEY.get(group, "type")
+    if group == "joints":
+        rows[0][key] = kind
+    elif group == "histories":
+        rows[0] = {"type": kind, "joint": "", "driver": "", "body": "", "at": ""}
+    elif group == "drivers":
+        rows.append({"name": "구동", "joint": "피벗", "kind": kind, "value": 1.0, "unit": ""})
+    elif group == "force_elements":
+        rows.append(
+            {"name": "스프링", "type": kind, "base": "ground", "action": "막대", "cs": ""}
+        )
+    elif group == "body_loads":
+        rows.append({"name": "외력", "type": kind, "body": "막대", "magnitude": 1, "cs": ""})
+    elif group == "loads":
+        rows[:] = [_row(group, kind)]
+    else:
+        rows.append(_row(group, kind))
+    return payload
+
+
+MULTIBODY_CASES = [
+    (solver, group, kind)
+    for solver in capabilities.MULTIBODY_SOLVERS
+    for group, kinds in MULTIBODY_UNIVERSE.items()
+    for kind in kinds
+]
+
+
+@pytest.mark.parametrize(("solver", "group", "kind"), MULTIBODY_CASES)
+def test_다물체_장의_항목은_다물체_읽기와_같은_말을_한다(
+    solver: str, group: str, kind: str
+) -> None:
+    """표에 있는 종류는 그 종류를 담은 픽스처가 막음 없이 읽히고 기구에 남는다. 표에 없는
+    종류는 진자에 넣으면 막힌다 — 조용히 버려지지 않는다."""
+    listed = _listed(capabilities.analyses(solver), capabilities.MULTIBODY, group)
+    if kind not in listed:
+        made = multibody_read.read(_mechanism_view(_with_unlisted(group, kind)))
+        assert [one.kind for one in made.refused] == [LINE[group]], (
+            "표에는 없는데 다물체 읽기가 받는다(또는 다른 까닭으로 막는다)"
+        )
+        assert not made.skipped
+        return
+    assert listed[kind] == "", "다물체 장에는 아직 조건이 붙는 항목이 없다"
+    folder = CARRIES[(group, kind)]
+    payload = _point(folder)
+    key = KIND_KEY.get(group, "type")
+    assert any(row.get(key) == kind for row in _rows_of(payload, group)), "픽스처에 없다"
+    made = multibody_read.read(_mechanism_view(payload))
+    assert not made.refused and not made.skipped, "표에는 있는데 다물체 읽기가 막는다"
+    kept: dict[str, list[str]] = {
+        "loads": ["standard_earth_gravity"] if made.gravity is not None else [],
+        "joints": [one.kind for one in made.joints],
+        "drivers": [one.kind for one in made.drivers],
+        "histories": [one.kind for one in made.histories],
+    }
+    assert kind in kept[group], "읽고 버렸다"
+
+
+def test_다물체_장은_받는_목록의_정본을_그대로_싣는다() -> None:
+    for solver, groups in capabilities.MULTIBODY_SOLVERS.items():
+        table = capabilities.analyses(solver)[capabilities.MULTIBODY]
+        assert groups is multibody_read.GROUPS
+        for group, kinds in multibody_read.GROUPS.items():
+            assert table[group] == list(kinds), (solver, group)
+        assert table["loads"] == list(multibody_read.LOADS)
+        assert table["initial"] == list(multibody_read.INITIAL)
+        assert table["constraints"] == [] and table["contacts"] == []
+        assert table["follows"] == []
+        # 강체는 재료 모델을 읽지 않는다 — 거르지 않으려고 모델 전부를 싣는다.
+        assert table["materials"] == list(materials.MODELS)
+        assert table["fields"] == {
+            "analysis": list(multibody_read.ANALYSIS_FIELDS),
+            "loads": list(multibody_read.GRAVITY_KEYS),
+            "joints": list(multibody_read.JOINT_KEYS),
+            "drivers": list(multibody_read.DRIVER_KEYS),
+            "histories": ["type", "joint", "driver", "body", "at"],
+        }
+    # 구조 해석의 장에는 기구 묶음이 칸째 없다(빈 목록은 「아무것도 받지 않음」 이다).
+    for solver in capabilities.STRUCTURAL_SOLVERS:
+        for recipe, table in capabilities.analyses(solver).items():
+            if recipe != capabilities.MULTIBODY:
+                assert not set(multibody_read.GROUPS) & set(table), (solver, recipe)
+
+
+def test_다물체_칸은_읽는_칸만_싣는다() -> None:
+    """`fields.<묶음>` = 다물체 읽기가 그 묶음의 줄에서 실제로 묻는 칸 전부. 구동의
+    `curve` 는 시간별 배율 표가 비었을 때만 묻는다 — 두 번 읽어 합친다."""
+    asked: dict[str, set[str]] = {
+        group: set() for group in ("analysis", "loads", "joints", "drivers", "histories")
+    }
+    for folder, without_table in (
+        ("동역학_진자", False),
+        ("동역학_슬라이더크랭크", False),
+        ("동역학_슬라이더크랭크", True),
+    ):
+        payload = copy.deepcopy(_point(folder))
+        if without_table:
+            for row in _rows_of(payload, "drivers"):
+                row["time_table"] = []
+        view = _mechanism_view(payload)
+        block = view["conditions"]
+        block["analysis"] = _Spy(block["analysis"], asked["analysis"])
+        for group in ("loads", "joints", "drivers", "histories"):
+            block[group] = [_Spy(row, asked[group]) for row in block[group]]
+        multibody_read.read(view)
+    for solver in capabilities.MULTIBODY_SOLVERS:
+        fields = capabilities.analyses(solver)[capabilities.MULTIBODY]["fields"]
+        assert asked["analysis"] - {"type"} == set(fields["analysis"])
+        assert asked["loads"] == set(fields["loads"])
+        for group in ("joints", "drivers", "histories"):
+            assert asked[group] == set(fields[group]), group
+
+
+def test_다물체는_재료_모델을_보지_않는다() -> None:
+    """표가 재료 모델 전부를 싣는 까닭 — 소성 재료가 붙은 파트도 강체로 읽는다(질량 ·
+    관성은 점 파일 `bodies[]` 의 값)."""
+    payload = copy.deepcopy(_point("동역학_진자"))
+    for row in payload["conditions"]["materials"]:
+        row["model"] = "bilinear_isotropic"
+    made = multibody_read.read(_mechanism_view(payload))
+    assert not made.refused and not made.skipped
+
+
+def _compcore_kind(group: str, row: dict[str, Any]) -> str:
+    return str(row.get(KIND_KEY.get(group, "type")) or "")
+
+
+def _compcore_findings(view: dict[str, Any], table: dict[str, Any]) -> list[str]:
+    """CompCore 의 거르기(`conditions/capabilities.py`)를 흉내 낸다 — 그쪽보다 **엄하게**.
+
+    - 해석 종류가 표에 없으면 막는다(`findings` · `check_untargeted`).
+    - 묶음마다 종류가 표에 없으면 막는다(`findings` — 대상 솔버를 고른 케이스).
+    - `fields.<묶음>` 이 있는 묶음은 찬 칸이 모두 그 안이어야 한다. CompCore 는 기본값과
+      다른 칸만 보고 결과를 바꾸는 칸(`RESULT_CHANGING`)만 막지만, 여기서는 알림 거리도
+      남기지 않게 찬 칸 전부를 본다. 하중의 `curve` 는 CompCore 쪽 칸이다(`_COMPCORE_ONLY`).
+    """
+    block = view["conditions"]
+    kind = str(block["analysis"].get("type") or "")
+    caps = table.get(kind)
+    if caps is None:
+        return [f"analysis: {kind}"]
+    found: list[str] = []
+    for group in (*STRUCTURAL_GROUPS, *multibody_read.GROUPS):
+        listed = caps.get(group)
+        read_fields = caps["fields"].get(group)
+        for index, row in enumerate(block.get(group) or []):
+            if listed is not None and _compcore_kind(group, row) not in listed:
+                found.append(f"{group}[{index}]: {_compcore_kind(group, row)}")
+            if read_fields is None:
+                continue
+            known = {*read_fields, *({"curve"} if group == "loads" else set())}
+            unread = sorted(
+                key for key, value in row.items() if key not in known and _filled(value)
+            )
+            if unread:
+                found.append(f"{group}[{index}] 칸: {unread}")
+    analysis = caps["fields"]["analysis"]
+    extra = sorted(
+        key
+        for key, value in block["analysis"].items()
+        if key != "type" and key not in analysis and _filled(value)
+    )
+    if extra:
+        found.append(f"analysis 칸: {extra}")
+    return found
+
+
+def _filled(value: Any) -> bool:
+    return value not in (None, "", [], {})
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        path
+        for folder in MULTIBODY_FIXTURES
+        for path in sorted((FIXTURES / folder / "points").glob("p*.json"))
+    ],
+    ids=lambda path: f"{path.parents[1].name}-{path.stem}",
+)
+def test_CompCore_가_다물체_장으로_세_픽스처를_막지_않는다(path: Path) -> None:
+    """M-3 의 끝 기준(CompCore 의 다물체 DOE 막기가 풀린다) — 대상 솔버를 비운 케이스는
+    표 하나라도 다물체를 받으면 되고(`check_untargeted`), 고른 케이스는 그 장으로 거른다."""
+    payload: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    assert all(not one["target"]["solver"] for one in payload["conditions"]["cases"])
+    tables = {solver: capabilities.analyses(solver) for solver in capabilities.SOLVERS}
+    view = _mechanism_view(payload)
+    assert any(capabilities.MULTIBODY in table for table in tables.values())
+    for solver in capabilities.MULTIBODY_SOLVERS:
+        assert _compcore_findings(view, tables[solver]) == [], solver
+    # 구조 해석만 받는 솔버를 대상으로 고르면 막힌다(해석 종류가 없다).
+    for solver in set(capabilities.STRUCTURAL_SOLVERS) - set(capabilities.MULTIBODY_SOLVERS):
+        assert _compcore_findings(view, tables[solver]) == ["analysis: multibody"], solver

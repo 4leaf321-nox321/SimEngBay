@@ -1020,6 +1020,13 @@ def values_of(db: Session, *, user: User, simulation_id: uuid.UUID) -> ValuesOut
         probe_peaks_hz=found.probe_peaks_hz,
         probe_grms=found.probe_grms,
         probes_mm=found.probes_mm,
+        joint_force_n=found.joint_force_n,
+        joint_moment_nmm=found.joint_moment_nmm,
+        driver_torque_nmm=found.driver_torque_nmm,
+        driver_torque_rms_nmm=found.driver_torque_rms_nmm,
+        motion_displacement_mm=found.motion_displacement_mm,
+        motion_velocity_mm_s=found.motion_velocity_mm_s,
+        motion_acceleration_mm_s2=found.motion_acceleration_mm_s2,
     )
 
 
@@ -2779,6 +2786,13 @@ def _study_point(simulation: Simulation, loaded: dict[str, Any]) -> StudyPointOu
         probe_peaks_hz=found.probe_peaks_hz if found else {},
         probe_grms=found.probe_grms if found else {},
         relative_mm=found.relative_mm if found else {},
+        joint_force_n=found.joint_force_n if found else {},
+        joint_moment_nmm=found.joint_moment_nmm if found else {},
+        driver_torque_nmm=found.driver_torque_nmm if found else {},
+        driver_torque_rms_nmm=found.driver_torque_rms_nmm if found else {},
+        motion_displacement_mm=found.motion_displacement_mm if found else {},
+        motion_velocity_mm_s=found.motion_velocity_mm_s if found else {},
+        motion_acceleration_mm_s2=found.motion_acceleration_mm_s2 if found else {},
     )
 
 
@@ -2973,6 +2987,12 @@ def study_table(study: StudyOut) -> tuple[list[str], list[list[str]]]:
                 lambda one, n=name: one.probe_grms.get(n),
                 lambda one, n=name: one.probes_mm.get(n),
             ]
+    elif study.recipe == "multibody":
+        # 이력마다 크기의 시간 최대(구동 토크는 RMS 도) — 비교 탭 · `analysis` 의 열과 같다.
+        for _, label, unit, pick in study_analysis.MULTIBODY_RESULTS:
+            for name in _keys_in(points, pick):
+                head.append(f"{label.format(name=name)} ({unit})")
+                picks.append(lambda one, n=name, p=pick: p(one).get(n))
     elif study.recipe == "harmonic":
         head += ["봉우리 주파수 (Hz)", "봉우리 변위 (mm)", "봉우리 상당응력 (MPa)"]
         picks += [
@@ -4473,16 +4493,23 @@ def capabilities(db: Session, solver: str | None = None) -> list[CapabilitiesOut
     ]
 
 
+#: 워커가 기동 때 잰 솔버 판의 자리(`toolcheck.tools` 의 열쇠).
+_MEASURED_VERSION = {"calculix": "ccx_version", "exudyn": "exudyn"}
+
+
 def _solver_version(db: Session, solver: str, settings: Settings) -> str | None:
-    """솔버 판 — Ansys 는 설정의 판(252 → 「2025 R2」). CalculiX 는 **실제로 푸는 ccx 의 판** —
-    살아 있는 CalculiX 워커가 기동 때 잰 것(`toolcheck.ccx_version`)이 하나로 모이면 그 판,
-    갈리거나
-    모르면 비운다(이 서버 · STE 처럼 워커가 여럿일 수 있다). 요청마다 ccx 를 부르지 않는다."""
+    """솔버 판 — Ansys 는 설정의 판(252 → 「2025 R2」). CalculiX · Exudyn 은 **실제로 푸는
+    판** — 살아 있는 그 솔버의 워커가 기동 때 잰 것(`toolcheck.ccx_version` ·
+    `toolcheck.exudyn_version`)이 하나로 모이면 그 판, 갈리거나 모르면 비운다(이 서버 · STE
+    처럼 워커가 여럿일 수 있다). 요청마다 솔버를 부르지 않는다."""
     if solver == "ansys":
         return f"20{settings.ansys_version // 10} R{settings.ansys_version % 10}"
+    key = _MEASURED_VERSION.get(solver)
+    if key is None:
+        return None
     now = _now()
     found = {
-        str((row.tools or {}).get("ccx_version") or "")
+        str((row.tools or {}).get(key) or "")
         for row in db.scalars(select(SimulationWorker))
         if _alive(row, now) and _takes(row, solver)
     }

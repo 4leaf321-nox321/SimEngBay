@@ -543,9 +543,9 @@ def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
         )
     # 구속 잔차는 보지 않는다 — 제자리 이력은 구동 각을 지어내지 않는다(진짜 추출만 본다).
     arrays, stored = history_io.read(path)
-    return mechanism_extract.finish(
-        ctx.workdir, mechanism_extract.build_result(made, arrays, stored)
-    )
+    # 다른 레시피의 가짜 결과처럼 `fake` 를 적는다 — 화면이 「가짜 실행기」 알림을 띄운다.
+    result = {**mechanism_extract.build_result(made, arrays, stored), "fake": True}
+    return mechanism_extract.finish(ctx.workdir, result)
 
 
 def _freedom(made: dict[str, Any]) -> dict[str, int]:

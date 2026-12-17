@@ -9,8 +9,10 @@
 - 설계 변수 `factor:<이름>` — 글자 값이 하나라도 있으면 범주다(좌표를 못 매긴다).
 - 결과 — 모달은 **추적한 모드** `mode:<기준 차수>`(MAC 로 이은 것 — 순번이 아니다. 치수가
   바뀌면 모드 순서가 뒤바뀐다), 정적 · 조화는 견줄 값(`max_mm` · `max_mpa` ·
-  `reaction:<영역>` · `bolt:<볼트>` · `probe:<이름>` …), 그리고 `mass_kg`(모델 전체)와
-  바디마다 `mass:<파트>`. 값은 서버가 맞춘 단위(mm · MPa · N · Hz · kg)다.
+  `reaction:<영역>` · `bolt:<볼트>` · `probe:<이름>` …), 다물체는 이력마다 크기의 시간 최대
+  (`joint-force:<조인트>` · `driver-torque:<구동>` · `motion:<바디>` … — `MULTIBODY_RESULTS`),
+  그리고 `mass_kg`(모델 전체)와 바디마다 `mass:<파트>`. 값은 서버가 맞춘 단위(mm · MPa · N ·
+  Hz · kg, 다물체는 N·mm · mm/s · mm/s² 도)다.
 - **끝난 점만** — 실패 · 대기 점의 빈 값이 0 으로 섞이지 않게.
 
 ## 민감도
@@ -62,6 +64,36 @@ BINS = 5
 RANKED = 5
 
 Value = float | str | None
+
+#: 다물체의 견줄 값 — (열쇠 머리, 이름 틀, 단위, 점에서 꺼내기). 이력마다 크기의 시간 최대
+#: (`app/core/values.py` 의 「다물체」), 구동 토크는 RMS 도. CSV(`services.study_table`) ·
+#: 비교 탭(`StudyValues.metricsOf`)이 같은 차례 · 같은 말을 쓴다.
+MULTIBODY_RESULTS: tuple[
+    tuple[str, str, str, Callable[[StudyPointOut], dict[str, float]]], ...
+] = (
+    ("joint-force", "조인트 {name} 반력 최대", "N", lambda one: one.joint_force_n),
+    (
+        "joint-moment",
+        "조인트 {name} 반력 모멘트 최대",
+        "N·mm",
+        lambda one: one.joint_moment_nmm,
+    ),
+    ("driver-torque", "구동 {name} 토크 최대", "N·mm", lambda one: one.driver_torque_nmm),
+    (
+        "driver-torque-rms",
+        "구동 {name} 토크 RMS",
+        "N·mm",
+        lambda one: one.driver_torque_rms_nmm,
+    ),
+    ("motion", "바디 {name} 변위 최대", "mm", lambda one: one.motion_displacement_mm),
+    ("motion-velocity", "바디 {name} 속도 최대", "mm/s", lambda one: one.motion_velocity_mm_s),
+    (
+        "motion-acceleration",
+        "바디 {name} 가속도 최대",
+        "mm/s²",
+        lambda one: one.motion_acceleration_mm_s2,
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -137,6 +169,10 @@ def _relative(pair: str) -> Pick:
 
 def _body_mass(body: str) -> Pick:
     return lambda point: point.mass_by_body.get(body)
+
+
+def _named(pick: Callable[[StudyPointOut], dict[str, float]], name: str) -> Pick:
+    return lambda point: pick(point).get(name)
 
 
 def _param(name: str) -> Pick:
@@ -219,6 +255,19 @@ def _results(study: StudyOut, rows: list[StudyPointOut]) -> list[Column]:
                 )
             )
         return made
+    if study.recipe == "multibody":
+        return [
+            Column(
+                f"{key}:{name}",
+                label.format(name=name),
+                unit,
+                "result",
+                True,
+                _named(pick, name),
+            )
+            for key, label, unit, pick in MULTIBODY_RESULTS
+            for name in _names(rows, lambda one, p=pick: dict(p(one)))  # type: ignore[misc]
+        ]
     if study.recipe == "harmonic":
         made = [
             Column("peak_hz", "봉우리 주파수", "Hz", "result", True, lambda one: one.peak_hz),

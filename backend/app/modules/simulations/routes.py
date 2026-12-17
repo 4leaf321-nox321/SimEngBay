@@ -127,16 +127,24 @@ def solvers(
     return services.solver_availability(db)
 
 
-@router.get("/capabilities", response_model=list[CapabilitiesOut])
+@router.get(
+    "/capabilities",
+    response_model=list[CapabilitiesOut],
+    # 다물체의 기구 다섯 묶음은 다물체 장에만 있다 — 구조 해석 장에 `null` 로 내지 않고
+    # 칸째 뺀다(`AnalysisCapabilitiesOut`).
+    response_model_exclude_unset=True,
+)
 def capabilities(
-    solver: str | None = Query(default=None, description="calculix · ansys — 비우면 둘 다"),
+    solver: str | None = Query(
+        default=None, description="calculix · ansys · exudyn — 비우면 전부"
+    ),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[CapabilitiesOut]:
     """**능력표** — 솔버마다 CompCore 조건에서 무엇을 받나(해석별 구속 · 하중 · 접촉 ·
-    초기조건 · 읽는 해석 설정 칸 · 재료 모델). CompCore 가 관리 화면에서 불러 복사본을 두고
-    케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼 신원을 본다(PAT 읽기 범위로
-    된다)."""
+    초기조건 · 읽는 해석 설정 칸 · 재료 모델, 다물체는 조인트 · 구동 · 이력 …). CompCore 가
+    관리 화면에서 불러 복사본을 두고 케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼
+    신원을 본다(PAT 읽기 범위로 된다)."""
     return services.capabilities(db, solver)
 
 

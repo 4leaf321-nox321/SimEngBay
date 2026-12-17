@@ -93,6 +93,46 @@ describe('정적 · 조화 DOE', () => {
     expect(metrics.find((one) => one.key === 'probe:측정점')?.scatterOnly).toBeUndefined()
   })
 
+  it('다물체 DOE 는 이력마다 크기의 시간 최대를 견주고, 처음 세로축은 첫 값이다', () => {
+    const crank = (number: number, length: number, torque: number): StudyPoint => ({
+      ...point(number, 0, 0, 0),
+      params: { '크랭크 길이': length },
+      recipe: 'multibody',
+      solver: 'exudyn',
+      max_displacement_mm: null,
+      max_von_mises_mpa: null,
+      reactions_n: {},
+      probes_mm: {},
+      relative_mm: {},
+      joint_force_n: { '크랭크 핀': torque / 30 },
+      driver_torque_nmm: { 모터: torque },
+      driver_torque_rms_nmm: { 모터: torque / 3.5 },
+      motion_displacement_mm: { 피스톤: length * 2 },
+    })
+    const study: Study = {
+      ...SHEAR,
+      name: '슬라이더크랭크',
+      factors: ['크랭크 길이'],
+      recipe: 'multibody',
+      solvers: ['exudyn'],
+      points: [crank(1, 40, 16.9), crank(2, 50, 21.1)],
+    }
+    expect(metricsOf('multibody', study.points).map((one) => one.key)).toEqual([
+      'joint-force:크랭크 핀',
+      'driver-torque:모터',
+      'driver-torque-rms:모터',
+      'motion:피스톤',
+    ])
+    render(
+      <MemoryRouter>
+        <StudyValues study={study} />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText('구동 모터 토크 최대 (N·mm)')).toBeDefined()
+    expect(screen.getByRole('img', { name: /크랭크 길이 대 조인트 크랭크 핀 반력 최대/ })).toBeDefined()
+    expect(screen.getByText(/값은 이력마다 크기의 시간 최대입니다/)).toBeDefined()
+  })
+
   it('표에 설계점마다 모든 값을 단위와 함께 보여 준다', () => {
     render(
       <MemoryRouter>

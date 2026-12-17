@@ -22,6 +22,14 @@ Ansys 빌드(`mechanical.build`), 물성(`materials`). 해석마다 갈리는 �
 `fields.<묶음>` 은 그 해석에서 그 묶음의 **읽는 칸 전부**다(CompCore 와 정함 — 묶음이 없으면
 거르지 않는다). `analysis` 의 없는 칸(정적의 `steps` · `solver`)은 지금 말없이 안 읽히던 것이라
 「받지 않음」 으로 보인다. `loads` 에는 `curve` 가 없다 — CompCore 가 표로 풀어 보낸다.
+
+## 다물체 동역학(ADR 0017 M-3)
+
+다물체는 솔버 `exudyn` 의 장에 `multibody` 하나로 싣는다(`MULTIBODY_SOLVERS`). 받는 목록 ·
+읽는 칸은 다물체 조건 읽기(`multibody.read`)의 상수 그대로이고, 기구 다섯 묶음(`joints` ·
+`force_elements` · `drivers` · `body_loads` · `histories`)은 **다물체 장에만** 있다 — 구조
+해석의 장에 빈 목록으로 실으면 CompCore 는 「아무것도 받지 않음」 으로 읽는다(묶음이 없으면
+거르지 않는다, CompCore 와 정함).
 """
 
 from __future__ import annotations
@@ -36,12 +44,25 @@ from app.core.mechanical.build import PRESTRESS_RECIPES as ANSYS_PRESTRESS
 from app.core.mechanical.build import SUPPORTED_CONSTRAINTS as ANSYS_CONSTRAINTS
 from app.core.mechanical.build import SUPPORTED_CONTACTS as ANSYS_CONTACTS
 from app.core.mechanical.build import SUPPORTED_LOADS as ANSYS_LOADS
+from app.core.multibody import read as multibody_read
 
+#: 구조 해석(아래 `RECIPES`)을 받는 솔버.
+STRUCTURAL_SOLVERS = ("calculix", "ansys")
+#: 다물체 동역학을 받는 솔버 → 기구 다섯 묶음의 받는 종류(`multibody.read.GROUPS`). **한 줄을
+#: 더하면 그 솔버의 장에도 `multibody` 가 실린다** — Mechanical 대조(ADR 0017 M-5)는
+#: `"ansys": multibody_read.GROUPS` 한 줄이다. 작업 스펙이 받고(`spec.solvers_of`) 풀 길이가
+#: 있는(`spec.NOT_YET` 밖) 솔버와 같아야 한다 — 시험이 견준다.
+MULTIBODY_SOLVERS: dict[str, dict[str, tuple[str, ...]]] = {"exudyn": multibody_read.GROUPS}
 #: 표를 내는 솔버 — 작업 스펙의 `solver` 값과 같은 이름이다.
-SOLVERS = ("calculix", "ansys")
-#: 받는 해석 — 두 솔버가 같다(`calculix.deck.SUPPORTED_RECIPES`, Ansys 빌드도 넷). 명시적
+SOLVERS: tuple[str, ...] = (
+    *STRUCTURAL_SOLVERS,
+    *(one for one in MULTIBODY_SOLVERS if one not in STRUCTURAL_SOLVERS),
+)
+#: 받는 구조 해석 — 두 솔버가 같다(`calculix.deck.SUPPORTED_RECIPES`, Ansys 빌드도 넷). 명시적
 #: 동해석 · 열은 없다.
 RECIPES = calculix_deck.SUPPORTED_RECIPES
+#: 다물체 동역학의 해석 이름(`analysis.type` · 작업 스펙의 `recipe`).
+MULTIBODY = multibody_read.MULTIBODY
 #: 접촉 · 지지를 **선형화하는** 해석 — 모드를 풀고 그 위에서 셈한다.
 LINEARIZED = ("modal", "harmonic", "random")
 
@@ -86,7 +107,45 @@ def analyses(solver: str) -> dict[str, dict[str, Any]]:
     """해석마다 받는 항목 · 칸 · 재료 — 능력표의 `analyses`."""
     if solver not in SOLVERS:
         raise ValueError(f"모르는 솔버입니다: {solver}")
-    return {recipe: _analysis(solver, recipe) for recipe in RECIPES}
+    found = (
+        {recipe: _analysis(solver, recipe) for recipe in RECIPES}
+        if solver in STRUCTURAL_SOLVERS
+        else {}
+    )
+    if solver in MULTIBODY_SOLVERS:
+        found[MULTIBODY] = _multibody(MULTIBODY_SOLVERS[solver])
+    return found
+
+
+def _multibody(groups: dict[str, tuple[str, ...]]) -> dict[str, Any]:
+    """다물체 한 장 — 받는 종류 · 읽는 칸은 `multibody.read` 의 상수 그대로다.
+
+    - 구속 · 접촉은 받지 않는다(파트는 조인트로 잇는다 — `read.STRUCTURAL_REFUSED`), 하중은
+      표준 중력만, 처음 조건은 아직 없다(처음 속도는 M-4).
+    - 기구 다섯 묶음은 받는 종류만 싣는다 — 받는 것이 없는 묶음(힘 요소 · 바디 외력)은 빈
+      목록(「아무것도 받지 않음」)이고, 그 묶음의 읽는 칸(`fields.<묶음>`)은 싣지 않는다.
+    - 재료는 거르지 않는다 — 강체는 재료 모델을 읽지 않는다(질량 · 관성은 CompCore 가 밀도로
+      셈해 점 파일 `bodies[]` 에 싣는다). 그래서 모델 전부를 싣는다(CompCore 도 다물체의
+      재료는 보지 않는다).
+    - 앞 케이스로 오는 해석은 없다 — 다물체는 사슬을 받지 않는다(`cases.MULTIBODY_CHAINED`).
+    """
+    fields: dict[str, list[str]] = {
+        "analysis": list(multibody_read.ANALYSIS_FIELDS),
+        "loads": list(multibody_read.GRAVITY_KEYS),
+    }
+    for group, kinds in groups.items():
+        if kinds and group in multibody_read.FIELDS:
+            fields[group] = list(multibody_read.FIELDS[group])
+    return {
+        "constraints": [],
+        "loads": list(multibody_read.LOADS),
+        "contacts": [],
+        "initial": list(multibody_read.INITIAL),
+        **{group: list(kinds) for group, kinds in groups.items()},
+        "fields": fields,
+        "materials": list(materials.MODELS),
+        "follows": [],
+    }
 
 
 def _analysis(solver: str, recipe: str) -> dict[str, Any]:

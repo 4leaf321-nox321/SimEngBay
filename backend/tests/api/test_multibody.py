@@ -194,16 +194,25 @@ def test_DOE_를_가져오면_점마다_Exudyn_작업이_끝까지_돈다(
             "body_motion",
             "joint_reaction",
         ]
-        # 견줄 값(구조 해석의 칸)은 비어 있다 — 다물체의 값은 M-3 에서 붙는다. 500 이 아니다.
+        # 가짜 실행기의 결과라고 적는다(화면이 알림을 띄운다).
+        assert loaded["fake"] is True
+        # 견줄 값 — 이력마다 크기의 시간 최대(M-3). 가짜 실행기는 제자리 이력이라 0 이다.
+        # 구조 해석의 칸은 비어 있다.
         values = client.get(f"/api/simulations/{job_id}/values", headers=member.headers)
         assert values.status_code == 200, values.text
+        shown = values.json()
+        assert shown["joint_force_n"] == {"피벗": 0.0}
+        assert shown["joint_moment_nmm"] == {"피벗": 0.0}
+        assert shown["motion_displacement_mm"] == {"막대": 0.0}
+        assert shown["driver_torque_nmm"] == {}
+        assert shown["max_displacement_mm"] is None
         # 작업 화면이 함께 읽는 것들 — 실측 · 메시 수렴(다물체는 없다) · 파일 묶음도 500 이
         # 아니다.
         for path in ("/status", "/measurements", "/convergence", "/artifacts.zip"):
             got = client.get(f"/api/simulations/{job_id}{path}", headers=member.headers)
             assert got.status_code < 500, (path, got.status_code, got.text)
 
-    # 스터디 화면들 — 다물체 점만 있는 스터디도 열린다(값은 비어 있다).
+    # 스터디 화면들 — 다물체 점만 있는 스터디도 열리고, 점마다 견줄 값이 있다.
     listed = client.get("/api/simulations/studies", headers=member.headers)
     assert listed.status_code == 200, listed.text
     study = next(one for one in listed.json() if one["name"] == "동역학_진자")
@@ -212,10 +221,17 @@ def test_DOE_를_가져오면_점마다_Exudyn_작업이_끝까지_돈다(
     for path in ("", "/analysis", "/table", "/frequency", "/export.csv", "/measurements"):
         got = client.get(f"/api/simulations/studies/{study_id}{path}", headers=member.headers)
         assert got.status_code < 500, (path, got.status_code, got.text)
-    assert (
-        client.get(f"/api/simulations/studies/{study_id}", headers=member.headers).status_code
-        == 200
+    detail = client.get(f"/api/simulations/studies/{study_id}", headers=member.headers)
+    assert detail.status_code == 200, detail.text
+    assert [one["joint_force_n"] for one in detail.json()["points"]] == [{"피벗": 0.0}] * 2
+    columns = client.get(
+        f"/api/simulations/studies/{study_id}/analysis", headers=member.headers
+    ).json()["columns"]
+    assert {"joint-force:피벗", "motion:막대"} <= {one["key"] for one in columns}
+    exported = client.get(
+        f"/api/simulations/studies/{study_id}/export.csv", headers=member.headers
     )
+    assert "조인트 피벗 반력 최대 (N)" in exported.text
 
 
 def test_다물체_작업을_만들고_솔버_짝이_틀리면_까닭으로_막는다(

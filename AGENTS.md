@@ -590,6 +590,12 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   자식은 `OPENBLAS_NUM_THREADS=1` 이고 **같은 덱이면 바이트까지 같은 결과**다. windows-bridge 도 Exudyn 은 이
   기계의 파이썬으로 푼다(`_here`). 판정 시험은 `tests/multibody/`(`-m multibody`) — 진자 주기 · 슬라이더 크랭크 ·
   회전축을 손 계산과 1 % 로 견주고, 음성 대조(ρ∞ = 1 · 관성 곱을 뒤집은 덱)가 그 문턱을 넘는 것까지 본다.
+- **다물체의 능력표 · 견줄 값은 기구 읽기 · 결과 파일에서 끌어온다**(ADR 0017 M-3) — 능력표의 `multibody` 장은
+  `multibody.read` 의 `GROUPS` · `FIELDS` 를 그대로 싣고, 어느 솔버의 장에 싣나는 `capabilities.MULTIBODY_SOLVERS`
+  (솔버 → 다섯 묶음) 한 줄이 정한다. 견줄 값(`core/values.py`)은 이력마다 한 수다 — 반력 · 운동은 크기의 시간
+  최대, 구동 토크는 최대 · RMS. 정해지지 않은 성분(`undetermined`)은 빼고 재고, 가리지 못했으면(목록이 없는데
+  중복 구속이 있거나 모름) 그 조인트를 비운다. 값이 없는 시각(`null`)은 건너뛴다. **같은 규칙이 결과 화면에 한 벌
+  더 있다**(`frontend/src/modules/simulations/multibody.ts` — 그림의 「크기 최대」) — 한쪽을 고치면 다른 쪽도.
 - **해석 큐는 사람마다 번갈아 집는다**([ADR 0011](docs/adr/0011-해석-작업은-사람마다-번갈아-집는다.md)) —
   `claim_next` 의 순서(같은 솔버 안에서 도는 작업이 적은 사람 → 오래 못 받은 사람 → 먼저 건 것)를
   `created_at` 하나로 되돌리지 않는다. 대기 중인 작업의 줄(`SimulationOut.queue`)도 같은 규칙으로 센다.

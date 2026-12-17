@@ -1,6 +1,6 @@
 # SimEngBay MCP 안내서
 
-GUIDE_VERSION: 2026-11-25
+GUIDE_VERSION: 2026-12-18
 
 `get_guide` 가 이 파일을 `<!--@ 주제 -->` 로 갈라 준다. **서버가 쥔다** — 고치면 다음 호출부터
 그대로 나간다(재시작 없이).
@@ -9,7 +9,7 @@ GUIDE_VERSION: 2026-11-25
 ## SimEngBay 는 무엇을 하나
 
 CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파일 — 영역 · 조건 · 물성 · 측정점)에
-구조 해석을 걸고, 결과를 읽고, 설계점끼리 · 실측과 견준다.
+구조 해석 · 다물체 동역학을 걸고, 결과를 읽고, 설계점끼리 · 실측과 견준다.
 
 | 해석(`recipe`) | 묻는 것 | 대표 결과 |
 | --- | --- | --- |
@@ -17,11 +17,16 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 | `static` | 하중을 걸면 얼마나 휘고 응력이 얼마인가 | 최대 변위 · 최대 응력 · 반력 · 측정점 값 |
 | `harmonic` | 주파수를 훑으며 흔들면 응답이 얼마나 큰가 | 봉우리 주파수 · 진폭 |
 | `random` | 가속도 PSD 로 지지부를 흔들면 응답이 보통 얼마인가(1σ) | 측정점 가속도 1σ(Grms) · 최대 1σ 변위 |
+| `multibody` | 강체 여럿을 조인트로 이어 구동 · 중력 아래 움직이면 조인트에 얼마의 힘이 걸리나 | 조인트 반력 · 구동 토크 · 바디 운동의 시간 이력 |
 
 솔버는 `calculix`(기본 — 바로 돌고 여러 점을 동시에 푼다)와 `ansys`(라이선스 — 조건을 더 많이
 건다). **랜덤 진동은 두 솔버가 다르게 푼다** — `calculix`(기본)는 모드를 풀고 우리가 PSD 를
 셈하고(잔여 벡터 · 상당응력 1σ 까지), `ansys` 는 Mechanical 의 Random Vibration 이 푼 1σ 를 읽는다(잔여
 벡터 · 상당응력 1σ 없음, PSD 방향은 X · Y · Z 축만). 두 셈이 0.4 % 안에서 같다(조건_랜덤진동).
+
+**다물체 동역학(`multibody`)은 `exudyn`(오픈소스 다물체 해석기)으로 푼다.** 메시 · 물성 · 구속이 없고,
+파트의 질량 · 관성, 조인트, 구동, 중력, 남길 이력은 모두 CAD 의 점 파일이 정한다. CalculiX 는 조인트 ·
+구동이 없어 다물체를 풀지 않는다. 다물체를 받는 솔버는 `capabilities` 의 `multibody` 장이 말한다.
 
 ## CompCore 와 어떻게 이어지나
 
@@ -56,7 +61,8 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 4. `jobs_create(spec, study_id=… 또는 path=…, numbers=[…])` — 점마다 작업 하나. 작업 id 가 바로
    온다.
 5. `job_get(job_id, wait_seconds=25)` — 끝날 때까지 되묻는다. `failed` 면 까닭을 사람에게.
-6. `job_result(job_id)` — 숫자(늘 mm · MPa · N · Hz). 여러 점이면 `study_get(study_id)`.
+6. `job_result(job_id)` — 숫자(늘 mm · MPa · N · Hz, 다물체는 N·mm · mm/s · mm/s² 도). 여러 점이면
+   `study_get(study_id)`.
 7. 필요하면 `convergence_start` (메시가 충분한가) · `measurement_add` (실측과 견준다).
 8. 사용자가 시키면 `job_publish` · `study_publish` — 조직의 누구나 보게 된다.
 
@@ -89,8 +95,8 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 
 | 칸 | 기본 | 언제 바꾸나 |
 | --- | --- | --- |
-| `recipe` | (필수) | `modal` · `static` · `harmonic` · `random` |
-| `solver` | `calculix` | 조건이 CalculiX 에서 거절되면 `ansys` |
+| `recipe` | (필수) | `modal` · `static` · `harmonic` · `random` · `multibody`(아래 「다물체 동역학 걸기」) |
+| `solver` | `calculix`(다물체는 `exudyn`) | 조건이 CalculiX 에서 거절되면 `ansys` |
 | `mesh.element_size_mm` | CAD 값(「전체」 메시 힌트, 없으면 CompCore 의 제안값) | **비워 둔다** — 사람이 크기를 정해 달라고 할 때만. 주면 CAD 의 전역 크기를 덮는다(파트 · 면 크기는 CAD 그대로) |
 | `mesh.order` | `quadratic` | 거의 안 바꾼다 |
 | `modes` | CAD 값(없으면 10) | 모달 · 조화 · 랜덤 — 볼 탄성 모드 수(조화 · 랜덤은 모드 중첩에 쓸 수)(강체 6개는 따로 찾는다). DOE 는 **비교하는 6개보다 넉넉히**(10 권장) — 6개 이하면 치수에 따라 모드가 밀려나 비교 선이 끊긴다 |
@@ -101,6 +107,22 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 
 `material_from` · `conditions_from` 은 `cad`(기본)로 둔다 — 물성 · 조건은 CAD 가 파트마다 보낸다.
 `spec` 으로 바꾸면 CAD 값을 일부러 무시한다(그때는 `material` · `constraints` 를 직접 준다).
+
+### 다물체 동역학 걸기
+
+- **CAD 의 다물체 케이스로만 온다**(판 2 의 `cases`). 다물체 케이스는 사슬에 들지 않아 케이스 하나가
+  작업 하나다.
+- 스펙은 `{"recipe": "multibody", "solver": "exudyn"}` 이면 된다. 메시 · 물성 · 구속 칸이 없다. 파트의
+  질량 · 관성, 조인트, 구동, 중력, 남길 이력, 종료 시간 · 결과 저장 횟수는 모두 점 파일이 정한다
+  (바꾸려면 CAD 에서 고쳐 다시 내보낸다). 폴더를 가져올 때 구조 해석 스펙을 주어도 다물체 케이스는
+  그 레시피 · 받는 솔버로 좁혀 건다(메시 칸 · STE 는 버린다).
+- 이 서버에서만 푼다(`solve_on` 은 `local`. STE 는 CalculiX 솔브만이다). `recipe_schema` 의 `solvers` 에서
+  `exudyn` 을 집을 워커가 있나 본다.
+- 걸기 전에 `folder_preview(…, number=N)` 의 `conditions.lines` 를 본다. 기구가 줄로 펴진다(해석 설정 ·
+  파트 · 좌표계 · 조인트 · 구동 · 하중 · 이력). 받지 않는 조인트 · 구동 · 하중은 `refused` 라 작업을
+  만들 때 막힌다. 까닭 칸의 「주의」(바닥과 이어지지 않은 파트 · 출발 충격)는 막지 않는 알림이니
+  사람에게 전한다.
+- 대개 몇 초에서 몇 분이다. 모델링 단계의 `detail` 이 자유도 · 중복 구속을 말한다.
 
 ### 걸고 기다리기
 
@@ -170,6 +192,25 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 - 쉘 파트는 CAD 가 보낸 중간면으로 푼다. 중간면이 없으면 거절.
 - 정적에 하중이 하나도 없으면 멈춘다 — 풀어도 전부 0 이다.
 
+### 다물체 동역학의 기구 조건
+
+다물체 케이스는 구조 조건(구속 · 접촉 · 면 그룹 · 측정점)을 쓰지 않는다. 기구를 다섯 묶음(조인트 ·
+힘 요소 · 구동 · 바디 하중 · 이력)과 중력으로 보내고, 받는 것의 정본은 `capabilities(solver="exudyn")`
+의 `multibody` 장이다(묶음마다 받는 종류, `fields.<묶음>` 이 읽는 칸). 지금 받는 것:
+
+| 묶음 | 받는 것 | 그 밖 |
+| --- | --- | --- |
+| 조인트 `joints` | 회전 `revolute` · 미끄럼 `translational` | 고정 · 원통 · 구면은 `refused` |
+| 구동 `drivers` | 회전 조인트의 각속도 `angular_velocity`(시간별 배율 표도) | 회전각 · 각가속도 · 미끄럼 구동은 `refused` |
+| 하중 `loads` | 표준 중력 `standard_earth_gravity` | 그 밖의 하중은 `refused` |
+| 힘 요소 `force_elements` · 바디 하중 `body_loads` | 없음 | 스프링-댐퍼 · 부싱 · 바디 외력 · 외부 토크는 `refused` |
+| 이력 `histories` | 조인트 반력 `joint_reaction` · 구동 힘·토크 `driver_effort` · 바디 운동 `body_motion` | |
+
+- 파트는 모두 강체다. 질량 · 무게중심 · 관성은 CAD 가 보낸 값이고 재료 모델은 보지 않는다.
+- 처음 속도는 아직 받지 않는다(`refused`). 칸이 차 있는데 읽지 않는 것도 막는다. 조용히 버리면 건
+  조건이 빠진 채 그럴듯한 이력이 나온다.
+- 결과에는 CAD 가 고른 이력만 있다. 없는 이력을 보려면 CAD 에서 이력 요청을 더해 다시 푼다.
+
 <!--@ results -->
 ## 결과 읽기
 
@@ -231,6 +272,52 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
   훨씬 높은 부품(준정적)도 모드 수와 상관없이 맞는다(`result.residual`).
 - 적분한 대역은 `result.band_hz`(PSD 표), 모드를 찾은 범위는 `result.frequency_range_hz`(있을 때만).
 
+### 다물체 동역학
+
+`job_result` 의 값은 시간 이력을 이력마다 한 수로 줄인 것이다. 단위는 N · N·mm · mm · mm/s · mm/s²
+(서버가 맞춘다). 값이 없는 시각(`null`)은 건너뛴다.
+
+- `joint_force_n` · `joint_moment_nmm`: 조인트 → 반력 힘 · 모멘트 크기의 시간 최대. 하나로 정해지지
+  않는 성분(아래 `undetermined`)은 빼고 잰다. **조인트가 빠져 있으면 모르는 값이다**(0 이 아니다). 중복
+  구속이 있는데 그 성분을 가리지 못했거나, 빼고 나니 조인트가 묶지 않는 축만 남은 것이다.
+- `driver_torque_nmm` · `driver_torque_rms_nmm`: 구동 → 토크 |값| 의 시간 최대 · RMS.
+- `motion_displacement_mm` · `motion_velocity_mm_s` · `motion_acceleration_mm_s2`: 바디(점을 골랐으면
+  「바디 @ 좌표계」) → 처음 자리에서의 변위, 속도, 가속도 크기의 시간 최대.
+- `mass_kg` · `mass_by_body`: 풀이에 쓴 강체의 질량.
+- 평면 기구에서 이론상 0 인 성분은 아주 작은 셈 찌꺼기로 나온다(진자 피벗의 모멘트가 10⁻¹⁷ N·mm
+  언저리). 0 으로 읽고, 설계점끼리의 차이로 말하지 않는다.
+
+**풀이를 믿어도 되나**는 `job_get` 의 `summary` 가 말한다. `dof` 자유도(구동이 정한 움직임은 뺀 수라
+구동이 다 정하면 0), `redundant` 중복 구속 수, `power_balance_pct` 일률 균형, 그리고
+`energy_warning` · `mechanism_warnings`(있으면 사람에게 그대로 전한다).
+
+시간 이력 원본은 `job_result(job_id, detail=true)` 의 `result` 다(시각 수만큼 길다). 읽는 법:
+
+- `units`: **점 파일이 선언한 내보내기 계 그대로**다. 서버가 바꾸지 않는다(`mm_n_tonne` 이면 mm ·
+  N · `N*mm` · `tonne`, `si` 면 m · N · `N*m` · kg). 시간은 s, 각은 rad.
+- `joint_reaction`: 조인트가 `on`(움직이는 파트, 점 파일의 `action`)에 거는 힘 `force` · 모멘트
+  `moment`. 성분 `x` · `y` · `z` 는 **`base` 에 붙어 함께 도는 조인트 좌표계**(`frame`)의 축이다.
+  `base` 가 `ground` 면 전역에 선 틀이다. 전역 축의 성분으로 읽지 않는다.
+- **구동이 걸린 회전 조인트의 Z 모멘트는 `joint_reaction` 에서 0 이다**(`driven_by` 가 그 구동 이름).
+  그 값은 구동 토크라 `driver_effort` 이력에 있다. 반력의 Z 모멘트 0 을 「토크가 들지 않는다」 로 읽지
+  않는다.
+- `undetermined`: 하나로 정해지지 않는 성분(`force.z` · `moment.x` 같은 이름). 중복 구속이 있으면 그
+  고리를 도는 힘은 조인트끼리 어떻게 나눠도 파트는 같은 힘을 받는다. 솔버가 낸 값은 그 나눔 가운데
+  하나일 뿐이라 설계 값으로 쓰지 않는다. 빈 목록이면 다 정해졌고, `null` 이면 가리지 못했다
+  (`warnings` 가 말한다). `driver_effort` 의 `undetermined: true` 도 같은 뜻이다.
+- `driver_effort`: 구동이 정해진 움직임을 지키려고 조인트 Z 축으로 `action` 에 거는 토크(`quantity`
+  `torque`, 단위는 그 이력의 `unit`).
+- `body_motion`: 전역 성분. `start` 는 처음 자리, `displacement` · `velocity` · `acceleration` 은 그
+  점(무게중심, `at` 이 있으면 그 좌표계의 원점)의 것, `angular_velocity` · `angular_acceleration` 은
+  파트의 것(rad/s · rad/s²).
+- `checks`: `dof` · `redundant`(위와 같다), `constraints` 구속식 수, `steps` · `step_s` 시간 걸음,
+  `power_balance_pct` **일률 균형**(운동 에너지 변화율과 구동 · 중력 일률의 어긋남, 가장 큰 일률에 대한
+  %. 아무것도 움직이지 않으면 `null`. 1 % 를 넘으면 `warnings` 에 경고가 붙는다: 질량 · 관성의 단위나
+  최대 시간 간격을 의심한다), `constraint_residual` 풀이 뒤
+  조인트의 두 틀이 가장 많이 벌어진 조인트와 그 거리(길이 단위) · 각(rad). 벌어짐이 문턱(1 µm ·
+  1 µrad)을 넘으면 작업이 `mechanism_invalid` 로 멈추므로, 끝난 작업에서는 0 근처다.
+- Mechanical 로 푼 결과는 0 s 의 반력 · 가속도를 모를 수 있다(그 시각이 `null`).
+
 ### 그 밖
 
 - `mass_kg` · `nodes`(절점 수), 결과에 찍힌 `solver`.
@@ -247,7 +334,7 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 ### 설계점끼리 — `study_get(study_id)`
 
 - `points[]` — 점마다 `params`(바꾼 값) · 상태 · 결과(1차 공진 · 질량 · 최대 변위 · 최대 응력 ·
-  반력 · 측정점).
+  반력 · 측정점, 다물체는 `job_result` 와 같은 조인트 반력 · 구동 토크 · 바디 운동의 최대).
 - `tracks[]` — **모드 추적.** 치수가 바뀌면 모드 순서가 뒤바뀐다(mode crossing) — 「2차 대 두께」
   를 순번으로 이으면 서로 다른 모드를 잇는다. 같은 모드끼리 이은 것이 여기 있다.
 - `studies_list(scope="mine")` 로 스터디 id 를 찾는다.
@@ -265,6 +352,12 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 
 질량: `mass_kg` 는 **모델 전체**다 — 해석에서 지그와 부품은 같은 바디라 강체 지그(롤러 · 노즈 ·
 받침)까지 든다. 바디가 둘 이상이면 `mass:<파트>` 열(작업 결과에는 `mass_by_body`)로 그 파트만 본다.
+
+다물체 DOE 의 결과 열(`job_result` 의 값과 같은 정의): `joint-force:<조인트>`(N) ·
+`joint-moment:<조인트>`(N·mm) · `driver-torque:<구동>` · `driver-torque-rms:<구동>`(N·mm) ·
+`motion:<바디>`(변위 mm) · `motion-velocity:<바디>`(mm/s) · `motion-acceleration:<바디>`(mm/s²). 점을 고른
+바디 운동은 `<바디> @ <좌표계>` 가 이름이다. 예: `objective="driver-torque:모터", goal="min",
+where=["joint-force:크랭크 핀<=50"]`. 정해지지 않아 비운 점은 그 열에서 빠진다(0 으로 세지 않는다).
 
 말할 때: 민감도는 **다른 변수가 섞인 평균**이다 — 전 조합 설계가 아니면 「두께가 원인」 이라 단정하지
 말고 상관계수와 함께 말한다. 수준이 많은 변수(LHS)는 다섯 구간으로 묶였다(`notes`). 실패한 점은 빠진다

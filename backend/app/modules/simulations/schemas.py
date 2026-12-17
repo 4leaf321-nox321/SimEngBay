@@ -82,12 +82,15 @@ class ConditionLine(BaseModel):
     """CAD 가 보낸 조건 한 줄 — **반영하나 안 하나**를 화면이 그대로 읽는다."""
 
     kind: str
-    """`constraint` · `contact` · `load` · `mesh` · `body` · `frame` · `analysis`."""
+    """`constraint` · `contact` · `load` · `mesh` · `body` · `frame` · `analysis`, 다물체
+    동역학이면 `joint` · `driver` · `history` · `force_element` · `body_load` · `initial`
+    도."""
     label: str
     detail: str = ""
     status: Literal["applied", "skipped", "refused"] = "applied"
     why: str = ""
-    """넘기거나 막은 까닭 — 비어 있으면 반영한 것이다."""
+    """넘기거나 막은 까닭. 반영한 줄에 있으면 막지 않고 알리는 것이다(「주의 — …」, 다물체의
+    바닥과 안 이어진 파트 · 출발 충격)."""
 
 
 class ConditionsOut(BaseModel):

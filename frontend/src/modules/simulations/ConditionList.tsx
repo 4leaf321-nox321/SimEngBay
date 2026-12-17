@@ -19,6 +19,13 @@ const KIND_LABELS: Record<string, string> = {
   body: '파트',
   frame: '좌표계',
   analysis: '해석 설정',
+  // 다물체 동역학(ADR 0017) — 서버가 기구 줄로 편다.
+  joint: '조인트',
+  driver: '구동',
+  history: '이력',
+  force_element: '힘 요소',
+  body_load: '바디 외력',
+  initial: '초기조건',
 }
 
 const STATUS_STYLES: Record<string, { label: string; className: string }> = {

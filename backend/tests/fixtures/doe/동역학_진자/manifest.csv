@@ -1,0 +1,3 @@
+﻿point,status,길이,step_file,point_file,unresolved,interference,warnings,error
+1,ok,200.0,points/p0001.step,points/p0001.json,,,,
+2,ok,150.0,points/p0002.step,points/p0002.json,,,,

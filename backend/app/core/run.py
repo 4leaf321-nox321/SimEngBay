@@ -30,6 +30,7 @@ from app.core.spec import (
     AnySpec,
     HarmonicSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
     parse_stored_spec,
@@ -69,6 +70,12 @@ def run_stage(
         if size == 0:
             raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
         return StageResult(summary={"input_bytes": size}, detail=f"{input_name} ({size:,} B)")
+
+    if isinstance(spec, MultibodySpec):  # 서비스가 만들기 전에 막는다
+        # 다물체의 모델링 · 솔브 · 추출은 Exudyn 단계(M-2)에서 붙는다(ADR 0017).
+        from app.core.multibody.read import NO_SOLVER_YET
+
+        raise StageFailure("internal", NO_SOLVER_YET)
 
     # **솔버마다 단계가 다르다.** 모델링 · 솔브 · 추출 셋이 솔버에 묶여 있고(형상 확인만
     # 공통이다), 여기서 가른다. 분기를 각 모듈 안에 숨기면 「어느 솔버로 돌았나」 를 읽는
@@ -200,10 +207,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw = json.loads((workdir / "spec.json").read_text(encoding="utf-8"))
         spec = parse_stored_spec(raw)
-        if not isinstance(
-            spec, ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
-        ):  # pragma: no cover
-            raise StageFailure("internal", f"{spec.recipe} 레시피는 실행기가 없습니다.")
         result = run_stage(
             args.stage,
             spec,

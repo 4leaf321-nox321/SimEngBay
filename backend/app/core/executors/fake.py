@@ -28,14 +28,16 @@ from app.core import probes as core_probes
 from app.core import random_vibration as random_model
 from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
+from app.core.multibody.read import NO_SOLVER_YET
 from app.core.spec import (
     RIGID_BODY_MODES,
-    AnySpec,
     HarmonicSpec,
     MaterialSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
+    StructuralSpec,
     parse_stored_spec,
 )
 from app.core.stages import (
@@ -65,13 +67,16 @@ class FakeExecutor:
         if should_cancel is not None and should_cancel():
             raise StageCanceled(f"{ctx.stage} 단계에서 취소했습니다.")
         spec = parse_stored_spec(ctx.spec)
+        if isinstance(spec, MultibodySpec):
+            # 다물체는 구조 해석의 가짜 결과를 지어내지 않는다(ADR 0017).
+            raise StageFailure("internal", NO_SOLVER_YET)
         handler = getattr(self, f"_{ctx.stage}")
         result: StageResult = handler(ctx, spec)
         return result
 
     # --- 단계 -----------------------------------------------------------------
 
-    def _fetching(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _fetching(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         source = ctx.workdir / ctx.input_name
         if not source.is_file():
             raise StageFailure("geometry_import", f"입력 형상이 없습니다: {ctx.input_name}")
@@ -82,7 +87,7 @@ class FakeExecutor:
             detail=f"{ctx.input_name} ({source.stat().st_size:,} B)",
         )
 
-    def _modeling(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _modeling(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         dat = ctx.workdir / "model.dat"
         kind = {
             "modal": "MODAL",
@@ -112,7 +117,7 @@ class FakeExecutor:
             detail=f"바디 1 · 절점 {nodes:,}",
         )
 
-    def _solving(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _solving(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         if not (ctx.workdir / "model.dat").is_file():
             raise StageFailure(
                 "solver_failed", "model.dat 이 없습니다 — 모델링 단계가 남긴 것이 없습니다."
@@ -126,7 +131,7 @@ class FakeExecutor:
             detail="fake 솔브",
         )
 
-    def _extracting(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _extracting(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         if isinstance(spec, StaticSpec):
             return _static(ctx, spec)
         if isinstance(spec, HarmonicSpec):
@@ -203,21 +208,21 @@ CAD_STAND_IN = MaterialSpec(
 )
 
 
-def _material(spec: AnySpec) -> MaterialSpec:
+def _material(spec: StructuralSpec) -> MaterialSpec:
     return spec.material or CAD_STAND_IN
 
 
-def _element_size(spec: AnySpec) -> float:
+def _element_size(spec: StructuralSpec) -> float:
     return float(spec.mesh.element_size_mm or BASE_SIZE_MM)
 
 
-def _mesh_counts(spec: AnySpec) -> tuple[int, int]:
+def _mesh_counts(spec: StructuralSpec) -> tuple[int, int]:
     """요소 크기에 따라 **세제곱으로** 는다(크기를 반으로 줄이면 절점이 여덟 배)."""
     ratio = (BASE_SIZE_MM / _element_size(spec)) ** 3
     return round(12_345 * ratio), round(6_789 * ratio)
 
 
-def _stiffening(spec: AnySpec) -> float:
+def _stiffening(spec: StructuralSpec) -> float:
     """성긴 메시는 **뻣뻣하다** — 크기의 제곱에 비례해 강성이 부푼다(2차 요소의 수렴 차수)."""
     return 1.0 + 0.02 * (_element_size(spec) / BASE_SIZE_MM) ** 2
 

@@ -38,6 +38,33 @@ describe('CAD 조건 목록', () => {
     expect(screen.getByText(/단위계 mm_n_tonne/)).toBeDefined()
   })
 
+  it('다물체 동역학의 기구 줄을 갈래 이름으로 보이고, 주의는 그 줄에서 읽는다', () => {
+    render(
+      <ConditionList
+        conditions={{
+          unit_system: 'mm_n_tonne',
+          prestressed: false,
+          drives: false,
+          lines: [
+            { kind: 'joint', label: '조인트 「피벗」', detail: '회전 · 바닥 → 「막대」', status: 'applied', why: '' },
+            {
+              kind: 'driver',
+              label: '구동 「모터」',
+              detail: '각속도 10 rad/s',
+              status: 'applied',
+              why: '주의 — 0 이 아닌 각속도에서 시작합니다.',
+            },
+            { kind: 'history', label: '바디 운동 「막대」', detail: '무게중심의 변위 · 속도 · 가속도', status: 'applied', why: '' },
+          ],
+        }}
+      />,
+    )
+    expect(screen.getByText('조인트')).toBeDefined()
+    expect(screen.getByText('구동')).toBeDefined()
+    expect(screen.getByText('이력')).toBeDefined()
+    expect(screen.getByText(/주의 — 0 이 아닌 각속도/)).toBeDefined()
+  })
+
   it('조건이 없으면 아무것도 그리지 않는다', () => {
     // 사람이 준 스펙으로 돈 작업 — 빈 칸을 보여 줄 이유가 없다.
     const { container } = render(

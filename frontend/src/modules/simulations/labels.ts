@@ -12,6 +12,8 @@ export const RECIPE_LABELS: Record<string, string> = {
   static: '정적',
   harmonic: '조화 응답',
   random: '랜덤 진동',
+  // 아직 걸 수 없다(풀 솔버가 붙는 판부터 — ADR 0017). 케이스 목록 · 조건 미리 보기에만 보인다.
+  multibody: '다물체 동역학',
 }
 
 /**

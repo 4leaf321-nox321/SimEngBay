@@ -113,6 +113,15 @@ HARMONIC_REFUSED_LOADS = tuple(HARMONIC_REFUSED)
 
 #: 케이스로 나눈 조건을 케이스를 고르지 않고 읽으려 할 때.
 CASES_UNPICKED = "해석 케이스로 나눈 조건입니다 — 케이스(사슬)를 골라 읽습니다"
+#: **다물체 동역학으로 적은 조건을 구조 해석으로 읽으면** 조인트 · 구동이 사라진 채 구속 없는
+#: 강체의 모달(강체 모드 여섯)로 그럴듯하게 돈다 — 넘기지 않고 막는다(ADR 0017).
+MULTIBODY_AS_STRUCTURAL = (
+    "다물체 동역학으로 적은 조건입니다 — 구조 해석({recipe})으로 풀면 조인트 · 구동이 빠진 "
+    "구속 없는 강체가 됩니다. 해석 종류를 다물체 동역학(multibody)으로 고르세요"
+)
+#: 다물체에만 있는 칸 — 구조 해석 조건에 차 있으면 받지 않은 조건이다(조용히 버리지 않는다).
+MULTIBODY_ONLY = ("joints", "force_elements", "drivers", "body_loads", "histories")
+MULTIBODY_ONLY_WHY = "다물체 동역학에서만 쓰는 조건입니다 — 구조 해석은 이 칸을 읽지 않습니다"
 
 #: 원격 변위의 원격점 자리 — 그룹 중심 · 좌표계 원점(CompCore 계약, 전역 좌표계면 막는다).
 REMOTE_LOCATIONS = ("centroid", "cs_origin")
@@ -547,7 +556,11 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
         # 모달로 적은 점 파일을 조화로 돌려도 같다 — 선응력을 빼고 풀면 CAD 가 적은 것과 다른
         # 해석이다.
         made.refused.append(Note("해석 설정 (선응력 반영)", HARMONIC_PRESTRESS))
-    if made.analysis.kind and made.analysis.kind != recipe:
+    if made.analysis.kind == "multibody" and recipe != "multibody":
+        made.refused.append(
+            Note("해석 설정 (multibody)", MULTIBODY_AS_STRUCTURAL.format(recipe=recipe))
+        )
+    elif made.analysis.kind and made.analysis.kind != recipe:
         # **다른 해석을 하라고 적혀 있다.** 막지는 않는다 — 사람이 모달로 돌려 보는 일은
         # 흔하다. 다만 말해 주지 않으면 「CAD 가 시킨 대로 돈 것」 으로 읽는다.
         made.skipped.append(
@@ -556,6 +569,11 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
                 f"이 작업은 {recipe} 로 돕니다 — CAD 는 {made.analysis.kind} 를 적었습니다",
             )
         )
+    for key in MULTIBODY_ONLY:
+        rows = block.get(key)
+        if rows and made.analysis.kind != "multibody":
+            count = f" {len(rows)}개" if isinstance(rows, list) else ""
+            made.refused.append(Note(f"「{key}」{count}", MULTIBODY_ONLY_WHY))
     made.frames = _frames(payload, block)
     # **파트별 설정을 먼저 읽는다** — 뺀 파트에 걸린 조건을 가려야 한다.
     middle = _midsurface(payload)

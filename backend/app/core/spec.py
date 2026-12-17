@@ -4,8 +4,10 @@ Mechanical 의 모든 기능을 노출하지 않는다. 오케스트레이터(�
 받는 칸뿐이고, 그 밖의 것은 여기서 거절된다 — 워커가 집어 들고 나서 모르는 칸 때문에 실패하면
 사람은 「왜 실패했나」 를 목록에서 찾아야 한다.
 
-레시피는 넷이다 — `modal` · `static` · `harmonic` · `random`. 솔버도 둘이다(`ansys` ·
-`calculix`) — 랜덤 진동은 두 솔버가 다르게 푼다(`RandomSpec`).
+구조 해석 레시피는 넷이다 — `modal` · `static` · `harmonic` · `random`. 솔버도 둘이다
+(`ansys` · `calculix`) — 랜덤 진동은 두 솔버가 다르게 푼다(`RandomSpec`). 다섯째 `multibody`
+(다물체 동역학, `MultibodySpec`)는 솔버가 따로다(`exudyn` · 대조 `ansys`, ADR 0017) — 아직 풀지
+않고 조건만 읽는다(`RUNNABLE_RECIPES` 밖).
 
 ## 단위
 
@@ -317,8 +319,38 @@ class RandomSpec(BaseModel):
         return self
 
 
+class MultibodySpec(BaseModel):
+    """다물체 동역학 — 강체 여럿을 조인트로 잇고 구동 · 중력 아래 **시간에 따라 움직인다**
+    (CompCore ③, ADR 0017). 결과는 조인트 반력 · 구동 힘·토크 · 바디 운동의 시간 이력이고, 그
+    틀(성분의 축)과 시각은 CompCore ADR 0014 의 12 와 맞춘다(풀이 M-2).
+
+    **물성 · 구속 · 메시 칸이 없다** — 질량 · 관성 · 조인트 · 구동이 모두 점 파일에 있으므로
+    점 파일이 있어야 한다(`app/core/multibody/read.py`). 판 2 의 다물체 케이스로만 온다.
+
+    **아직 풀지 않는다**(M-1) — 스펙과 조건 읽기만 있고 `RUNNABLE_RECIPES` 에 없다. 작업
+    만들기 · DOE 가져오기는 「풀 솔버가 아직 없음」 으로 막힌다(`multibody.NO_SOLVER_YET`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipe: Literal["multibody"] = "multibody"
+    solver: Literal["exudyn", "ansys"] = "exudyn"
+    """무엇으로 풀까. **`exudyn` 이 기본**이다(오픈소스 다물체 해석기, ADR 0017) — 구조 해석의
+    CalculiX 자리다. `ansys` 는 Mechanical 「과도 구조 해석 + 조인트」 로 대조한다(M-5).
+    CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다."""
+    solve_on: Literal["local"] = "local"
+    """이 서버에서만 — STE 로 보내는 것은 CalculiX 솔브 하나다."""
+    case: str | None = Field(default=None, min_length=1, max_length=60)
+    """풀 케이스의 이름(판 2). 다물체 케이스는 사슬에 들지 않으므로 케이스 하나가 작업 하나다.
+    케이스가 하나면 비워도 된다."""
+
+
+#: 구조 해석 스펙 — 메시 · 물성 · 구속이 있는 넷. 두 솔버(CalculiX · Ansys)의 모델링 · 추출이
+#: 받는 것이다(다물체는 단계가 다르다 — ADR 0017).
+StructuralSpec = ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
+
 #: 레시피 스펙 하나 — 실행기 · 추출이 받는 것.
-AnySpec = ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
+AnySpec = StructuralSpec | MultibodySpec
 
 JobSpec = Annotated[AnySpec, Field(discriminator="recipe")]
 

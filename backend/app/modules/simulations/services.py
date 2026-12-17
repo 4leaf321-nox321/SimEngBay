@@ -67,11 +67,13 @@ from app.core.doe.browse import find as find_studies
 from app.core.doe.folder import FolderProblem
 from app.core.modes import search as mode_search
 from app.core.modes import track_modes
+from app.core.multibody import read as multibody
 from app.core.spec import (
     RUNNABLE_RECIPES,
     SPEC_MODELS,
     AnySpec,
     ModalSpec,
+    MultibodySpec,
     Need,
     StaticSpec,
     parse_spec,
@@ -363,7 +365,12 @@ def conditions_out(payload: dict[str, Any], *, recipe: str) -> ConditionsOut:
 
     **반영한 것 · 넘긴 것 · 막은 것**을 그대로 보여 준다 — 조건을 넣었는데 결과가 같을 때,
     그것이 무시된 것인지 원래 그런 것인지 사람이 알 수 있어야 한다.
+
+    **다물체 동역학은 기구 줄로 편다**(`_mechanism_lines`) — 구조 조건 읽기로 펴면 조인트 ·
+    구동 · 이력이 사라지고 「구속 없는 강체」 만 남는다(ADR 0017).
     """
+    if recipe == multibody.MULTIBODY:
+        return _mechanism_lines(payload)
     try:
         found = condition_model.read(payload, recipe=recipe)
         system = units.declared_in(payload)
@@ -460,6 +467,156 @@ def conditions_out(payload: dict[str, Any], *, recipe: str) -> ConditionsOut:
     return ConditionsOut(
         lines=lines, unit_system=system.key, prestressed=found.prestressed, drives=found.drives
     )
+
+
+def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
+    """다물체 점 파일(사슬 하나의 보기) → 기구 줄: 해석 설정 · 파트(강체 질량 · 무게중심) ·
+    좌표계 · 조인트 · 구동 · 중력 · 이력, 그리고 넘긴 것 · 막은 것.
+
+    **알릴 것(바닥과 안 이어진 파트 · 출발 충격)은 그 줄의 까닭 칸에 「주의」 로 싣는다** —
+    막지 않는다. 아직 풀 솔버가 없으면(`RUNNABLE_RECIPES` 밖) 맨 끝에 그 까닭 한 줄을
+    「막음」 으로 둔다 — 화면의 실행 단추가 그 줄로 막힌다(작업을 만드는 길도 같은 까닭으로
+    막는다).
+    """
+    found = multibody.read(payload)
+    try:
+        system = units.declared_in(payload).key
+    except ValueError:
+        system = ""
+    lines: list[ConditionLine] = []
+    if found.settings is not None:
+        made = found.settings
+        parts = [f"종료 시간 {made.end_time_s:g} s", f"결과 저장 {made.output_count}회"]
+        if made.max_time_step_s is not None:
+            parts.append(f"최대 시간 간격 {made.max_time_step_s:g} s")
+        lines.append(
+            ConditionLine(
+                kind="analysis",
+                label=f"다물체 동역학 「{found.case}」",
+                detail=" · ".join(parts),
+            )
+        )
+    for body in found.bodies:
+        lines.append(
+            ConditionLine(
+                kind="body",
+                label=f"파트 「{body.name}」",
+                detail=(
+                    f"강체 · 질량 {body.mass_kg:.4g} kg · 무게중심 {_mm(body.center_m)} mm"
+                ),
+            )
+        )
+    for frame in found.frames:
+        lines.append(
+            ConditionLine(
+                kind="frame",
+                label=f"좌표계 「{frame.name}」",
+                detail=f"원점 {_mm(frame.origin_m)} mm · Z 축 {_axis(frame.z_axis)}",
+            )
+        )
+    for joint in found.joints:
+        lines.append(
+            ConditionLine(
+                kind="joint",
+                label=f"조인트 「{joint.name}」",
+                detail=(
+                    f"{multibody.JOINT_LABELS[joint.kind]} · {_part_word(joint.base)} → "
+                    f"{_part_word(joint.action)} · 좌표계 「{joint.frame}」"
+                ),
+            )
+        )
+    for driver in found.drivers:
+        unit = driver.unit or "rad/s"
+        size = f"{driver.value:g} {unit}"
+        if unit != "rad/s":
+            size += f" ({driver.value_si:.6g} rad/s)"
+        ramp = f" · 시간별 배율 {len(driver.table)}점" if driver.table else ""
+        lines.append(
+            ConditionLine(
+                kind="driver",
+                label=f"구동 「{driver.name}」",
+                detail=(
+                    f"{multibody.DRIVER_LABELS[driver.kind]} {size} · 조인트 "
+                    f"「{driver.joint}」{ramp}"
+                ),
+            )
+        )
+    if found.gravity is not None:
+        lines.append(
+            ConditionLine(
+                kind="load",
+                label=f"하중 「{found.gravity.name}」",
+                detail=(
+                    f"표준 중력 {found.gravity.acceleration_m_s2:g} m/s² · 방향 "
+                    f"{_axis(found.gravity.direction)}"
+                ),
+            )
+        )
+    for history in found.histories:
+        # 틀(성분의 축)은 CompCore ADR 0014 의 12 를 따른다 — 결과에 적을 일이라(M-2) 여기는
+        # 무엇을 남기나만.
+        detail = _HISTORY_WORDS[history.kind]
+        if history.kind == "body_motion":
+            place = f"좌표계 「{history.at}」 원점" if history.at else "무게중심"
+            detail = f"{place}의 {detail}"
+        lines.append(
+            ConditionLine(
+                kind="history",
+                label=f"{multibody.HISTORY_LABELS[history.kind]} 「{history.target}」",
+                detail=detail,
+            )
+        )
+    for flag in found.warnings:
+        # 그 조건의 줄에 단다 — 없으면(받지 않아 줄이 없는 것) 따로 한 줄.
+        note = f"주의 — {flag.why}"
+        index = next(
+            (number for number, line in enumerate(lines) if line.label == flag.what), None
+        )
+        if index is None:
+            lines.append(ConditionLine(kind=flag.kind, label=flag.what, why=note))
+        else:
+            lines[index] = lines[index].model_copy(update={"why": note})
+    for flag in found.skipped:
+        lines.append(
+            ConditionLine(kind=flag.kind, label=flag.what, status="skipped", why=flag.why)
+        )
+    for flag in found.refused:
+        lines.append(
+            ConditionLine(kind=flag.kind, label=flag.what, status="refused", why=flag.why)
+        )
+    if multibody.MULTIBODY not in RUNNABLE_RECIPES:
+        lines.append(
+            ConditionLine(
+                kind="analysis",
+                label="다물체 동역학 솔버",
+                status="refused",
+                why=multibody.NO_SOLVER_YET,
+            )
+        )
+    return ConditionsOut(lines=lines, unit_system=system)
+
+
+#: 이력 요청 → 무엇을 시간별로 남기나(조건 줄).
+_HISTORY_WORDS = {
+    "joint_reaction": "힘 · 모멘트",
+    "driver_effort": "토크 · 힘",
+    "body_motion": "변위 · 속도 · 가속도 · 각속도 · 각가속도",
+}
+
+
+def _mm(point_m: tuple[float, float, float]) -> str:
+    """m 의 점 → mm 글자. 0.0001 mm 아래는 버린다 — 질량 특성의 셈 찌꺼기(-6.7e-17 mm)를
+    값처럼 보이지 않는다."""
+    return "(" + ", ".join(f"{round(one * 1e3, 4) + 0.0:g}" for one in point_m) + ")"
+
+
+def _axis(vector: tuple[float, float, float]) -> str:
+    """단위 벡터 → 글자. -0 은 0 으로 적는다."""
+    return "(" + ", ".join(f"{round(one, 4) + 0.0:g}" for one in vector) + ")"
+
+
+def _part_word(name: str) -> str:
+    return "바닥" if name == multibody.GROUND else f"「{name}」"
 
 
 #: 메시 칸의 값 → 사람의 말(조건 줄).
@@ -1111,6 +1268,15 @@ def _chain_mismatch(recipe: str, solver: str, chain: core_cases.Chain) -> str:
     return ""
 
 
+def not_runnable(recipe: str) -> str:
+    """그 레시피로 작업을 만들 수 없는 까닭 — 만들 수 있으면 빈 글자."""
+    if recipe in RUNNABLE_RECIPES:
+        return ""
+    if recipe == multibody.MULTIBODY:
+        return multibody.NO_SOLVER_YET
+    return f"「{recipe}」 해석은 아직 풀 수 없습니다"
+
+
 def _doe_cases(
     spec_raw: dict[str, Any], payload: dict[str, Any] | None
 ) -> list[tuple[str, dict[str, Any], dict[str, Any] | None, str]]:
@@ -1133,10 +1299,10 @@ def _doe_cases(
         if wanted and chain.name != wanted:
             continue
         model = SPEC_MODELS.get(chain.kind)
-        if model is None:
-            out.append(
-                (chain.name, spec_raw, None, f"「{chain.kind}」 해석은 아직 풀 수 없습니다")
-            )
+        if model is None or chain.kind not in RUNNABLE_RECIPES:
+            # 스펙은 있어도 풀 솔버가 없으면(다물체 — ADR 0017) 스펙을 짓지 않고 까닭만 —
+            # 사슬의 대상 솔버가 우리가 모르는 이름이어도 가져오기 전체가 멈추지 않는다.
+            out.append((chain.name, spec_raw, None, not_runnable(chain.kind)))
             continue
         raw = {key: value for key, value in spec_raw.items() if key in model.model_fields}
         raw["recipe"] = chain.kind
@@ -1187,9 +1353,13 @@ def create(
     if spec.recipe not in RUNNABLE_RECIPES:
         raise AppError(
             code("SIMULATIONS", 2),
-            f"「{spec.recipe}」 레시피는 아직 실행할 수 없습니다. "
+            # 다물체는 스펙이 있어도 풀 솔버가 아직 없다(ADR 0017) — 그 까닭을 그대로 말한다.
+            multibody.NO_SOLVER_YET
+            if spec.recipe == multibody.MULTIBODY
+            else f"「{spec.recipe}」 레시피는 아직 실행할 수 없습니다. "
             f"지금은 {', '.join(RUNNABLE_RECIPES)} 만 됩니다.",
             status=400,
+            details={"recipe": spec.recipe, "runnable": list(RUNNABLE_RECIPES)},
         )
 
     if spec.solve_on == "ste" and not ste_ready(db):
@@ -1205,12 +1375,13 @@ def create(
 
     # **레시피부터 본다.** `static` 은 구속을 필수로 받는 스펙이라 순서가 거꾸로면 「실행기가
     # 없다」 대신 「지문이 없다」 고 답하고, 사람은 지문을 만들어 다시 왔다가 또 거절당한다.
-    if getattr(spec, "constraints", None) and topology is None:
+    held = [] if isinstance(spec, MultibodySpec) else spec.constraints
+    if held and topology is None:
         raise AppError(
             code("SIMULATIONS", 11),
             f"구속 조건이 있는 해석은 CAD 가 보낸 {TOPOLOGY_NAME} 이 함께 필요합니다.",
             status=400,
-            details={"regions": [one.region for one in spec.constraints]},
+            details={"regions": [one.region for one in held]},
         )
     payload = parse_topology(topology) if topology is not None else None
     # **판부터 본다** — 모르는 판이면 물성 · 조건 점검의 말(「물성이 없다」)이 틀린 까닭이
@@ -1459,7 +1630,7 @@ def preview_doe(
     payload, picked = picked_view(raw, case)
     if picked is not None and payload is not raw:
         recipe = next(one.kind for one in chains if one.name == picked)
-    wanted = recipe if recipe in RUNNABLE_RECIPES else (analysis.recipe or "modal")
+    wanted = _preview_recipe(recipe, analysis)
     return DoePreviewOut(
         cases=chains,
         case=picked,
@@ -1545,6 +1716,9 @@ class _DoeAnalysis:
     """CAD 가 적어 보낸 해석 설정 — **미리 채우고 사람이 고친다.**"""
 
     recipe: str | None = None
+    """걸 수 있는 해석 종류일 때만 — 화면이 레시피 칸에 미리 채운다."""
+    kind: str | None = None
+    """CAD 가 적은 해석 종류 그대로(아직 못 거는 다물체도) — 미리 보기가 조건을 펼 종류."""
     modes: int | None = None
     element_size_mm: float | None = None
     element_size_from: Literal["cad", "compcore"] | None = None
@@ -1581,6 +1755,7 @@ def _analysis_of(payload: dict[str, Any]) -> _DoeAnalysis:
     size = given.global_size(system.length_mm)
     return _DoeAnalysis(
         recipe=kind if kind in RUNNABLE_RECIPES else None,
+        kind=kind if isinstance(kind, str) and kind else None,
         modes=given.analysis.modes,
         frequency_range_hz=mode_search.cad_range(given),
         element_size_mm=round(size[0], 6) if size is not None else None,
@@ -1593,6 +1768,21 @@ def _analysis_of(payload: dict[str, Any]) -> _DoeAnalysis:
         order=hint.order if hint is not None and hint.order else None,
         large_deflection=given.analysis.large_deflection,
     )
+
+
+def _preview_recipe(recipe: str | None, analysis: _DoeAnalysis) -> str:
+    """미리 보기가 조건을 펼 해석 종류 — 물은 것(사슬이면 끝 케이스의 종류), 없으면 CAD 가 적은
+    것, 그것도 없으면 모달.
+
+    **아직 못 거는 레시피(다물체)도 그 종류로 편다.** 전에는 `RUNNABLE_RECIPES` 밖이면 모달로
+    폈다 — 다물체 진자가 조인트 · 구동 · 이력이 다 사라진 「구속 없는 강체 모달」 로 보였다
+    (2026-12-18, ADR 0017). 거는 길은 따로 막는다(`create` · `_doe_cases`).
+    """
+    if recipe in SPEC_MODELS:
+        return recipe
+    if analysis.recipe:
+        return analysis.recipe
+    return analysis.kind if analysis.kind in SPEC_MODELS else "modal"
 
 
 def _first_payload(doe: DoeFolder) -> dict[str, Any] | None:
@@ -1663,7 +1853,7 @@ def preview_conditions(
         # 사슬의 레시피는 끝 케이스의 해석 종류다 — 물은 것이 달라도 그것으로 편다.
         recipe = next(one.kind for one in chains if one.name == picked)
     analysis = _analysis_of(payload)
-    wanted = recipe if recipe in RUNNABLE_RECIPES else (analysis.recipe or "modal")
+    wanted = _preview_recipe(recipe, analysis)
     regions: list[RegionOut] = []
     for name, group in (payload.get("regions") or {}).items():
         rows = group if isinstance(group, list) else []
@@ -1799,7 +1989,12 @@ def material_gap(spec: AnySpec, payload: dict[str, Any] | None) -> str | None:
 
     **작업을 만들 때 막는다.** 그대로 두면 워커가 집어 들고 모델링에서야 같은 말을 한다 —
     DOE 200점이면 200번. 규칙은 모델링과 같다(`materials.assigned`).
+
+    다물체는 물성을 쓰지 않는다 — 질량 · 관성은 점 파일 `bodies[]` 에서 오고, 없으면 조건
+    점검(`conditions_gap`)이 막는다.
     """
+    if isinstance(spec, MultibodySpec):
+        return None
     if spec.material_from == "spec":
         return None  # 스펙 검증이 `material` 이 있는지 봤다.
     found: list[materials.Material] = []
@@ -1837,7 +2032,17 @@ def conditions_gap(spec: AnySpec, payload: dict[str, Any] | None) -> str | None:
     보고도 모른다. 그대로 두면 워커가 집어 들고 모델링에서야 같은 말을 한다(DOE 200점이면
     200번). 규칙은 모델링과 같다: 사람이 「내 스펙으로」 를 골랐으면(`conditions_from="spec"`)
     CAD 조건을 안 읽는다.
+
+    다물체는 CAD 조건이 곧 기구라 늘 읽는다(`multibody.read` — 미리 보기의 「막음」 과 같은
+    줄).
     """
+    if isinstance(spec, MultibodySpec):
+        flags = multibody.read(payload).refused
+        if not flags:
+            return None
+        return "CAD 가 보낸 조건 중 걸 수 없는 것이 있습니다: " + " · ".join(
+            f"{one.what} — {one.why}" for one in flags
+        )
     if spec.conditions_from == "spec" or not payload:
         return None
     given = condition_model.read(payload, recipe=spec.recipe)
@@ -1880,9 +2085,9 @@ def sheet_gap(spec: AnySpec, payload: dict[str, Any] | None) -> str | None:
 
     규칙은 모델링과 같다(`conditions.sheet_gap`). 「CAD 가 보낸 조건 사용」 을 켰으면 조건 점검
     (`conditions_gap`)이 같은 말을 먼저 한다 — 이것은 그 점검이 못 보는 길(CAD 조건을 껐거나
-    조건 블록이 없는 점)을 막는다.
+    조건 블록이 없는 점)을 막는다. 다물체의 시트 파트는 조건 점검(`multibody.read`)이 막는다.
     """
-    if not payload:
+    if not payload or isinstance(spec, MultibodySpec):
         return None
     from_cad = spec.conditions_from == "cad"
     given = (
@@ -1903,7 +2108,11 @@ def size_gap(spec: AnySpec, payload: dict[str, Any] | None) -> str | None:
     멈췄다. 규칙은 모델링과 같다: 「내 스펙으로」(`conditions_from="spec"`)면 CAD 힌트를 안
     읽는다.
     """
-    if spec.solver != "calculix" or spec.mesh.element_size_mm is not None:
+    if (
+        isinstance(spec, MultibodySpec)
+        or spec.solver != "calculix"
+        or spec.mesh.element_size_mm is not None
+    ):
         return None
     if spec.conditions_from == "cad" and payload:
         try:
@@ -2068,6 +2277,7 @@ def import_doe(
             # 이다).
             gap = (
                 why
+                or not_runnable(case_spec.recipe)
                 or contract.problem(payload)
                 or material_gap(case_spec, payload)
                 or conditions_gap(case_spec, payload)

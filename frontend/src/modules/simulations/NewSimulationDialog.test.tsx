@@ -534,6 +534,42 @@ describe('새 해석 작업', () => {
     expect(screen.getByRole('button', { name: '실행' })).toBeEnabled()
   })
 
+  it('다물체 동역학 점은 기구 줄을 보이고, CAD 조건을 꺼도 실행하지 않는다', async () => {
+    // CompCore ③ 의 진자 — 전에는 모달로 펴서 「구속 없는 강체」 로 보였다(ADR 0017). 풀 솔버가
+    // 붙기 전까지는 서버가 「막음」 한 줄을 싣는다.
+    vi.mocked(simulationApi.previewConditions).mockResolvedValue({
+      ...SHEAR,
+      recipe: 'multibody',
+      suggested_recipe: null,
+      conditions: {
+        ...SHEAR.conditions,
+        lines: [
+          ...SHEAR.conditions.lines,
+          { kind: 'joint', label: '조인트 「피벗」', detail: '회전 · 바닥 → 「막대」 · 좌표계 「피벗」', status: 'applied', why: '' },
+          { kind: 'driver', label: '구동 「모터」', detail: '각속도 10 rad/s', status: 'applied', why: '' },
+          { kind: 'history', label: '조인트 반력 「피벗」', detail: '힘 · 모멘트', status: 'applied', why: '' },
+          {
+            kind: 'analysis',
+            label: '다물체 동역학 솔버',
+            detail: '',
+            status: 'refused',
+            why: '다물체 동역학을 풀 솔버가 아직 없습니다.',
+          },
+        ],
+      },
+    })
+    await openWithPoint()
+    expect(screen.getByText('조인트')).toBeDefined()
+    expect(screen.getByText('구동')).toBeDefined()
+    expect(screen.getByText('이력')).toBeDefined()
+    expect(screen.getByText(/다물체 동역학 조건입니다/)).toBeDefined()
+    expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
+    // 구조 해석이면 CAD 조건을 끄고 돌릴 수 있지만, 다물체는 조건이 곧 기구다.
+    await userEvent.click(screen.getByRole('checkbox', { name: /CAD 가 보낸 조건 사용/ }))
+    await userEvent.type(screen.getByLabelText('요소 크기 (mm)'), '2.5')
+    expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
+  })
+
   it('점 파일이 없으면 실행하지 않는다 — 물성이 거기서 온다', async () => {
     await open()
     expect(screen.getByText(/CAD 점 파일이 있어야 실행합니다/)).toBeDefined()

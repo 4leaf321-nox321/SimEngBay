@@ -176,6 +176,9 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   const lines = preview?.conditions.lines ?? []
   const hasCadConditions = lines.length > 0
   const useCadConditions = hasCadConditions && conditionsFromCad
+  // **다물체 동역학은 CAD 조건이 곧 기구다** — 「CAD 가 보낸 조건 사용」 을 꺼도 막음은 막음이다
+  // (풀 솔버가 아직 없다는 줄도 그 하나 — ADR 0017).
+  const mechanism = preview?.recipe === 'multibody'
   // **재료가 빠진 파트** — 서버가 거절하고, 걸어도 모델링이 멈춘다. 해석에서 뺀 파트는 물성이
   // 없어도 된다(메시에도 안 나온다).
   const bare = bodies.filter((one) => !one.material && !one.suppressed)
@@ -239,7 +242,7 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   // **막힌 CAD 조건** — 모델링이 그 자리에서 멈춘다(서버도 만들 때 거절한다 — SIMULATIONS-0030).
   // CAD 조건을 끄면 읽지 않으므로 막지 않는다. 여럿이면 보는 점이 실행할 점일 때만 막는다 — 나머지
   // 점은 서버가 까닭을 달아 건너뛴다.
-  const refused = useCadConditions ? lines.filter((one) => one.status === 'refused') : []
+  const refused = useCadConditions || mechanism ? lines.filter((one) => one.status === 'refused') : []
   const conditionsOk =
     refused.length === 0 || (source === 'folder' && (focus === null || !checked.has(focus)))
   const picked = source === 'folder' ? folder !== null && checked.size > 0 : file !== null
@@ -817,7 +820,13 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     </p>
                   )}
                   <ConditionList conditions={preview.conditions} />
-                  {!conditionsOk && (
+                  {!conditionsOk && mechanism && (
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                      다물체 동역학 조건입니다 — 막음 줄의 까닭이 풀릴 때까지 실행하지 않습니다(기구는 위
+                      줄로 확인합니다).
+                    </p>
+                  )}
+                  {!conditionsOk && !mechanism && (
                     <p className="text-xs text-amber-700 dark:text-amber-400">
                       걸 수 없는(막음) CAD 조건이 있어 이대로는 실행하지 않습니다 — 모델링이 그 자리에서
                       멈춥니다. CompCore 에서 고쳐 다시 내보내거나, 아래 「CAD 가 보낸 조건 사용」 을 끄고

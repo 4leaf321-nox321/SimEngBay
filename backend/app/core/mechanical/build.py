@@ -33,6 +33,7 @@ from app.core import touching as touch
 from app.core.bodies import BodyRecord, match_bodies, place_settings, without
 from app.core.harmonic import HarmonicPlan, harmonic_plan
 from app.core.modes import search as mode_search
+from app.core.multibody.read import NO_SOLVER_YET
 from app.core.regions import FaceRecord, match_regions
 from app.core.spec import (
     RIGID_BODY_MODES,
@@ -40,8 +41,10 @@ from app.core.spec import (
     HarmonicSpec,
     MaterialSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
+    StructuralSpec,
 )
 from app.core.stages import (
     MIDSURFACE_NAME,
@@ -97,6 +100,9 @@ def build(
 
     프로세스당 임베디드 App 은 하나다 — 워커가 한 번에 작업 하나만 돌리는 이유이기도 하다.
     """
+    if isinstance(spec, MultibodySpec):  # 서비스가 만들기 전에 막는다
+        # 다물체는 구조 해석의 모델링이 아니다(ADR 0017) — 속성 오류 대신 까닭으로 멈춘다.
+        raise StageFailure("internal", NO_SOLVER_YET)
     step = workdir / input_name
     if not step.is_file() or step.stat().st_size == 0:
         raise StageFailure("geometry_import", f"입력 형상이 없습니다: {input_name}")
@@ -608,7 +614,7 @@ def build(
 def _cache_path(
     cache_dir: Path | None,
     step: Path,
-    spec: AnySpec,
+    spec: StructuralSpec,
     given: condition_model.Conditions,
 ) -> Path | None:
     """이 작업이 쓸 형상 캐시 파일. 쓸 수 없으면 `None`.
@@ -751,7 +757,7 @@ def _topology(workdir: Path) -> dict[str, Any] | None:
 
 
 def _declared_materials(
-    spec: AnySpec, workdir: Path, system: units.UnitSystem
+    spec: StructuralSpec, workdir: Path, system: units.UnitSystem
 ) -> list[materials.Material]:
     """CAD 가 보낸 물성. 사람이 「내 값으로」 라고 했으면(`material_from="spec"`) 안 읽는다.
 
@@ -775,7 +781,7 @@ def _declared_materials(
 
 
 def _declared_conditions(
-    spec: AnySpec, topology: dict[str, Any] | None
+    spec: StructuralSpec, topology: dict[str, Any] | None
 ) -> condition_model.Conditions:
     """CAD 가 보낸 조건 — 사람이 「내 스펙으로」 라고 했으면 안 읽는다
     (`conditions_from="spec"`).
@@ -956,7 +962,7 @@ class Applied:
 
 
 def _apply_material(
-    spec: AnySpec,
+    spec: StructuralSpec,
     bodies: list[Any],
     system: units.UnitSystem,
     given: list[materials.Material],
@@ -2102,7 +2108,7 @@ def _write_boundary(
     workdir: Path,
     *,
     constrained: bool,
-    spec: AnySpec,
+    spec: StructuralSpec,
     plan: HarmonicPlan | None = None,
     material: list[str] | None = None,
     connections: dict[str, list[dict[str, Any]]] | None = None,
@@ -2275,7 +2281,7 @@ def _face_records(bodies: list[Any], names: dict[int, str] | None = None) -> lis
 
 
 def _apply_constraints(
-    app: Any, spec: AnySpec, workdir: Path, bodies: list[Any], analysis: Any
+    app: Any, spec: StructuralSpec, workdir: Path, bodies: list[Any], analysis: Any
 ) -> list[str]:
     """구속을 건다.
 
@@ -2826,7 +2832,7 @@ def _apply_sheet_settings(
 
 
 def _apply_sheet_materials(
-    spec: AnySpec,
+    spec: StructuralSpec,
     sheet_of: dict[str, Any],
     given: list[materials.Material],
     system: units.UnitSystem,
@@ -3202,7 +3208,7 @@ SUPPORTED_CONTACTS = tuple(_CONTACT_TYPES)
 
 
 def _global_size_mm(
-    spec: AnySpec, given: condition_model.Conditions, system: units.UnitSystem
+    spec: StructuralSpec, given: condition_model.Conditions, system: units.UnitSystem
 ) -> float | None:
     """`_mesh` 가 준 전역 크기(mm) — 스펙 → CAD 「전체」 힌트 → CompCore 제안 → 없으면
     `None`(기본값)."""
@@ -3214,7 +3220,7 @@ def _global_size_mm(
 
 def _mesh(
     app: Any,
-    spec: AnySpec,
+    spec: StructuralSpec,
     given: condition_model.Conditions,
     system: units.UnitSystem,
     places: dict[str, Any],

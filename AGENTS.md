@@ -154,7 +154,8 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   가른다. 칸이 없는 옛 작업은 Ansys 다(`solver_of`). 단계 분기는
   `app/core/run.py` 한 곳에 있고, CalculiX 쪽은 `app/core/calculix/` 가 Ansys 쪽과 **역할이
   일대일로** 맞는다(build · solve · read). 조건 읽기 · 물성 · 바디 짝짓기 · 영역 매칭은 **둘이
-  같은 코드를 쓴다** — 그래서 교차 검증이 뜻을 가진다(`tests/opensolver`).
+  같은 코드를 쓴다** — 그래서 교차 검증이 뜻을 가진다(`tests/opensolver`). 다물체 동역학은 세 번째
+  솔버 `exudyn` 으로 따로 간다(ADR 0017) — 구조 해석 넷의 모델링 · 추출은 `StructuralSpec` 만 받는다.
 - **gmsh · CalculiX 는 `import` 하지 않는다 — `subprocess` 로만 부른다.** 둘 다 GPL 이라 같은
   프로세스에 올리면 한 프로그램이 되고, 그러면 사외 납품 때 우리 코드까지 걸린다. 사내 사용만
   하는 지금은 의무가 없지만, **그때 아무것도 안 고치려면** 경계가 파일(`.geo` · `.msh` ·
@@ -568,6 +569,12 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   유닛은 `KillMode=mixed`(TERM 은 워커 본체에만 — 기본값이면 솔버까지 받아 해석이 실패한다), 워커는 TERM 이면
   단계를 그룹째 멈추고 `queued` 로(시도로 세지 않는다). **단계 동안 작업 세션은 트랜잭션을 쥐지 않는다** —
   취소 확인은 짧게 따로 연 세션으로(`services._poll_stop`). 갱신은 도는 해석을 먼저 묻는다(`UPDATE_RUNNING`).
+- **다물체는 Exudyn 으로 풀고 Mechanical 로 대조한다**([ADR 0017](docs/adr/0017-다물체는-Exudyn-으로-풀고-Mechanical-로-대조한다.md))
+  — 레시피 `multibody` · 솔버 `exudyn`(`==1.14.6`, 올리는 것은 세 픽스처 판정을 다시 지난 판만) · 수치 감쇠
+  ρ∞ = 0.8 코드 상수. 조건은 `app/core/multibody/read.py` 가 읽고(구조 조건 읽기와 섞지 않는다), 1차 범위 밖의
+  종류 · 모르는 칸은 까닭과 함께 막는다. **아직 못 거는 레시피도 미리 보기는 그 종류로 편다** — 모달로 펴면
+  조인트가 사라진 「구속 없는 강체」 로 보인다(`services._preview_recipe`). 결과의 틀 · 시각은 CompCore ADR
+  0014 의 12.
 - **해석 큐는 사람마다 번갈아 집는다**([ADR 0011](docs/adr/0011-해석-작업은-사람마다-번갈아-집는다.md)) —
   `claim_next` 의 순서(같은 솔버 안에서 도는 작업이 적은 사람 → 오래 못 받은 사람 → 먼저 건 것)를
   `created_at` 하나로 되돌리지 않는다. 대기 중인 작업의 줄(`SimulationOut.queue`)도 같은 규칙으로 센다.

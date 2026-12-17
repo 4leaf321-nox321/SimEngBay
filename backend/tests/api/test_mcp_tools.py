@@ -183,7 +183,10 @@ def test_폴더를_훑고_걸고_결과를_읽고_견준다(
         "static",
         "harmonic",
         "random",
+        "multibody",
     }
+    # 다물체 동역학은 아직 못 건다(ADR 0017) — MCP 는 서버의 `runnable` 을 그대로 준다.
+    assert [one["name"] for one in schema["recipes"] if not one["runnable"]] == ["multibody"]
 
     made = bot.call(server.jobs_create, MODAL, path=str(folder), numbers=[1, 2])
     assert len(made["created"]) == 2

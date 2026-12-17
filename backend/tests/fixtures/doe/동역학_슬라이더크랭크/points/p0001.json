@@ -1,0 +1,828 @@
+{
+  "units": "mm",
+  "bodies": [
+    {
+      "name": "크랭크",
+      "step_product": "body_1",
+      "volume": 10994.69,
+      "kind": "solid",
+      "area": 4301.593,
+      "centroid": [
+        20.0,
+        -0.0,
+        5.0
+      ],
+      "bbox": [
+        [
+          -10.0,
+          -10.0,
+          0.0
+        ],
+        [
+          50.0,
+          10.0,
+          10.0
+        ]
+      ],
+      "mass": 8.63083193e-05,
+      "center_of_mass": [
+        20.0,
+        -6.71516009e-17,
+        5.0
+      ],
+      "inertia": [
+        0.00382766927,
+        0.025790997,
+        0.0281801943,
+        1.0707405e-20,
+        -1.59681066e-20,
+        0.0
+      ]
+    },
+    {
+      "name": "링크",
+      "step_product": "body_2",
+      "volume": 21394.69,
+      "kind": "solid",
+      "area": 7901.593,
+      "centroid": [
+        100.0,
+        -0.0,
+        16.0
+      ],
+      "bbox": [
+        [
+          30.0,
+          -8.0,
+          11.0
+        ],
+        [
+          170.0,
+          8.0,
+          21.0
+        ]
+      ],
+      "mass": 0.000167948319,
+      "center_of_mass": [
+        100.0,
+        -1.93433362e-17,
+        16.0
+      ],
+      "inertia": [
+        0.00511925594,
+        0.260163285,
+        0.262483403,
+        -3.31680578e-19,
+        9.08934839e-22,
+        -5.84870577e-17
+      ]
+    },
+    {
+      "name": "피스톤",
+      "step_product": "body_3",
+      "volume": 8497.345,
+      "kind": "solid",
+      "area": 3150.796,
+      "centroid": [
+        160.0,
+        -0.0,
+        27.0
+      ],
+      "bbox": [
+        [
+          145.0,
+          -15.0,
+          22.0
+        ],
+        [
+          175.0,
+          15.0,
+          32.0
+        ]
+      ],
+      "mass": 6.67041596e-05,
+      "center_of_mass": [
+        160.0,
+        -1.76931407e-16,
+        27.0
+      ],
+      "inertia": [
+        0.00583883464,
+        0.00583883464,
+        0.0105659333,
+        2.68466641e-20,
+        4.18432655e-19,
+        -5.84870577e-17
+      ]
+    }
+  ],
+  "regions": {
+    "크랭크 축구멍": [
+      {
+        "centroid": [
+          0.0,
+          0.0,
+          5.0
+        ],
+        "area": 251.33,
+        "radius": 4.0,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "axis_at": [
+          0.0,
+          0.0,
+          5.0
+        ],
+        "body": "크랭크"
+      }
+    ],
+    "크랭크 핀구멍": [
+      {
+        "centroid": [
+          40.0,
+          0.0,
+          16.0
+        ],
+        "area": 251.33,
+        "radius": 4.0,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "axis_at": [
+          40.0,
+          0.0,
+          16.0
+        ],
+        "body": "링크"
+      }
+    ],
+    "피스톤 핀구멍": [
+      {
+        "centroid": [
+          160.0,
+          0.0,
+          27.0
+        ],
+        "area": 251.33,
+        "radius": 4.0,
+        "axis": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "axis_at": [
+          160.0,
+          0.0,
+          27.0
+        ],
+        "body": "피스톤"
+      }
+    ]
+  },
+  "unresolved": [],
+  "quality": {
+    "valid": true,
+    "solids": 3,
+    "faces": 23,
+    "edges": 51,
+    "min_wall": 5.2376,
+    "min_wall_at": [
+      42.0,
+      3.464,
+      12.667
+    ],
+    "min_wall_by_body": {
+      "크랭크": 6.0,
+      "링크": 5.2376,
+      "피스톤": 10.0
+    },
+    "shortest_edge": 10.0,
+    "short_edges": 0,
+    "narrowest_face": 6.1538,
+    "narrow_faces": 0,
+    "contacts": [],
+    "touching": [],
+    "warnings": [],
+    "notes": []
+  },
+  "checks": {
+    "enabled": true,
+    "min_wall": 0.1,
+    "short_edge": 0.01,
+    "narrow_face": 0.01,
+    "contact_gap": 0.001
+  },
+  "mesh_suggestion": {
+    "element_size": 2.5,
+    "basis": "최소 벽 두께(5.2376 mm, 「링크」)의 절반 — 가장 얇은 벽에 요소 두 개",
+    "rule": "최소 벽 두께/2 를 가장 긴 변/200 ~ 1/20 사이로 맞추고 깔끔한 수로 내림(mm) · 추정 절점 수가 상한을 넘으면 그 안에 들 때까지 키움",
+    "in_conditions": false,
+    "inputs": {
+      "min_wall": 5.2376,
+      "wall_body": "링크",
+      "longest": 185.0,
+      "skipped": [],
+      "nodes_estimate": 65419,
+      "max_nodes": 100000,
+      "capped_from": null
+    }
+  },
+  "point": {
+    "number": 1,
+    "study": {
+      "id": "80218909-1f00-4110-97c7-1bc1ca30b5ea",
+      "name": "동역학_슬라이더크랭크",
+      "method": "factorial",
+      "seed": 1
+    },
+    "params": {
+      "반지름": 40.0
+    },
+    "step_file": "points/p0001.step"
+  },
+  "compcore_version": "v0.36.1",
+  "conditions": {
+    "schema_version": 2,
+    "units": {
+      "system": "mm_n_tonne",
+      "label": "mm · N · tonne (MPa)",
+      "length": "mm",
+      "mass": "tonne",
+      "time": "s",
+      "force": "N",
+      "stress": "MPa",
+      "temperature": "C",
+      "density": "tonne/mm3",
+      "conductivity": "mW/(mm.K)",
+      "specific_heat": "mJ/(tonne.K)",
+      "per_temperature": "1/K",
+      "temperature_abs": "K",
+      "duration": "s",
+      "frequency": "1/s",
+      "viscosity": "N.s/mm2",
+      "force_per_length": "N/mm",
+      "diffusivity": "mm^2/s",
+      "energy": "mJ",
+      "moment": "N*mm",
+      "acceleration": "mm/s^2",
+      "angular_velocity": "rad/s",
+      "velocity": "mm/s",
+      "inertia": "tonne*mm^2",
+      "damping": "N.s/mm",
+      "rotational_stiffness": "N*mm/rad",
+      "rotational_damping": "N*mm*s/rad"
+    },
+    "named_selections": [
+      {
+        "name": "크랭크 축구멍",
+        "entity": "face",
+        "select": {
+          "body": "크랭크",
+          "kind": "cylinder",
+          "near": [
+            0,
+            0,
+            5
+          ],
+          "what": "faces",
+          "limit": 1
+        }
+      },
+      {
+        "name": "크랭크 핀구멍",
+        "entity": "face",
+        "select": {
+          "body": "링크",
+          "kind": "cylinder",
+          "near": [
+            40.0,
+            0,
+            16
+          ],
+          "what": "faces",
+          "limit": 1
+        }
+      },
+      {
+        "name": "피스톤 핀구멍",
+        "entity": "face",
+        "select": {
+          "body": "피스톤",
+          "kind": "cylinder",
+          "near": [
+            160.0,
+            0,
+            27
+          ],
+          "what": "faces",
+          "limit": 1
+        }
+      }
+    ],
+    "materials": [
+      {
+        "apply_to": [
+          "전체"
+        ],
+        "ref": {
+          "source": "matnexus",
+          "code": "M-000138",
+          "material_id": "6c296526-322f-494d-a792-ea7b4ade4694",
+          "name": "SECC-EXAD87-DP_선언물성_0.8",
+          "fetched_at": "2026-09-28T00:00:00Z"
+        },
+        "payload": {
+          "id": "6c296526-322f-494d-a792-ea7b4ade4694",
+          "code": "M-000138",
+          "note": "예시 데이터 — 값은 강판 대표값·합성 곡선",
+          "alias": null,
+          "grade": "SECC-EXAD87-DP",
+          "access": {
+            "reason": null,
+            "can_edit": true,
+            "registrant": "시스템 관리자",
+            "can_hand_over": true,
+            "registrant_id": "4981cf77-35fa-4d38-8297-aa0a0aba78ae",
+            "edit_workspace": "기본 부서",
+            "edit_workspace_slug": "default"
+          },
+          "family": "Metal",
+          "density": 7850.0,
+          "details": "선언물성",
+          "category": "Steel",
+          "legacy_id": null,
+          "created_at": "2026-09-05T15:59:15.786123+09:00",
+          "updated_at": "2026-09-05T15:59:15.809514+09:00",
+          "record_name": "SECC-EXAD87-DP_선언물성_0.8",
+          "density_unit": "kg/m3",
+          "sample_count": 0,
+          "applied_parts": [
+            "브라켓"
+          ],
+          "poisson_ratio": 0.29,
+          "spec_thickness": 0.0008,
+          "applied_products": [
+            "예시 제품"
+          ],
+          "owner_workspace_id": "3b8e5d68-6b4d-45c8-a8e5-81abc150e0df",
+          "declared_properties": [
+            {
+              "item": "비열",
+              "note": null,
+              "scale": null,
+              "points": [
+                {
+                  "value": 470.0,
+                  "value_si": 470.0,
+                  "temperature_k": null
+                }
+              ],
+              "source": "literature",
+              "si_unit": "J/(kg.K)",
+              "reference": "탄소강 상온",
+              "input_unit": "J/(kg.K)"
+            },
+            {
+              "item": "열전도율",
+              "note": null,
+              "scale": null,
+              "points": [
+                {
+                  "value": 50.0,
+                  "value_si": 50.0,
+                  "temperature_k": null
+                }
+              ],
+              "source": "literature",
+              "si_unit": "W/(m.K)",
+              "reference": "탄소강 상온",
+              "input_unit": "W/(m.K)"
+            },
+            {
+              "item": "선팽창계수(CTE)",
+              "note": null,
+              "scale": null,
+              "points": [
+                {
+                  "value": 1.2e-05,
+                  "value_si": 1.2e-05,
+                  "temperature_k": null
+                }
+              ],
+              "source": "literature",
+              "si_unit": "1/K",
+              "reference": "탄소강 20~100 °C",
+              "input_unit": "1/K"
+            },
+            {
+              "item": "전단탄성계수",
+              "note": null,
+              "scale": null,
+              "points": [
+                {
+                  "value": 80.0,
+                  "value_si": 80000000000.0,
+                  "temperature_k": null
+                }
+              ],
+              "source": "literature",
+              "si_unit": "Pa",
+              "reference": "E/(2(1+ν)), ν=0.29",
+              "input_unit": "GPa"
+            },
+            {
+              "item": "탄성계수",
+              "note": "예시",
+              "scale": null,
+              "points": [
+                {
+                  "value": 205.0,
+                  "value_si": 205000000000.0,
+                  "temperature_k": null
+                }
+              ],
+              "source": "literature",
+              "si_unit": "Pa",
+              "reference": "KS D 3506 · 일반 강판 대표값",
+              "input_unit": "GPa"
+            }
+          ],
+          "spec_thickness_unit": "m",
+          "owner_workspace_name": "기본 부서"
+        },
+        "deck_formats": [],
+        "converted": {
+          "system": "mm_n_tonne",
+          "density": 7.85e-09,
+          "density_unit": "tonne/mm3",
+          "density_key": "physical.density",
+          "poisson_ratio": 0.29,
+          "poisson_key": "mechanical.poisson_ratio",
+          "properties": [
+            {
+              "item": "비열",
+              "key": "thermal.specific_heat",
+              "unit": "mJ/(tonne.K)",
+              "points": [
+                {
+                  "temperature_C": null,
+                  "value": 470000000.0
+                }
+              ]
+            },
+            {
+              "item": "열전도율",
+              "key": "thermal.conductivity",
+              "unit": "mW/(mm.K)",
+              "points": [
+                {
+                  "temperature_C": null,
+                  "value": 50.0
+                }
+              ]
+            },
+            {
+              "item": "선팽창계수(CTE)",
+              "key": "thermal.expansion_linear",
+              "unit": "1/K",
+              "points": [
+                {
+                  "temperature_C": null,
+                  "value": 1.2e-05
+                }
+              ]
+            },
+            {
+              "item": "전단탄성계수",
+              "key": "mechanical.shear_modulus",
+              "unit": "MPa",
+              "points": [
+                {
+                  "temperature_C": null,
+                  "value": 80000.0
+                }
+              ]
+            },
+            {
+              "item": "탄성계수",
+              "key": "mechanical.youngs_modulus",
+              "unit": "MPa",
+              "points": [
+                {
+                  "temperature_C": null,
+                  "value": 205000.0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "contacts": [],
+    "mesh_hints": [],
+    "body_settings": [
+      {
+        "name": "크랭크",
+        "behavior": "rigid",
+        "representation": "solid",
+        "thickness": null,
+        "suppressed": false,
+        "mesh": {
+          "element_size": null,
+          "method": "automatic",
+          "order": "program_controlled"
+        }
+      },
+      {
+        "name": "링크",
+        "behavior": "rigid",
+        "representation": "solid",
+        "thickness": null,
+        "suppressed": false,
+        "mesh": {
+          "element_size": null,
+          "method": "automatic",
+          "order": "program_controlled"
+        }
+      },
+      {
+        "name": "피스톤",
+        "behavior": "rigid",
+        "representation": "solid",
+        "thickness": null,
+        "suppressed": false,
+        "mesh": {
+          "element_size": null,
+          "method": "automatic",
+          "order": "program_controlled"
+        }
+      }
+    ],
+    "coordinate_systems": [
+      {
+        "name": "축A",
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": null,
+        "y_axis": null,
+        "rotate": null,
+        "on": "크랭크 축구멍"
+      },
+      {
+        "name": "핀B",
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": null,
+        "y_axis": null,
+        "rotate": null,
+        "on": "크랭크 핀구멍"
+      },
+      {
+        "name": "핀C",
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": null,
+        "y_axis": null,
+        "rotate": null,
+        "on": "피스톤 핀구멍"
+      },
+      {
+        "name": "미끄럼축",
+        "origin": [
+          160.0,
+          0,
+          27
+        ],
+        "x_axis": [
+          0,
+          1,
+          0
+        ],
+        "y_axis": [
+          0,
+          0,
+          1
+        ],
+        "rotate": null,
+        "on": ""
+      }
+    ],
+    "joints": [
+      {
+        "name": "크랭크 축",
+        "type": "revolute",
+        "base": "ground",
+        "action": "크랭크",
+        "cs": "축A"
+      },
+      {
+        "name": "크랭크 핀",
+        "type": "revolute",
+        "base": "크랭크",
+        "action": "링크",
+        "cs": "핀B"
+      },
+      {
+        "name": "피스톤 핀",
+        "type": "revolute",
+        "base": "링크",
+        "action": "피스톤",
+        "cs": "핀C"
+      },
+      {
+        "name": "미끄럼",
+        "type": "translational",
+        "base": "ground",
+        "action": "피스톤",
+        "cs": "미끄럼축"
+      }
+    ],
+    "force_elements": [],
+    "cases": [
+      {
+        "name": "돌리기",
+        "depends_on": "",
+        "target": {
+          "solver": ""
+        },
+        "analysis": {
+          "type": "multibody",
+          "end_time": 2.2,
+          "output_count": 1100,
+          "max_time_step": 0.0005
+        },
+        "constraints": [],
+        "loads": [],
+        "initial": [],
+        "drivers": [
+          {
+            "name": "모터",
+            "joint": "크랭크 축",
+            "kind": "angular_velocity",
+            "value": 60.0,
+            "unit": "rpm",
+            "time_table": [
+              [
+                0,
+                0
+              ],
+              [
+                0.2,
+                1
+              ]
+            ]
+          }
+        ],
+        "body_loads": [],
+        "histories": [
+          {
+            "type": "body_motion",
+            "joint": "",
+            "driver": "",
+            "body": "피스톤",
+            "at": ""
+          },
+          {
+            "type": "driver_effort",
+            "joint": "",
+            "driver": "모터",
+            "body": "",
+            "at": ""
+          },
+          {
+            "type": "joint_reaction",
+            "joint": "크랭크 핀",
+            "driver": "",
+            "body": "",
+            "at": ""
+          }
+        ]
+      }
+    ]
+  },
+  "mass_units": {
+    "mass": "tonne",
+    "length": "mm",
+    "inertia": "tonne*mm^2"
+  },
+  "length_units": {
+    "geometry": "mm",
+    "regions": "mm",
+    "midsurface": "mm",
+    "mesh_suggestion": "mm",
+    "coordinate_systems": "mm",
+    "mass_properties": "mm"
+  },
+  "coordinate_systems": [
+    {
+      "name": "축A",
+      "source": "conditions",
+      "origin": [
+        0.0,
+        0.0,
+        5.0
+      ],
+      "x": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "y": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "z": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "핀B",
+      "source": "conditions",
+      "origin": [
+        40.0,
+        0.0,
+        16.0
+      ],
+      "x": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "y": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "z": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "핀C",
+      "source": "conditions",
+      "origin": [
+        160.0,
+        0.0,
+        27.0
+      ],
+      "x": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "y": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "z": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "미끄럼축",
+      "source": "conditions",
+      "origin": [
+        160.0,
+        0.0,
+        27.0
+      ],
+      "x": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "y": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "z": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

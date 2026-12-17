@@ -45,6 +45,7 @@ from app.core.calculix.mesh import (
 )
 from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
+from app.core.multibody.read import NO_SOLVER_YET
 from app.core.regions import match_regions
 from app.core.regions.match import (
     AREA_TOLERANCE_RATIO,
@@ -59,8 +60,10 @@ from app.core.spec import (
     AnySpec,
     HarmonicSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
+    StructuralSpec,
 )
 from app.core.stages import MIDSURFACE_NAME, ArtifactSpec, StageFailure, StageResult
 from app.core.statics import static_plan
@@ -102,6 +105,9 @@ def build(
     **_ignored: Any,
 ) -> StageResult:
     """STEP → 메시 → `.inp`. 뒤 단계(솔브 · 추출)가 이 폴더를 그대로 쓴다."""
+    if isinstance(spec, MultibodySpec):  # 서비스가 만들기 전에 막는다
+        # 다물체는 구조 해석의 모델링이 아니다(ADR 0017) — 속성 오류 대신 까닭으로 멈춘다.
+        raise StageFailure("internal", NO_SOLVER_YET)
     if spec.recipe not in deck_writer.SUPPORTED_RECIPES:
         raise StageFailure(
             "internal",
@@ -815,7 +821,7 @@ def build(
     )
 
 
-def plan_constrained(given: condition_model.Conditions, spec: AnySpec) -> bool:
+def plan_constrained(given: condition_model.Conditions, spec: StructuralSpec) -> bool:
     """구속이 하나라도 걸리나 — 자유-자유면 강체 모드 여섯을 더 뽑아야 한다."""
     return bool(given.constraints or spec.constraints)
 
@@ -845,7 +851,7 @@ def _random_summary(shaking: random_model.RandomPlan) -> dict[str, Any]:
 
 
 def _declared_conditions(
-    spec: AnySpec, topology: dict[str, Any]
+    spec: StructuralSpec, topology: dict[str, Any]
 ) -> condition_model.Conditions:
     """CAD 가 보낸 조건. `conditions_from == "spec"` 이면 일부러 안 읽는다."""
     if not topology or spec.conditions_from != "cad":
@@ -868,7 +874,7 @@ def _declared_conditions(
 
 
 def _materials(
-    spec: AnySpec,
+    spec: StructuralSpec,
     topology: dict[str, Any],
     system: units.UnitSystem,
     mesh: Any,
@@ -975,7 +981,7 @@ def _held_nodes(
 
 
 def _global_size(
-    spec: AnySpec, given: condition_model.Conditions, system: units.UnitSystem
+    spec: StructuralSpec, given: condition_model.Conditions, system: units.UnitSystem
 ) -> float:
     """전역 요소 크기(mm). 스펙이 비면 **CAD 의 「전체」 힌트**, 그것도 없으면 **CompCore 의
     제안값**(`Conditions.global_size`).
@@ -1437,7 +1443,7 @@ def _shell_parts(
 
 
 def _shell_sections(
-    spec: AnySpec,
+    spec: StructuralSpec,
     topology: dict[str, Any],
     system: units.UnitSystem,
     given: condition_model.Conditions,

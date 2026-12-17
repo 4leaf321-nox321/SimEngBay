@@ -32,12 +32,13 @@ CompCore 는 다물체를 판 2 의 케이스 하나로 보낸다(CompCore ADR 0
 
 ## 결과의 틀과 시각 — CompCore ADR 0014 의 12(2026-12-18, 우리 물음 a ~ d 의 답)
 
-읽기(M-1)는 쓰지 않지만 풀이(M-2)가 따를 약속이라 여기 적어 둔다. 조인트 반력은 조인트가
-`action` 에 거는 힘 · 모멘트를 `base` 에 붙어 함께 도는 조인트 좌표계 성분으로(`base` 가
-`ground` 면 전역 틀), 바디 운동은 전역 성분(점의 처음 자리에서의 변위 · 속도 · 가속도, 바디의
-각속도 · 각가속도)으로, 바디 외력 · 외부 토크는 따라 돌지 않는 힘(방향은 좌표계의 처음 자세로
-고정, 거는 점은 바디와 함께)으로 다룬다. 출력은 `output_count` = N 이면 0 s 를 넣어 N + 1 점
-(t = k · `end_time` / N), `max_time_step` 이 비면 min(`end_time` / N, 1 ms).
+읽기는 쓰지 않지만 풀이(`exudyn_adapter` · `extract`)가 따르는 약속이라 여기 적어 둔다.
+조인트 반력은 조인트가 `action` 에 거는 힘 · 모멘트를 `base` 에 붙어 함께 도는 조인트
+좌표계 성분으로(`base` 가 `ground` 면 전역에 선 틀), 바디 운동은 전역 성분(점의 처음
+자리에서의 변위 · 속도 · 가속도, 바디의 각속도 · 각가속도)으로, 바디 외력 · 외부 토크는 따라
+돌지 않는 힘(방향은 좌표계의 처음 자세로 고정, 거는 점은 바디와 함께)으로 다룬다. 출력은
+`output_count` = N 이면 0 s 를 넣어 N + 1 점(t = k · `end_time` / N), `max_time_step` 이 비면
+min(`end_time` / N, 1 ms) — 기구 덱(`deck.time_plan`)이 정한다.
 
 이 모듈의 문장은 작업을 만들 때의 오류로 CompCore · MCP 에도 보이므로 그쪽 문구 규칙(줄표
 없음 · 칸 이름표는 작은 꺾쇠 따옴표)을 따른다.
@@ -52,6 +53,7 @@ from typing import Any
 
 from app.core import cases, contract, units
 from app.core import conditions as condition_model
+from app.core.spec import NOT_YET
 
 MULTIBODY = cases.MULTIBODY
 #: 바닥 — 조인트의 `base` · `action` 에 파트 대신 쓴다(CompCore 와 같은 이름).
@@ -147,11 +149,19 @@ def _tag(name: str) -> str:
     return f"\u2018{name}\u2019"
 
 
-#: 작업 만들기 · DOE 가져오기가 막는 까닭(M-1 — `RUNNABLE_RECIPES` 에 들 때까지). 미리 보기도
-#: 이 줄을 「막음」 으로 보인다.
-NO_SOLVER_YET = (
-    "다물체 동역학을 풀 솔버가 아직 없습니다. 조건은 미리 보기로 확인할 수 있고, 작업은 Exudyn"
-    " 해석이 붙는 판부터 만들 수 있습니다."
+#: 구조 해석의 모델링(CalculiX)이 다물체 스펙을 받았을 때 — 서비스가 만들기 전에 막는다
+#: (`spec.solver_problem`), 손으로 단계를 불러도 같은 까닭으로 멈춘다.
+NOT_CALCULIX = (
+    "다물체 동역학은 CalculiX 로 풀지 않습니다. 솔버 \u2018exudyn\u2019 으로 겁니다(ADR 0017)."
+)
+#: Mechanical 대조(M-5) 전 — Ansys 길이 다물체 스펙을 받았을 때.
+ANSYS_LATER = NOT_YET[("multibody", "ansys")]
+NO_BODIES = (
+    "강체 파트가 하나도 없습니다. 다물체 동역학은 질량이 있는 파트를 조인트로 이어 풉니다."
+)
+NO_JOINTS = (
+    "조인트가 하나도 없습니다. 파트는 조인트로 바닥이나 다른 파트에 잇습니다(조인트 없이"
+    " 떨어지기만 하는 기구는 받지 않습니다)."
 )
 LATER = (
     "1차로 받는 것은 회전 · 미끄럼 조인트, 각속도 구동, 표준 중력, 이력 셋입니다(ADR 0017)."
@@ -387,6 +397,12 @@ def read(payload: Any) -> Mechanism:
         )
     _histories(block, made, named)
     _warn(block, made)
+    # **빈 기구는 받지 않는다** — 파트 · 조인트가 하나도 없으면 풀 것이 없다. 적힌 줄이 있는데
+    # 다 막혔으면 그 줄들이 까닭을 말한다.
+    if not made.bodies and not any(one.kind == "body" for one in made.refused):
+        made.refuse("body", "파트", NO_BODIES)
+    if not made.joints and not any(one.kind == "joint" for one in made.refused):
+        made.refuse("joint", "조인트", NO_JOINTS)
     return made
 
 

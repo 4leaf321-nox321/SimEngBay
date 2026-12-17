@@ -1,0 +1,11 @@
+# 다물체 동역학(ADR 0017) — 워커가 단계 자식으로 부르는 Exudyn. **판은 고정이다.**
+#
+# 판을 올리면 같은 점이 다른 답을 낼 수 있고(적분기 기본값 · 구속 처리), 어댑터가 부르는 API
+# 이름이 바뀐다(1.12 에서 rotationMarker 가 낡음). 그래서 워커는 이 판일 때만 다물체를 집는다
+# (`app/core/multibody/exudyn_adapter.PINNED` · `app/worker.solvers_for`). 올릴 때는 셋을 함께
+# 고치고 `pytest -m multibody` 의 판정 픽스처를 다시 돌린다.
+#
+# 리눅스 휠의 exudynCPP 는 libGL.so.1 · libX11.so.6 를 링크한다 — 그림을 그리지 않아도 import
+# 때 찾는다. 우분투에서는 libgl1 · libx11-6 (이미지는 deploy/apptainer.def 가 깐다).
+# 의존성은 numpy 하나이고 requirements.txt 가 이미 고정했다. 라이선스는 deploy/NOTICE.
+exudyn==1.14.6

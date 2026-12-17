@@ -51,3 +51,31 @@ def test_Ansys_를_확인했는데_없으면_빼고_아무것도_없으면_빈_�
 def test_모의_실행기는_전부_집는다() -> None:
     # 솔버를 부르지 않는다 — 도구가 없어도 돈다.
     assert solvers_for("", executor="fake", tools=_tools(None, None, BRIDGE)) is None
+
+
+def test_Exudyn_은_고정한_판일_때만_집는다() -> None:
+    # 다물체(ADR 0017) — 판이 다르면 어댑터의 API 이름이 깨지거나 같은 점이 다른 답을 낸다.
+    from app.core.multibody.exudyn_adapter import PINNED
+
+    tools = {**_tools("/usr/bin/gmsh", "/usr/bin/ccx", BRIDGE), "exudyn": PINNED}
+    assert solvers_for("", executor="local", tools=tools) == ("ansys", "calculix", "exudyn")
+    assert "exudyn" not in (
+        solvers_for("", executor="local", tools={**tools, "exudyn": "1.9.0"}) or ()
+    )
+    assert "exudyn" not in (
+        solvers_for("", executor="local", tools={**tools, "exudyn": None}) or ()
+    )
+
+
+def test_Exudyn_판은_단계_자식의_파이썬에서_잰다() -> None:
+    # 휠 이름표가 아니라 import 해 본 판 — 없으면 None(없다), 있으면 판 문자열.
+    import importlib
+    import importlib.util
+
+    from app.core import toolcheck
+
+    found = toolcheck.exudyn_version()
+    if importlib.util.find_spec("exudyn") is None:
+        assert found is None
+    else:
+        assert found == importlib.import_module("exudyn").__version__

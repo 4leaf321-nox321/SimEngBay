@@ -49,6 +49,9 @@ _BOOTSTRAP = (
     "from app.core.run import main; sys.exit(main(sys.argv[1:]))"
 )
 
+#: windows-bridge 실행기라도 **이 기계(WSL)에서** 푸는 솔버 — 라이선스가 없는 둘(`_here`).
+HERE_SOLVERS = ("calculix", "exudyn")
+
 #: 자식을 기다리는 동안 취소를 얼마나 자주 보나(초). 촘촘히 볼수록 DB 를 자주 읽는다.
 CANCEL_POLL_SECONDS = 2.0
 #: 멈추라고 한 뒤 기다리는 시간(초). 이 안에 안 죽으면 강제로 끝낸다.
@@ -133,10 +136,12 @@ class SubprocessExecutor:
     # --- 명령 만들기 --------------------------------------------------------
 
     def _here(self, ctx: StageContext) -> bool:
-        """**CalculiX 는 이 기계에서 푼다** — 다리 건너 Windows 파이썬은 리눅스의 gmsh · ccx 를
-        못 부른다. 개발 PC 의 워커 하나가 두 솔버를 다 집으려면 솔버마다 자식을 다르게 띄워야
-        한다(Ansys 는 Windows 에만 있고 CalculiX 는 WSL 에만 있다)."""
-        return self.windows and str((ctx.spec or {}).get("solver") or "ansys") == "calculix"
+        """**CalculiX · Exudyn 은 이 기계에서 푼다** — 다리 건너 Windows 파이썬은 리눅스의
+        gmsh · ccx 를 못 부르고, Exudyn 은 워커의 파이썬에 깔린다
+        (`requirements-multibody.txt`). 개발 PC 의 워커 하나가 솔버를 다 집으려면 솔버마다
+        자식을 다르게 띄워야 한다(Ansys 는 Windows 에만 있고 CalculiX · Exudyn 은 WSL 에만
+        있다)."""
+        return self.windows and str((ctx.spec or {}).get("solver") or "ansys") in HERE_SOLVERS
 
     def _python(self, here: bool = False) -> str:
         if self.options.python is not None and not here:

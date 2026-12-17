@@ -467,16 +467,18 @@ class Settings(BaseSettings):
     Ansys 가 Windows 에만 있어 `windows-bridge`, 운영 워커는 `local`, 시험은 `fake`."""
     simulation_solvers: str = ""
     """이 워커가 **집을 솔버**(쉼표로 여럿). 비우면 **이 기계에 깔린 것 전부**를 집는다 —
-    gmsh · ccx 가 없으면 CalculiX 를 빼고, 확인한 Ansys 가 없으면 Ansys 를 뺀다
-    (`app/worker.py` 의 `solvers_for`).
+    gmsh · ccx 가 없으면 CalculiX 를 빼고, 확인한 Ansys 가 없으면 Ansys 를 빼고, 고정한 판의
+    Exudyn 이 없으면 다물체(`exudyn`)를 뺀다(`app/worker.py` 의 `solvers_for`).
 
-    쓰는 곳은 하나다: **Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 하고, CalculiX 는
-    라이선스가 없어 코어 수만큼 띄울 수 있다.** 그래서 운영은 이렇게 나눈다 —
+    쓰는 곳은 하나다: **Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 하고, CalculiX ·
+    Exudyn 은 라이선스가 없어 코어 수만큼 띄울 수 있다.** 그래서 운영은 이렇게 나눈다 —
 
-        <slug>-worker@1    SIMULATION_SOLVERS=ansys       (하나만)
-        <slug>-worker@2..N SIMULATION_SOLVERS=calculix    (코어 수만큼)
+        <slug>-worker@1    SIMULATION_SOLVERS=ansys            (하나만)
+        <slug>-worker@2..N SIMULATION_SOLVERS=calculix,exudyn  (코어 수만큼)
 
-    구분 없이 워커를 늘리면 CalculiX 를 늘리려다 **Ansys 작업이 라이선스 오류로 실패한다.**"""
+    구분 없이 워커를 늘리면 CalculiX 를 늘리려다 **Ansys 작업이 라이선스 오류로 실패한다.**
+    `calculix` 만 적은 워커는 다물체 작업을 집지 않는다 — 그 작업은 대기에 남고 서버 화면이
+    「집을 워커가 없다」 고 말한다."""
     fake_stage_seconds: float = 0.0
     """fake 실행기가 단계마다 쉬는 시간. 화면의 타임라인이 움직이는 것을 보려면 1~2 초를
     준다."""

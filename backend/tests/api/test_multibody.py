@@ -1,20 +1,27 @@
-"""다물체 동역학(`multibody`)을 받는 첫 판(ADR 0017 의 M-1) — **미리 보기는 기구를 보이고, 거는
-길은 「풀 솔버가 아직 없음」 으로 막는다.**
+"""다물체 동역학(`multibody`)을 받는 길(ADR 0017 의 M-1 · M-2) — **미리 보기는 기구를 보이고,
+작업은 Exudyn 으로 건다.** 레시피 · 솔버 짝이 안 맞으면 만들기 전에 까닭으로 막는다
+(SIMULATIONS-47).
 
 전에는 미리 보기가 `multibody` 를 모달로 폈다 — 진자가 조인트 · 구동 · 이력이 다 사라진 「구속
 없는 강체 모달」 로 보였다(2026-12-18). 픽스처는 CompCore v0.37.0 의 「동역학_*」 셋이다.
+시험은 가짜 실행기로 네 단계를 끝까지 밟는다 — 덱 · 추출은 진짜 것이고 풀이만 지어낸다
+(`executors/fake.py`). Exudyn 으로 실제로 푸는 판정은 `tests/multibody/` 다.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
-from app.core.multibody.read import NO_SOLVER_YET
+from app.config import get_settings
+from app.core.spec import NOT_YET
 from app.shared.errors import code
 from tests.api.conftest import Signed
 
@@ -22,6 +29,13 @@ DOE = Path(__file__).resolve().parents[1] / "fixtures" / "doe"
 PENDULUM = DOE / "동역학_진자"
 CRANK = DOE / "동역학_슬라이더크랭크"
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
+
+
+@pytest.fixture(autouse=True)
+def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """요청 안에서 돌린다 — 워커 프로세스를 시험에서 띄우지 않는다(`test_simulations` 와
+    같다)."""
+    monkeypatch.setattr(get_settings(), "jobs_inline", True)
 
 
 def _preview(client: TestClient, member: Signed, raw: bytes, **data: str) -> dict[str, Any]:
@@ -36,16 +50,38 @@ def _preview(client: TestClient, member: Signed, raw: bytes, **data: str) -> dic
     return body
 
 
-def test_미리보기는_진자를_기구로_펴고_솔버가_없다고_막는다(
-    client: TestClient, member: Signed
-) -> None:
+def _fresh(source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """폴더를 **새 스터디 id 로** 베낀다 — 시험 DB 는 돌 때마다 지우지 않으므로 같은 폴더를
+    다시 가져오면 「이미 가져온 점」 이다."""
+    folder = tmp_path / source.name
+    shutil.copytree(source, folder)
+    study = json.loads((folder / "study.json").read_text(encoding="utf-8"))
+    study["id"] = uuid.uuid4().hex
+    (folder / "study.json").write_text(json.dumps(study, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "doe_roots", str(tmp_path))
+    return folder
+
+
+def _create(client: TestClient, member: Signed, spec: dict[str, Any], topology: bytes) -> Any:
+    return client.post(
+        "/api/simulations",
+        data={"spec": json.dumps(spec), "workspace_slug": member.workspace},
+        files={
+            "file": ("진자.step", io.BytesIO(STEP), "model/step"),
+            "topology": ("p0001.json", io.BytesIO(topology), "application/json"),
+        },
+        headers=member.headers,
+    )
+
+
+def test_미리보기는_진자를_기구로_편다(client: TestClient, member: Signed) -> None:
     raw = (PENDULUM / "points" / "p0001.json").read_bytes()
     # 모달을 물어도 사슬의 끝 케이스가 다물체면 다물체로 편다.
     for asked in ({}, {"recipe": "modal"}):
         body = _preview(client, member, raw, **asked)
         assert body["recipe"] == "multibody"
         assert body["case"] == "흔들기"
-        assert body["suggested_recipe"] is None
+        assert body["suggested_recipe"] == "multibody"
         assert [(one["name"], one["kind"], one["problem"]) for one in body["cases"]] == [
             ("흔들기", "multibody", "")
         ]
@@ -81,9 +117,7 @@ def test_미리보기는_진자를_기구로_펴고_솔버가_없다고_막는�
                 "applied",
             ),
             ("history", "조인트 반력 「피벗」", "힘 · 모멘트", "applied"),
-            ("analysis", "다물체 동역학 솔버", "", "refused"),
         ]
-        assert body["conditions"]["lines"][-1]["why"] == NO_SOLVER_YET
         # 모달로 펴던 때의 흔적이 없다.
         assert not any("로 돕니다" in one["why"] for one in body["conditions"]["lines"])
 
@@ -108,56 +142,179 @@ def test_DOE_미리보기도_기구를_보인다(client: TestClient, member: Sig
     assert got.status_code == 200, got.text
     body = got.json()
     assert body["case"] == "흔들기"
-    assert body["suggested_recipe"] is None
+    assert body["suggested_recipe"] == "multibody"
     kinds = [one["kind"] for one in body["conditions"]["lines"]]
     assert "joint" in kinds and "history" in kinds
-    assert body["conditions"]["lines"][-1]["why"] == NO_SOLVER_YET
+    assert all(one["status"] != "refused" for one in body["conditions"]["lines"])
 
 
-def test_DOE_가져오기는_점마다_솔버가_없다는_까닭으로_건너뛴다(
+def test_DOE_를_가져오면_점마다_Exudyn_작업이_끝까지_돈다(
+    client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """화면은 구조 해석의 스펙(모달 · CalculiX)을 그대로 보낼 수 있다 — **다물체 사슬은 그
+    레시피가 받는 솔버로 좁힌다**(구조 해석 칸 · CalculiX · STE 는 버리고 Exudyn 으로)."""
+    folder = _fresh(PENDULUM, tmp_path, monkeypatch)
+    imported = client.post(
+        "/api/simulations/doe/import",
+        json={
+            "path": str(folder),
+            "spec": {
+                "recipe": "modal",
+                "solver": "calculix",
+                "mesh": {"element_size_mm": 5},
+                "solve_on": "ste",
+            },
+            "workspace_slug": member.workspace,
+        },
+        headers=member.headers,
+    )
+    assert imported.status_code == 201, imported.text
+    body = imported.json()
+    assert body["skipped"] == []
+    assert len(body["created"]) == 2
+
+    for job_id in body["created"]:
+        job = client.get(f"/api/simulations/{job_id}", headers=member.headers).json()
+        assert job["recipe"] == "multibody"
+        assert job["spec"] == {"recipe": "multibody", "solver": "exudyn", "case": "흔들기"}
+        assert job["status"] == "done", job
+        assert job["source_meta"]["case"] == "흔들기"
+        kinds = {one["kind"] for one in job["artifacts"]}
+        assert {"mechanism", "histories", "result_json"} <= kinds
+        modeling = next(one for one in job["stages"] if one["name"] == "modeling")
+        assert "자유도 1" in modeling["detail"]
+        assert (job["summary"]["dof"], job["summary"]["redundant"]) == (1, 0)
+
+        result = client.get(f"/api/simulations/{job_id}/result", headers=member.headers)
+        assert result.status_code == 200, result.text
+        loaded = result.json()
+        assert (loaded["recipe"], loaded["solver"]) == ("multibody", "exudyn")
+        assert len(loaded["time"]) == 601
+        assert [one["type"] for one in loaded["histories"]] == [
+            "body_motion",
+            "joint_reaction",
+        ]
+        # 견줄 값(구조 해석의 칸)은 비어 있다 — 다물체의 값은 M-3 에서 붙는다. 500 이 아니다.
+        values = client.get(f"/api/simulations/{job_id}/values", headers=member.headers)
+        assert values.status_code == 200, values.text
+        # 작업 화면이 함께 읽는 것들 — 실측 · 메시 수렴(다물체는 없다) · 파일 묶음도 500 이
+        # 아니다.
+        for path in ("/status", "/measurements", "/convergence", "/artifacts.zip"):
+            got = client.get(f"/api/simulations/{job_id}{path}", headers=member.headers)
+            assert got.status_code < 500, (path, got.status_code, got.text)
+
+    # 스터디 화면들 — 다물체 점만 있는 스터디도 열린다(값은 비어 있다).
+    listed = client.get("/api/simulations/studies", headers=member.headers)
+    assert listed.status_code == 200, listed.text
+    study = next(one for one in listed.json() if one["name"] == "동역학_진자")
+    assert (study["points"], study["done"]) == (2, 2)
+    study_id = study["study_id"]
+    for path in ("", "/analysis", "/table", "/frequency", "/export.csv", "/measurements"):
+        got = client.get(f"/api/simulations/studies/{study_id}{path}", headers=member.headers)
+        assert got.status_code < 500, (path, got.status_code, got.text)
+    assert (
+        client.get(f"/api/simulations/studies/{study_id}", headers=member.headers).status_code
+        == 200
+    )
+
+
+def test_다물체_작업을_만들고_솔버_짝이_틀리면_까닭으로_막는다(
     client: TestClient, member: Signed
 ) -> None:
-    for recipe in ("modal", "multibody"):
-        imported = client.post(
-            "/api/simulations/doe/import",
-            json={
-                "path": str(PENDULUM),
-                "spec": {"recipe": recipe},
-                "workspace_slug": member.workspace,
-            },
-            headers=member.headers,
-        )
-        assert imported.status_code == 201, imported.text
-        body = imported.json()
-        assert body["created"] == []
-        assert [(one["number"], one["case"]) for one in body["skipped"]] == [
-            (1, "흔들기"),
-            (2, "흔들기"),
-        ]
-        assert {one["skip_reason"] for one in body["skipped"]} == {NO_SOLVER_YET}
-
-
-def test_다물체_작업은_만들지_않는다(client: TestClient, member: Signed) -> None:
     topology = (PENDULUM / "points" / "p0001.json").read_bytes()
 
-    def create(spec: dict[str, Any]) -> dict[str, Any]:
-        response = client.post(
-            "/api/simulations",
-            data={"spec": json.dumps(spec), "workspace_slug": member.workspace},
-            files={
-                "file": ("진자.step", io.BytesIO(STEP), "model/step"),
-                "topology": ("p0001.json", io.BytesIO(topology), "application/json"),
-            },
-            headers=member.headers,
-        )
+    made = _create(client, member, {"recipe": "multibody", "case": "흔들기"}, topology)
+    assert made.status_code == 201, made.text
+    job = made.json()
+    assert (job["recipe"], job["spec"]["solver"], job["status"]) == (
+        "multibody",
+        "exudyn",
+        "done",
+    )
+
+    def refused(spec: dict[str, Any]) -> dict[str, Any]:
+        response = _create(client, member, spec, topology)
         assert response.status_code == 400, response.text
         error: dict[str, Any] = response.json()["error"]
         return error
 
-    refused = create({"recipe": "multibody", "case": "흔들기"})
-    assert refused["code"] == code("SIMULATIONS", 2)
-    assert refused["message"] == NO_SOLVER_YET
+    calculix = refused({"recipe": "multibody", "solver": "calculix", "case": "흔들기"})
+    assert calculix["code"] == code("SIMULATIONS", 47)
+    assert calculix["message"] == (
+        "\u2018calculix\u2019 는 다물체 동역학을 풀지 않습니다."
+        " \u2018exudyn\u2019 을 고르십시오."
+    )
+    assert calculix["details"]["solvers"] == ["exudyn", "ansys"]
+    # Mechanical 대조는 아직이다(M-5) — 스펙은 받지만 만들기가 막는다.
+    ansys = refused({"recipe": "multibody", "solver": "ansys", "case": "흔들기"})
+    assert ansys["code"] == code("SIMULATIONS", 47)
+    assert ansys["message"] == NOT_YET[("multibody", "ansys")]
+    # 구조 해석을 Exudyn 으로 — 레시피가 사슬과 달라도 솔버의 까닭이 먼저다.
+    exudyn = refused({"recipe": "modal", "solver": "exudyn"})
+    assert exudyn["code"] == code("SIMULATIONS", 47)
+    assert "다물체 동역학만" in exudyn["message"]
     # 다물체 사슬을 구조 해석으로 걸면 — 레시피가 사슬과 다르다고 막는다(모달로 돌리지 않는다).
-    mismatch = create({"recipe": "modal", "case": "흔들기"})
+    mismatch = refused({"recipe": "modal", "case": "흔들기"})
     assert mismatch["code"] == code("SIMULATIONS", 46)
     assert "multibody" in mismatch["message"]
+    # 모르는 솔버 이름은 스펙 검증이 무엇이 되는지 나열한다.
+    unknown = refused({"recipe": "multibody", "solver": "adams", "case": "흔들기"})
+    assert unknown["code"] == code("SIMULATIONS", 1)
+
+
+def test_다물체는_메시_수렴을_점검하지_않는다(client: TestClient, member: Signed) -> None:
+    topology = (PENDULUM / "points" / "p0001.json").read_bytes()
+    job = _create(client, member, {"recipe": "multibody", "case": "흔들기"}, topology).json()
+    asked = client.post(
+        f"/api/simulations/{job['id']}/convergence",
+        json={"ratios": [0.7, 0.5]},
+        headers=member.headers,
+    )
+    assert asked.status_code == 400, asked.text
+    assert asked.json()["error"]["code"] == code("SIMULATIONS", 23)
+    assert "메시가 없어" in asked.json()["error"]["message"]
+
+
+def test_사슬이_적은_대상_솔버로_못_풀면_그_점만_까닭으로_건너뛴다(
+    client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CAD 가 다물체 케이스의 대상 솔버를 `calculix` 로 적었다 — 스펙을 지으면 검증 오류가
+    가져오기 전체를 멈춘다(앞 점은 이미 만들어졌다). 그 점만 까닭으로 건너뛴다."""
+    folder = _fresh(PENDULUM, tmp_path, monkeypatch)
+    point = folder / "points" / "p0002.json"
+    raw = json.loads(point.read_text(encoding="utf-8"))
+    raw["conditions"]["cases"][0]["target"]["solver"] = "calculix"
+    point.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    imported = client.post(
+        "/api/simulations/doe/import",
+        json={
+            "path": str(folder),
+            "spec": {"recipe": "multibody"},
+            "workspace_slug": member.workspace,
+        },
+        headers=member.headers,
+    )
+    assert imported.status_code == 201, imported.text
+    body = imported.json()
+    assert len(body["created"]) == 1
+    assert [(one["number"], one["case"]) for one in body["skipped"]] == [(2, "흔들기")]
+    assert body["skipped"][0]["skip_reason"] == (
+        "케이스 「흔들기」: \u2018calculix\u2019 는 다물체 동역학을 풀지 않습니다. "
+        "\u2018exudyn\u2019 을 고르십시오."
+    )
+
+
+def test_DOE_가져오기도_솔버_짝이_틀리면_만들기_전에_막는다(
+    client: TestClient, member: Signed
+) -> None:
+    refused = client.post(
+        "/api/simulations/doe/import",
+        json={
+            "path": str(PENDULUM),
+            "spec": {"recipe": "multibody", "solver": "ansys"},
+            "workspace_slug": member.workspace,
+        },
+        headers=member.headers,
+    )
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"]["code"] == code("SIMULATIONS", 47)

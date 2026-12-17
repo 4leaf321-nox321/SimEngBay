@@ -352,12 +352,23 @@ def test_구조_해석의_점은_다물체로_읽지_않는다() -> None:
 
 def test_바닥과_안_이어진_파트와_출발_충격을_알린다() -> None:
     def loose(payload: dict[str, Any]) -> None:
-        payload["conditions"]["joints"] = []
+        # 바닥에 닿는 조인트(크랭크 축 · 미끄럼)만 뺀다 — 셋은 서로 이어졌지만 떠 있다.
+        # 조인트가 아예 없는 기구는 막는다(`NO_JOINTS`).
+        payload["conditions"]["joints"] = [
+            one
+            for one in payload["conditions"]["joints"]
+            if one["name"] in ("크랭크 핀", "피스톤 핀")
+        ]
+        _case(payload)["drivers"] = []
         _case(payload)["histories"] = []
 
-    made = _changed(loose)
+    made = _changed(loose, "동역학_슬라이더크랭크")
     assert made.refused == []
-    assert [one.what for one in made.warnings] == ["파트 「막대」"]
+    assert [one.what for one in made.warnings] == [
+        "파트 「크랭크」",
+        "파트 「링크」",
+        "파트 「피스톤」",
+    ]
 
     def sudden(payload: dict[str, Any]) -> None:
         _case(payload)["drivers"][0]["time_table"] = []
@@ -416,42 +427,45 @@ def test_구조_해석의_점에_조인트가_차_있으면_막는다() -> None:
     )
 
 
-# --- 풀 솔버가 붙기 전(M-1): 단계는 속성 오류가 아니라 까닭으로 멈춘다 -------------------
+# --- 구조 해석의 길은 다물체를 까닭으로 멈춘다(M-2 부터 다물체는 Exudyn 의 길로 간다) ------
 
 
-def test_다물체_스펙은_모델링_단계에서_까닭으로_멈춘다(tmp_path: Path) -> None:
-    """서비스가 만들기 전에 막지만(`SIMULATIONS-0002`), 손으로 단계를 불러도 같은 말을 한다."""
+def test_구조_해석의_모델링은_다물체_스펙을_까닭으로_멈춘다(tmp_path: Path) -> None:
+    """서비스가 만들기 전에 막지만(SIMULATIONS-47), 손으로 단계를 불러도 같은 말을 한다 —
+    속성 오류(`spec.mesh`)로 죽지 않는다."""
     from app.core.calculix import build as calculix_build
-    from app.core.executors.fake import FakeExecutor
     from app.core.mechanical import build as mechanical_build
-    from app.core.run import run_stage
     from app.core.spec import MultibodySpec, parse_spec
-    from app.core.stages import StageContext, StageFailure
+    from app.core.stages import StageFailure
 
     spec = parse_spec({"recipe": "multibody", "case": "흔들기"})
     assert isinstance(spec, MultibodySpec)
     assert spec.solver == "exudyn"
     (tmp_path / "input.step").write_text("ISO-10303-21;", encoding="utf-8")
-    calls: list[Callable[[], object]] = [
-        lambda: calculix_build(spec, tmp_path),
-        lambda: mechanical_build(spec, tmp_path),
-        lambda: run_stage(
-            "modeling",
-            spec,
-            tmp_path,
-            input_name="input.step",
-            version=252,
-            ansys_root=None,
-            solver_processes=1,
-            timeout_seconds=60,
-            visual_modes=0,
-        ),
-        lambda: FakeExecutor().run(
-            StageContext(stage="modeling", spec=spec.model_dump(), workdir=tmp_path)
-        ),
+    calls: list[tuple[Callable[[], object], str]] = [
+        (lambda: calculix_build(spec, tmp_path), multibody.NOT_CALCULIX),
+        (lambda: mechanical_build(spec, tmp_path), multibody.ANSYS_LATER),
     ]
-    for call in calls:
+    for call, said in calls:
         with pytest.raises(StageFailure) as caught:
             call()
         assert caught.value.code == "internal"
-        assert caught.value.message == multibody.NO_SOLVER_YET
+        assert caught.value.message == said
+
+
+def test_파트나_조인트가_하나도_없으면_막는다() -> None:
+    """빈 기구는 풀 것이 없다 — 적힌 줄이 다 막혔으면 그 줄이 까닭이고, 아예 없으면 이
+    줄이다."""
+    payload = _view(_raw("동역학_진자"))
+    payload["conditions"]["joints"] = []
+    payload["conditions"]["histories"] = []
+    found = multibody.read(payload)
+    assert [(one.kind, one.why) for one in found.refused] == [("joint", multibody.NO_JOINTS)]
+
+    payload["bodies"] = []
+    payload["conditions"]["body_settings"] = []
+    found = multibody.read(payload)
+    assert [(one.kind, one.why) for one in found.refused] == [
+        ("body", multibody.NO_BODIES),
+        ("joint", multibody.NO_JOINTS),
+    ]

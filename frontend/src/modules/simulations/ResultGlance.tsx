@@ -17,7 +17,7 @@ import { simulationApi } from '@/modules/simulations/api'
 import type { Convergence, Measurement, Simulation, Stage } from '@/modules/simulations/api'
 import { rangeText, shownForce, shownMass, shownValue } from '@/modules/simulations/format'
 import { STAGE_LABELS, shownDuration } from '@/modules/simulations/labels'
-import { isHarmonic, isRandom, isStatic } from '@/modules/simulations/ResultPanel'
+import { isHarmonic, isMultibody, isRandom, isStatic } from '@/modules/simulations/ResultPanel'
 import type { AnyResult } from '@/modules/simulations/ResultPanel'
 import { StatusBadge } from '@/shared/components/StatusBadge'
 
@@ -55,8 +55,22 @@ const DIRECTION_LABELS: Record<string, string> = {
 
 /** 해석 종류마다 대표 숫자 — 결과가 아직 없으면 요약에서. */
 export function headline(simulation: Simulation, result: AnyResult | null): Stat[] {
-  const nodes = result?.mesh?.nodes ?? summaryNumber(simulation, 'nodes')
   const mass = summaryNumber(simulation, 'mass_kg')
+  if (result && isMultibody(result)) {
+    // **다물체는 메시가 없다** — 풀이를 믿어도 되는지 가르는 둘(자유도 · 일률 균형)과 질량만.
+    // 이력의 대표 숫자(최대 반력 · 구동 토크)는 결과 화면과 함께 다음 판에 세운다.
+    const { dof, redundant, power_balance_pct: power } = result.checks
+    return [
+      {
+        label: '자유도',
+        value: dof == null ? '—' : String(dof),
+        hint: redundant ? `중복 구속 ${redundant}` : undefined,
+      },
+      { label: '일률 균형', value: power == null ? '—' : `${power} %` },
+      ...(mass !== null && mass > 0 ? [{ label: '질량', value: shownMass(mass) }] : []),
+    ]
+  }
+  const nodes = result?.mesh?.nodes ?? summaryNumber(simulation, 'nodes')
   const common: Stat[] = [
     ...(mass !== null && mass > 0 ? [{ label: '질량', value: shownMass(mass) }] : []),
     ...(nodes !== null ? [{ label: '절점', value: nodes.toLocaleString() }] : []),

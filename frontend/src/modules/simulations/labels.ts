@@ -12,7 +12,7 @@ export const RECIPE_LABELS: Record<string, string> = {
   static: '정적',
   harmonic: '조화 응답',
   random: '랜덤 진동',
-  // 아직 걸 수 없다(풀 솔버가 붙는 판부터 — ADR 0017). 케이스 목록 · 조건 미리 보기에만 보인다.
+  // Exudyn 으로 푼다(ADR 0017). 점의 케이스가 정하므로 해석 종류 칸에서 고르지 않는다.
   multibody: '다물체 동역학',
 }
 
@@ -23,6 +23,7 @@ export const RECIPE_LABELS: Record<string, string> = {
 export const SOLVER_LABELS: Record<string, string> = {
   ansys: 'Ansys',
   calculix: 'CalculiX (오픈소스)',
+  exudyn: 'Exudyn (다물체 · 오픈소스)',
 }
 
 /** 솔버 칸이 없는 옛 작업은 Ansys 로 돌았다(서버의 `COALESCE(spec->>'solver','ansys')` 와 같다). */
@@ -43,7 +44,9 @@ export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejecte
 
 export function solverOf(spec: Record<string, unknown> | null | undefined): string {
   const value = spec?.solver
-  return typeof value === 'string' && value ? value : 'ansys'
+  if (typeof value === 'string' && value) return value
+  // 다물체는 솔버 칸이 생긴 뒤에 왔다 — 칸이 없으면 기본(Exudyn)이다(서버 `parse_stored_spec`).
+  return spec?.recipe === 'multibody' ? 'exudyn' : 'ansys'
 }
 
 export const ARTIFACT_LABELS: Record<string, string> = {
@@ -57,6 +60,8 @@ export const ARTIFACT_LABELS: Record<string, string> = {
   rst: '결과(.rst)',
   frd: '결과(.frd)',
   result_json: '결과 요약',
+  mechanism: '기구 덱(mechanism.json)',
+  histories: '시간 이력(.npz)',
   mode_png: '모드 그림',
   mode_vtp: '모드 메시',
   log: '로그',
@@ -76,6 +81,7 @@ export const FAILURE_LABELS: Record<string, string> = {
   ste_auth: 'STE 에 건 사람 명의로 들어가지 못했습니다 — STE 권한 · 서버의 STE 설정을 보거나 이 서버에서 다시 풉니다',
   ste_unavailable: 'STE 가 응답하지 않았습니다 — 잠시 뒤 다시 걸거나 이 서버에서 풉니다',
   ste_rejected: 'STE 가 업로드 · 제출을 거절했습니다 — 메시지의 STE 사유를 확인합니다',
+  mechanism_invalid: '기구가 맞지 않습니다 — 메시지의 조인트 · 파트를 CompCore 에서 확인하고 다시 내보냅니다',
   internal: '내부 오류입니다 — 서버 로그를 확인합니다',
 }
 

@@ -50,6 +50,7 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
+            backend/requirements-multibody.txt
 
       # 플랫폼 이름을 코드에서 읽는다. 아래 단계들이 이 값으로 DB 를 만든다.
       - name: 플랫폼 이름 읽기
@@ -112,8 +113,22 @@ jobs:
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/${{ steps.platform.outputs.slug }}
         run: |
           createdb -h localhost -U postgres '${{ steps.platform.outputs.slug }}_test'
-          python -m pytest -n 8 -m "not opensolver and not ansys"
+          python -m pytest -n 8 -m "not opensolver and not ansys and not multibody"
           python -m pytest -m "opensolver and not ansys"
+
+      # **다물체(Exudyn)는 따로 깔고 따로 돈다**(ADR 0017). Exudyn 은 `requirements-multibody.txt`
+      # 에만 있다 — 판정 시험(`tests/multibody`)은 없으면 `importorskip` 으로 **조용히 건너뛰어**
+      # 초록불만 남으므로, 판을 찍는 import 한 줄을 먼저 둔다(휠이 안 깔리면 거기서 빨개진다).
+      # 진자 주기 · 슬라이더 크랭크 · 회전축을 손 계산과 1 % 로 견주고 음성 대조까지 본다(30초 남짓).
+      - name: 다물체 (Exudyn)
+        working-directory: backend
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/${{ steps.platform.outputs.slug }}
+        run: |
+          python -m pip install -r requirements-multibody.txt
+          python -c "import exudyn; print('exudyn', exudyn.__version__)"
+          python -m pytest -m multibody
 
       # **MCP 서버는 환경을 갈라 본다**(ADR 0010).
       #

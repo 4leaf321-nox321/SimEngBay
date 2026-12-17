@@ -1746,12 +1746,13 @@ def test_레시피_목록에_걸_수_있는_해석이_다_나온다(client: Test
     assert response.status_code == 200, response.text
     found = {one["name"]: one for one in response.json()}
     assert list(found) == ["modal", "static", "harmonic", "random", "multibody"]
-    # 다물체 동역학은 스펙 · 조건 읽기만 있고 풀 솔버가 아직 없다(ADR 0017 의 M-1).
+    # 다물체 동역학은 M-2 부터 Exudyn 으로 건다(ADR 0017) — M-1 에는 읽기만 했다.
     assert [name for name, one in found.items() if one["runnable"]] == [
         "modal",
         "static",
         "harmonic",
         "random",
+        "multibody",
     ]
     assert found["multibody"]["schema"]["properties"]["solver"]["default"] == "exudyn"
     harmonic = found["harmonic"]["schema"]

@@ -795,7 +795,8 @@ class SimulationWorkerOut(BaseModel):
     solvers: list[str]
     """집는 솔버. **비면 전부.**"""
     tools: dict[str, Any]
-    """그 워커가 기동 때 찾은 도구 `{gmsh, ccx, ansys}`."""
+    """그 워커가 기동 때 찾은 도구 `{gmsh, ccx, ansys, exudyn}` — Exudyn 은 경로가 아니라
+    판이다."""
     state: WorkerState
     """`lost` 는 신호가 끊긴 것 — 워커가 적은 값이 아니라 서버가 판정한다."""
     started_at: datetime

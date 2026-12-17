@@ -45,7 +45,7 @@ from app.core.calculix.mesh import (
 )
 from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
-from app.core.multibody.read import NO_SOLVER_YET
+from app.core.multibody.read import NOT_CALCULIX
 from app.core.regions import match_regions
 from app.core.regions.match import (
     AREA_TOLERANCE_RATIO,
@@ -107,7 +107,7 @@ def build(
     """STEP → 메시 → `.inp`. 뒤 단계(솔브 · 추출)가 이 폴더를 그대로 쓴다."""
     if isinstance(spec, MultibodySpec):  # 서비스가 만들기 전에 막는다
         # 다물체는 구조 해석의 모델링이 아니다(ADR 0017) — 속성 오류 대신 까닭으로 멈춘다.
-        raise StageFailure("internal", NO_SOLVER_YET)
+        raise StageFailure("internal", NOT_CALCULIX)
     if spec.recipe not in deck_writer.SUPPORTED_RECIPES:
         raise StageFailure(
             "internal",

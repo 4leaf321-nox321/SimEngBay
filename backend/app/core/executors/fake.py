@@ -28,7 +28,6 @@ from app.core import probes as core_probes
 from app.core import random_vibration as random_model
 from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
-from app.core.multibody.read import NO_SOLVER_YET
 from app.core.spec import (
     RIGID_BODY_MODES,
     HarmonicSpec,
@@ -68,8 +67,9 @@ class FakeExecutor:
             raise StageCanceled(f"{ctx.stage} 단계에서 취소했습니다.")
         spec = parse_stored_spec(ctx.spec)
         if isinstance(spec, MultibodySpec):
-            # 다물체는 구조 해석의 가짜 결과를 지어내지 않는다(ADR 0017).
-            raise StageFailure("internal", NO_SOLVER_YET)
+            # 다물체는 구조 해석의 가짜 결과를 지어내지 않는다 — 덱 · 추출은 진짜 것이고 풀이만
+            # 제자리 이력으로 지어낸다(ADR 0017, `_multibody`).
+            return _multibody(ctx, spec)
         handler = getattr(self, f"_{ctx.stage}")
         result: StageResult = handler(ctx, spec)
         return result
@@ -77,15 +77,7 @@ class FakeExecutor:
     # --- 단계 -----------------------------------------------------------------
 
     def _fetching(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
-        source = ctx.workdir / ctx.input_name
-        if not source.is_file():
-            raise StageFailure("geometry_import", f"입력 형상이 없습니다: {ctx.input_name}")
-        if source.stat().st_size == 0:
-            raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
-        return StageResult(
-            summary={"input_bytes": source.stat().st_size},
-            detail=f"{ctx.input_name} ({source.stat().st_size:,} B)",
-        )
+        return _fetched(ctx)
 
     def _modeling(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         dat = ctx.workdir / "model.dat"
@@ -495,3 +487,74 @@ def write_fixture_step(path: Path) -> None:
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('fake'),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
+
+
+def _fetched(ctx: StageContext) -> StageResult:
+    source = ctx.workdir / ctx.input_name
+    if not source.is_file():
+        raise StageFailure("geometry_import", f"입력 형상이 없습니다: {ctx.input_name}")
+    if source.stat().st_size == 0:
+        raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
+    return StageResult(
+        summary={"input_bytes": source.stat().st_size},
+        detail=f"{ctx.input_name} ({source.stat().st_size:,} B)",
+    )
+
+
+def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
+    """다물체의 네 단계 — **덱 · 추출은 진짜 것**(`multibody.build.make_deck` ·
+    `extract.build_result`)이고 풀이만 지어낸다(바디가 제자리에 서 있는 이력). 그래서 파일
+    이름 · `result.json` 의 모양이 Exudyn 으로 푼 것과 같다 — Exudyn 없이 API 시험이 끝까지
+    밟는다. 자유도는 그뤼블러 셈(6 x 파트 - 묶은 성분 + 중복 구속), 값은 지어낸 것이다."""
+    from app.core.multibody import build as mechanism_build
+    from app.core.multibody import deck as deck_io
+    from app.core.multibody import extract as mechanism_extract
+    from app.core.multibody import histories as history_io
+
+    if ctx.stage == "fetching":
+        return _fetched(ctx)
+    if ctx.stage == "modeling":
+        made = mechanism_build.make_deck(ctx.workdir)
+        freedom = _freedom(made)
+        return StageResult(
+            artifacts=[ArtifactSpec("mechanism", ctx.workdir / deck_io.DECK_NAME)],
+            summary={**mechanism_build.model_summary(made), **freedom},
+            detail=(
+                f"파트 {len(made['bodies'])} · 조인트 {len(made['joints'])} · 자유도 "
+                f"{freedom['dof']} (fake)"
+            ),
+        )
+    made = deck_io.load(ctx.workdir)
+    path = ctx.workdir / history_io.HISTORIES_NAME
+    meta = {
+        "solver": "exudyn",
+        "solver_version": "fake",
+        "spectral_radius": 0.8,
+        "steps": int(made["time"]["steps"]),
+        "step_s": float(made["time"]["step"]),
+        **_freedom(made),
+    }
+    if ctx.stage == "solving":
+        history_io.write(path, history_io.still(made), meta)
+        return StageResult(
+            artifacts=[ArtifactSpec("histories", path)],
+            summary={"solver_version": "fake", "steps": meta["steps"]},
+            detail="fake 풀이 — 제자리 이력",
+        )
+    # 구속 잔차는 보지 않는다 — 제자리 이력은 구동 각을 지어내지 않는다(진짜 추출만 본다).
+    arrays, stored = history_io.read(path)
+    return mechanism_extract.finish(
+        ctx.workdir, mechanism_extract.build_result(made, arrays, stored)
+    )
+
+
+def _freedom(made: dict[str, Any]) -> dict[str, int]:
+    from app.core.multibody import checks as mechanism_checks
+
+    redundant, _ = mechanism_checks.undetermined(made)
+    held = sum(len(mechanism_checks.held(one)) for one in made["joints"])
+    return {
+        "dof": 6 * len(made["bodies"]) - held + redundant,
+        "redundant": redundant,
+        "constraints": held,
+    }

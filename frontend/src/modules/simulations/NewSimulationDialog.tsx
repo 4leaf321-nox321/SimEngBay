@@ -176,9 +176,10 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   const lines = preview?.conditions.lines ?? []
   const hasCadConditions = lines.length > 0
   const useCadConditions = hasCadConditions && conditionsFromCad
-  // **다물체 동역학은 CAD 조건이 곧 기구다** — 「CAD 가 보낸 조건 사용」 을 꺼도 막음은 막음이다
-  // (풀 솔버가 아직 없다는 줄도 그 하나 — ADR 0017).
+  // **다물체 동역학은 CAD 조건이 곧 기구다** — 「CAD 가 보낸 조건 사용」 을 꺼도 막음은 막음이다(ADR 0017).
+  // 메시 · 물성 · 구속 칸이 없고, Exudyn 이 이 서버에서 푼다.
   const mechanism = preview?.recipe === 'multibody'
+  const usedSolver: Solver = mechanism ? 'exudyn' : solver
   // **재료가 빠진 파트** — 서버가 거절하고, 걸어도 모델링이 멈춘다. 해석에서 뺀 파트는 물성이
   // 없어도 된다(메시에도 안 나온다).
   const bare = bodies.filter((one) => !one.material && !one.suppressed)
@@ -213,12 +214,12 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
     (lines.some((one) => one.kind === 'load' && one.status === 'applied') ||
       (recipe === 'static' && preview?.conditions.drives === true))
   // **CalculiX 는 요소 크기 없이 돌지 않는다** — 설계점 수만큼 메시 실패가 쌓이기 전에 막는다.
-  const needsSize = solver === 'calculix' && !elementSize.trim() && cadSize === null
+  const needsSize = !mechanism && solver === 'calculix' && !elementSize.trim() && cadSize === null
 
   const input = {
-    recipe,
-    solver,
-    solveOn,
+    recipe: mechanism ? ('multibody' as const) : recipe,
+    solver: usedSolver,
+    solveOn: mechanism ? ('local' as const) : solveOn,
     conditionsFrom: useCadConditions ? ('cad' as const) : ('spec' as const),
     elementSize,
     order,
@@ -235,10 +236,12 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   const problem = specProblem(input)
   // **물성이 막는 자리** — 올린 점 파일, 물성을 안 보낸 폴더, 실행할 점 중 지금 보는 점에 빠진 재료.
   // 보지 않는 점은 서버가 까닭을 달아 건너뛴다(목록이 그것을 말한다).
+  // 다물체는 물성을 쓰지 않는다 — 질량 · 관성이 점 파일에 있다.
   const materialsOk =
-    source === 'upload'
+    mechanism ||
+    (source === 'upload'
       ? hasMaterials
-      : folderMaterials.length > 0 && (focus === null || !checked.has(focus) || hasMaterials)
+      : folderMaterials.length > 0 && (focus === null || !checked.has(focus) || hasMaterials))
   // **막힌 CAD 조건** — 모델링이 그 자리에서 멈춘다(서버도 만들 때 거절한다 — SIMULATIONS-0030).
   // CAD 조건을 끄면 읽지 않으므로 막지 않는다. 여럿이면 보는 점이 실행할 점일 때만 막는다 — 나머지
   // 점은 서버가 까닭을 달아 건너뛴다.
@@ -901,19 +904,35 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                   </div>
                 )}
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <RecipeSelect id="sim-recipe" value={recipe} onChange={(next) => void changeRecipe(next)} suggested={suggested} />
-                  <SolverSelect id="sim-solver" value={solver} onChange={setSolver} />
+                  {mechanism ? (
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-medium">해석 종류</p>
+                      <p className="text-sm">{RECIPE_LABELS.multibody}</p>
+                      <p className="text-muted-foreground text-xs">CAD 케이스가 정합니다.</p>
+                    </div>
+                  ) : (
+                    <RecipeSelect id="sim-recipe" value={recipe} onChange={(next) => void changeRecipe(next)} suggested={suggested} />
+                  )}
+                  <SolverSelect id="sim-solver" value={usedSolver} onChange={setSolver} mechanism={mechanism} />
                 </div>
-                <SolveOnSelect id="sim-solve-on" value={solveOn} solver={solver} onChange={setSolveOn} />
+                {!mechanism && <SolveOnSelect id="sim-solve-on" value={solveOn} solver={solver} onChange={setSolveOn} />}
 
-                {recipe !== 'modal' && !hasLoads && (
+                {mechanism && (
+                  // **메시 · 물성 · 구속 칸이 없다** — 기구는 위 조건 줄 그대로 푼다(ADR 0017).
+                  <p className="text-muted-foreground text-xs">
+                    다물체 동역학은 메시 · 물성 · 구속 칸이 없습니다 — CAD 가 보낸 질량 · 관성 · 조인트 · 구동을 그대로
+                    풀고, 시간 이력(조인트 반력 · 구동 토크 · 바디 운동)을 남깁니다.
+                  </p>
+                )}
+
+                {!mechanism && recipe !== 'modal' && !hasLoads && (
                   <p className="text-xs text-amber-700 dark:text-amber-400">
                     {RECIPE_HINT[recipe]} 하중은 CAD 점 파일의 조건에서 옵니다 — 하중이 반영되지 않으면 모델링
                     단계에서 멈춥니다.
                   </p>
                 )}
 
-                {recipe !== 'static' && (
+                {!mechanism && recipe !== 'static' && (
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
                       <Label htmlFor="sim-modes">
@@ -978,7 +997,7 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     )}
                   </div>
                 )}
-                {recipe === 'static' && (
+                {!mechanism && recipe === 'static' && (
                   <label className="flex items-start gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -999,7 +1018,7 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     </span>
                   </label>
                 )}
-                {recipe === 'harmonic' && (
+                {!mechanism && recipe === 'harmonic' && (
                   <HarmonicFields
                     idPrefix="sim-harmonic"
                     value={harmonic}
@@ -1007,7 +1026,7 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     fromCad={preview.suggested_recipe === 'harmonic'}
                   />
                 )}
-                {recipe === 'random' && (
+                {!mechanism && recipe === 'random' && (
                   <RandomFields
                     idPrefix="sim-random"
                     value={random}
@@ -1016,95 +1035,101 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                   />
                 )}
 
-                <MeshFields
-                  idPrefix="sim"
-                  size={elementSize}
-                  onSize={setElementSize}
-                  order={order}
-                  onOrder={setOrder}
-                  cadSize={cadSize}
-                  cadSizeFrom={sizeFrom?.suggested_element_size_from}
-                  cadSizeBasis={sizeFrom?.suggested_element_size_basis}
-                  needsSize={needsSize}
-                />
+                {!mechanism && (
+                  <MeshFields
+                    idPrefix="sim"
+                    size={elementSize}
+                    onSize={setElementSize}
+                    order={order}
+                    onOrder={setOrder}
+                    cadSize={cadSize}
+                    cadSizeFrom={sizeFrom?.suggested_element_size_from}
+                    cadSizeBasis={sizeFrom?.suggested_element_size_basis}
+                    needsSize={needsSize}
+                  />
+                )}
 
-                <fieldset className="space-y-3 rounded-md border p-3">
-                  <legend className="px-1 text-sm font-medium">물성</legend>
-                  {source === 'folder' && folderMaterials.length === 0 ? (
-                    <p className="text-xs text-amber-700 dark:text-amber-400">
-                      이 폴더는 물성을 보내지 않았습니다 — 실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 다시
-                      내보내세요.
-                    </p>
-                  ) : cadMaterials.length > 0 ? (
-                    <>
-                      <p className="text-muted-foreground text-xs">
-                        {many
-                          ? `설계점마다 CompCore 가 파트에 지정한 재료로 실행합니다(이 폴더: ${folderMaterials.join(' · ')}). 재료가 빠진 설계점은 만들지 않고 까닭을 표시합니다. 아래는 보고 있는 점입니다.`
-                          : 'CompCore 가 파트마다 지정한 재료로 실행합니다.'}
+                {!mechanism && (
+                  <fieldset className="space-y-3 rounded-md border p-3">
+                    <legend className="px-1 text-sm font-medium">물성</legend>
+                    {source === 'folder' && folderMaterials.length === 0 ? (
+                      <p className="text-xs text-amber-700 dark:text-amber-400">
+                        이 폴더는 물성을 보내지 않았습니다 — 실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 다시
+                        내보내세요.
                       </p>
-                      <CadMaterialTable bodies={bodies} materials={cadMaterials} />
-                      {bare.length > 0 && (
-                        <p className="text-xs text-amber-700 dark:text-amber-400">
-                          재료가 지정되지 않은 파트가 있습니다: {bare.map((one) => one.name).join(' · ')} — 이대로는
-                          실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 점 파일을 다시 내보내세요.
+                    ) : cadMaterials.length > 0 ? (
+                      <>
+                        <p className="text-muted-foreground text-xs">
+                          {many
+                            ? `설계점마다 CompCore 가 파트에 지정한 재료로 실행합니다(이 폴더: ${folderMaterials.join(' · ')}). 재료가 빠진 설계점은 만들지 않고 까닭을 표시합니다. 아래는 보고 있는 점입니다.`
+                            : 'CompCore 가 파트마다 지정한 재료로 실행합니다.'}
                         </p>
-                      )}
-                    </>
-                  ) : (
-                    <p className="text-xs text-amber-700 dark:text-amber-400">
-                      {preview.material_error
-                        ? `CAD 가 보낸 물성을 읽지 못했습니다: ${preview.material_error} — CompCore 에서 재료를 확인한 뒤 점 파일을 다시 내보내세요.`
-                        : '이 점 파일에는 물성이 없습니다 — 실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 점 파일을 다시 내보내세요.'}
-                    </p>
-                  )}
-                </fieldset>
-
-                <fieldset className="space-y-3 rounded-md border p-3">
-                  <legend className="px-1 text-sm font-medium">구속 · 조건</legend>
-                  {hasCadConditions && (
-                    <label className="flex items-start gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5"
-                        checked={useCadConditions}
-                        onChange={(event) => setConditionsFromCad(event.target.checked)}
-                      />
-                      <span>
-                        <span className="font-medium">CAD 가 보낸 조건 사용</span>
-                        <span className="text-muted-foreground block text-xs">
-                          위 목록의 구속 · 접촉 · 하중을 그대로 겁니다. 끄면 CAD 조건을 전부 버리고 아래에서
-                          고른 영역만 완전 고정합니다{many ? ' — 선택한 모든 점에 같게' : ''}.
-                        </span>
-                      </span>
-                    </label>
-                  )}
-                  {!useCadConditions &&
-                    (faceRegions.length === 0 ? (
-                      <p className="text-muted-foreground text-xs">
-                        고정할 수 있는 면 영역이 없습니다 — 구속 없는 자유-자유로 실행합니다.
-                      </p>
+                        <CadMaterialTable bodies={bodies} materials={cadMaterials} />
+                        {bare.length > 0 && (
+                          <p className="text-xs text-amber-700 dark:text-amber-400">
+                            재료가 지정되지 않은 파트가 있습니다: {bare.map((one) => one.name).join(' · ')} — 이대로는
+                            실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 점 파일을 다시 내보내세요.
+                          </p>
+                        )}
+                      </>
                     ) : (
-                      <div className="space-y-1">
-                        {faceRegions.map((one) => (
-                          <label key={one.name} className="flex items-center gap-2 text-sm">
-                            <input
-                              type="checkbox"
-                              checked={regions.includes(one.name)}
-                              onChange={(event) =>
-                                setRegions((current) =>
-                                  event.target.checked
-                                    ? [...current, one.name]
-                                    : current.filter((region) => region !== one.name),
-                                )
-                              }
-                            />
-                            <span className="font-mono">{one.name}</span>
-                            <span className="text-muted-foreground text-xs">면 {one.count}장 · 완전 고정</span>
-                          </label>
-                        ))}
-                      </div>
-                    ))}
-                </fieldset>
+                      <p className="text-xs text-amber-700 dark:text-amber-400">
+                        {preview.material_error
+                          ? `CAD 가 보낸 물성을 읽지 못했습니다: ${preview.material_error} — CompCore 에서 재료를 확인한 뒤 점 파일을 다시 내보내세요.`
+                          : '이 점 파일에는 물성이 없습니다 — 실행할 수 없습니다. CompCore 에서 재료를 지정한 뒤 점 파일을 다시 내보내세요.'}
+                      </p>
+                    )}
+                  </fieldset>
+                )}
+
+                {!mechanism && (
+                  <fieldset className="space-y-3 rounded-md border p-3">
+                    <legend className="px-1 text-sm font-medium">구속 · 조건</legend>
+                    {hasCadConditions && (
+                      <label className="flex items-start gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={useCadConditions}
+                          onChange={(event) => setConditionsFromCad(event.target.checked)}
+                        />
+                        <span>
+                          <span className="font-medium">CAD 가 보낸 조건 사용</span>
+                          <span className="text-muted-foreground block text-xs">
+                            위 목록의 구속 · 접촉 · 하중을 그대로 겁니다. 끄면 CAD 조건을 전부 버리고 아래에서
+                            고른 영역만 완전 고정합니다{many ? ' — 선택한 모든 점에 같게' : ''}.
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                    {!useCadConditions &&
+                      (faceRegions.length === 0 ? (
+                        <p className="text-muted-foreground text-xs">
+                          고정할 수 있는 면 영역이 없습니다 — 구속 없는 자유-자유로 실행합니다.
+                        </p>
+                      ) : (
+                        <div className="space-y-1">
+                          {faceRegions.map((one) => (
+                            <label key={one.name} className="flex items-center gap-2 text-sm">
+                              <input
+                                type="checkbox"
+                                checked={regions.includes(one.name)}
+                                onChange={(event) =>
+                                  setRegions((current) =>
+                                    event.target.checked
+                                      ? [...current, one.name]
+                                      : current.filter((region) => region !== one.name),
+                                  )
+                                }
+                              />
+                              <span className="font-mono">{one.name}</span>
+                              <span className="text-muted-foreground text-xs">면 {one.count}장 · 완전 고정</span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                  </fieldset>
+                )}
               </>
             )}
 

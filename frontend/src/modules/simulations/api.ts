@@ -287,6 +287,37 @@ export interface BoltRow {
   adjustment_mm: number | null
 }
 
+/**
+ * 다물체 동역학의 결과(ADR 0017) — 모드도 응력도 아닌 **시간 이력**이다. 그림 · 비교 화면은 다음
+ * 판이라 여기에는 화면이 지금 읽는 칸만 적는다(나머지는 `result.json` 을 다운로드해 본다).
+ */
+export interface MultibodyResult {
+  recipe: 'multibody'
+  solver?: string
+  solver_version?: string | null
+  case?: string | null
+  units: { system?: string; time?: string }
+  time: number[]
+  histories: MultibodyHistory[]
+  checks: {
+    dof: number | null
+    redundant: number | null
+    steps: number | null
+    step_s: number | null
+    power_balance_pct: number | null
+  }
+  warnings: string[]
+  fake?: boolean
+}
+
+/** 시간 이력 한 줄의 머리 — 종류와 대상(조인트 · 구동 · 파트). 값의 줄은 화면이 아직 안 그린다. */
+export interface MultibodyHistory {
+  type: 'joint_reaction' | 'driver_effort' | 'body_motion' | string
+  joint?: string
+  driver?: string
+  body?: string
+}
+
 export interface SimulationResult {
   recipe: string
   solver?: string

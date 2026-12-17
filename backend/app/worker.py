@@ -3,11 +3,11 @@
     python -m app.worker            # 하나. 더 띄우면 그만큼 동시에 돈다(SKIP LOCKED)
 
 **Ansys 워커 수 = Mechanical 라이선스 수.** 모델링 단계가 라이선스를 하나 물고 있으므로 그보다
-많이 띄우면 나머지는 라이선스 오류로 실패한다. **CalculiX 는 라이선스가 없어 코어 수만큼** 띄울
-수 있으므로, `SIMULATION_SOLVERS` 로 갈라 띄운다 —
+많이 띄우면 나머지는 라이선스 오류로 실패한다. **CalculiX · Exudyn(다물체)은 라이선스가 없어
+코어 수만큼** 띄울 수 있으므로, `SIMULATION_SOLVERS` 로 갈라 띄운다 —
 
-    SIMULATION_SOLVERS=ansys     python -m app.worker   # 하나만
-    SIMULATION_SOLVERS=calculix  python -m app.worker   # 여럿
+    SIMULATION_SOLVERS=ansys            python -m app.worker   # 하나만
+    SIMULATION_SOLVERS=calculix,exudyn  python -m app.worker   # 여럿
 
 비워 두면 전부 집는다(설정을 안 건드린 설치는 그대로 돈다). 개발에서는 `run.py` 가 하나를
 자식으로 띄우고, 운영은 systemd 유닛(`<slug>-worker@N`)이 띄운다.
@@ -32,6 +32,7 @@ from typing import Any
 from app import version
 from app.config import get_settings
 from app.core import toolcheck
+from app.core.multibody.exudyn_adapter import PINNED as PINNED_EXUDYN
 from app.database import SessionLocal
 from app.logging_setup import setup_logging
 from app.modules.simulations import services
@@ -55,6 +56,8 @@ def solvers_for(
 
     모의 실행기는 솔버를 부르지 않으므로 전부 집는다. Ansys 는 확인했는데 없을 때만 뺀다 —
     `windows-bridge` 는 Windows 쪽이라 여기서 확인하지 못한다(모른다를 없다로 읽지 않는다).
+    Exudyn(다물체)은 **고정한 판일 때만** 집는다(`exudyn_adapter.PINNED`) — 다른 판은 API
+    이름이 달라 어댑터가 깨지거나, 같은 점이 판마다 다른 답을 낸다.
     """
     raw = setting.strip()
     if raw:
@@ -67,6 +70,8 @@ def solvers_for(
         able.append("ansys")
     if tools.get("gmsh") and tools.get("ccx"):
         able.append("calculix")
+    if tools.get("exudyn") == PINNED_EXUDYN:
+        able.append("exudyn")
     return tuple(able)
 
 
@@ -139,9 +144,23 @@ class Worker:
             if missing:
                 logger.warning(
                     "%s 은 이 기계에 도구가 없어 집지 않습니다 — gmsh · ccx 를 깔거나 "
-                    "GMSH_BIN · CCX_BIN 으로 자리를 알려 주세요(Ansys 는 ANSYS_ROOT).",
+                    "GMSH_BIN · CCX_BIN 으로 자리를 알려 주세요(Ansys 는 ANSYS_ROOT, "
+                    "Exudyn 은 requirements-multibody.txt).",
                     ",".join(missing),
                 )
+        if (
+            executor.name != "fake"
+            and solvers is not None
+            and "exudyn" in solvers
+            and tools.get("exudyn") != PINNED_EXUDYN
+        ):
+            # 설정이 집으라고 했는데 판이 다르거나 없다 — 집은 작업이 모델링에서 멈춘다.
+            logger.warning(
+                "Exudyn 판이 %s 입니다(고정 %s) — 다물체 작업이 실패합니다. "
+                "requirements-multibody.txt 로 까세요.",
+                tools.get("exudyn") or "없음",
+                PINNED_EXUDYN,
+            )
         # **무엇을 집고 무엇이 깔렸나는 워커가 적는다** — 워커마다 환경 파일 · 이미지가 다르다.
         self.identity = {
             "hostname": socket.gethostname(),

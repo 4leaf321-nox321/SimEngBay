@@ -76,7 +76,9 @@ from app.core.spec import (
     MultibodySpec,
     Need,
     StaticSpec,
+    choices_of,
     parse_spec,
+    solver_problem,
 )
 from app.core.stages import (
     MIDSURFACE_NAME,
@@ -186,7 +188,8 @@ SHOWN_FOR = timedelta(days=1)
 FORGET_AFTER = timedelta(days=7)
 #: Ansys 라이선스를 쥐는 단계 — 모델링(Mechanical)과 솔버. 형상 준비 · 추출(DPF)은 안 쥔다.
 LICENSED_STATUSES = ("modeling", "solving")
-SOLVERS = ("ansys", "calculix")
+#: 워커가 집는 솔버 이름 — `exudyn` 은 다물체 동역학(ADR 0017)만 푼다.
+SOLVERS = ("ansys", "calculix", "exudyn")
 
 
 def _now() -> datetime:
@@ -474,9 +477,8 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
     좌표계 · 조인트 · 구동 · 중력 · 이력, 그리고 넘긴 것 · 막은 것.
 
     **알릴 것(바닥과 안 이어진 파트 · 출발 충격)은 그 줄의 까닭 칸에 「주의」 로 싣는다** —
-    막지 않는다. 아직 풀 솔버가 없으면(`RUNNABLE_RECIPES` 밖) 맨 끝에 그 까닭 한 줄을
-    「막음」 으로 둔다 — 화면의 실행 단추가 그 줄로 막힌다(작업을 만드는 길도 같은 까닭으로
-    막는다).
+    막지 않는다. 막은 줄(`refused`)이 있으면 화면의 실행 단추가 그 줄로 막힌다(작업을 만드는
+    길도 같은 까닭으로 막는다 — `conditions_gap`).
     """
     found = multibody.read(payload)
     try:
@@ -583,15 +585,6 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
     for flag in found.refused:
         lines.append(
             ConditionLine(kind=flag.kind, label=flag.what, status="refused", why=flag.why)
-        )
-    if multibody.MULTIBODY not in RUNNABLE_RECIPES:
-        lines.append(
-            ConditionLine(
-                kind="analysis",
-                label="다물체 동역학 솔버",
-                status="refused",
-                why=multibody.NO_SOLVER_YET,
-            )
         )
     return ConditionsOut(lines=lines, unit_system=system)
 
@@ -1272,9 +1265,31 @@ def not_runnable(recipe: str) -> str:
     """그 레시피로 작업을 만들 수 없는 까닭 — 만들 수 있으면 빈 글자."""
     if recipe in RUNNABLE_RECIPES:
         return ""
-    if recipe == multibody.MULTIBODY:
-        return multibody.NO_SOLVER_YET
     return f"「{recipe}」 해석은 아직 풀 수 없습니다"
+
+
+def _refuse_solver(spec_raw: dict[str, Any]) -> None:
+    """**레시피 · 솔버 짝이 안 맞으면 만들기 전에 까닭으로 막는다**(SIMULATIONS-47) — 다물체를
+    `calculix` 로, 구조 해석을 `exudyn` 으로, 다물체를 `ansys`(Mechanical 대조, 아직)로.
+
+    스펙 검증(SIMULATIONS-1)도 막지만 그 말은 칸 이름과 허용 값의 나열이다. 모르는 솔버
+    이름은 거기에 맡긴다(무엇이 되는지 그 말이 나열한다)."""
+    recipe = spec_raw.get("recipe")
+    solver = spec_raw.get("solver")
+    if not isinstance(recipe, str) or solver not in SOLVERS:
+        return
+    why = solver_problem(recipe, solver)
+    if why:
+        raise AppError(
+            code("SIMULATIONS", 47),
+            why,
+            status=400,
+            details={
+                "recipe": recipe,
+                "solver": solver,
+                "solvers": list(choices_of(recipe, "solver")),
+            },
+        )
 
 
 def _doe_cases(
@@ -1300,15 +1315,30 @@ def _doe_cases(
             continue
         model = SPEC_MODELS.get(chain.kind)
         if model is None or chain.kind not in RUNNABLE_RECIPES:
-            # 스펙은 있어도 풀 솔버가 없으면(다물체 — ADR 0017) 스펙을 짓지 않고 까닭만 —
-            # 사슬의 대상 솔버가 우리가 모르는 이름이어도 가져오기 전체가 멈추지 않는다.
+            # 스펙은 있어도 풀 길이 없으면 스펙을 짓지 않고 까닭만 — 사슬의 대상 솔버가
+            # 우리가 모르는 이름이어도 가져오기 전체가 멈추지 않는다.
             out.append((chain.name, spec_raw, None, not_runnable(chain.kind)))
+            continue
+        aimed = solver_problem(chain.kind, chain.solver)
+        if aimed:
+            # **사슬이 적은 대상 솔버로는 못 푼다**(다물체를 calculix 로 · 다물체를 ansys 로 —
+            # 아직 · 모르는 이름) — 그 사슬만 까닭으로 건너뛴다. 스펙을 지으면 검증 오류가
+            # 가져오기 전체를 멈춘다(앞 점들은 이미 만들어졌다).
+            out.append((chain.name, spec_raw, None, f"케이스 「{chain.name}」: {aimed}"))
             continue
         raw = {key: value for key, value in spec_raw.items() if key in model.model_fields}
         raw["recipe"] = chain.kind
         raw["case"] = chain.name
         if chain.solver:
             raw["solver"] = chain.solver
+        elif solver_problem(chain.kind, raw.get("solver")):
+            # **고른 솔버를 이 레시피가 못 받으면 그 레시피의 기본으로** — 구조 해석을
+            # CalculiX 로 고른 가져오기의 다물체 사슬은 Exudyn 으로 푼다. 한 번 가져오기에
+            # 솔버가 섞여도 된다(CompCore 와 정함).
+            raw.pop("solver", None)
+        if "solve_on" in raw and raw["solve_on"] not in choices_of(chain.kind, "solve_on"):
+            # 풀 곳도 같다 — STE 는 CalculiX 솔브 하나라 다물체는 이 서버에서 푼다.
+            raw.pop("solve_on", None)
         modes = chain.end.analysis.get("modes")
         if (
             "modes" in model.model_fields
@@ -1349,14 +1379,12 @@ def create(
     한다. 구속이 있는데 영역 지문이 없는 것도 같은 부류라 여기서 막는다: 그대로 보내면
     1분 뒤 모델링 단계에서 같은 말을 듣는다.
     """
+    _refuse_solver(spec_raw)
     spec = _parsed_spec(spec_raw)
     if spec.recipe not in RUNNABLE_RECIPES:
         raise AppError(
             code("SIMULATIONS", 2),
-            # 다물체는 스펙이 있어도 풀 솔버가 아직 없다(ADR 0017) — 그 까닭을 그대로 말한다.
-            multibody.NO_SOLVER_YET
-            if spec.recipe == multibody.MULTIBODY
-            else f"「{spec.recipe}」 레시피는 아직 실행할 수 없습니다. "
+            f"「{spec.recipe}」 레시피는 아직 실행할 수 없습니다. "
             f"지금은 {', '.join(RUNNABLE_RECIPES)} 만 됩니다.",
             status=400,
             details={"recipe": spec.recipe, "runnable": list(RUNNABLE_RECIPES)},
@@ -1774,9 +1802,9 @@ def _preview_recipe(recipe: str | None, analysis: _DoeAnalysis) -> str:
     """미리 보기가 조건을 펼 해석 종류 — 물은 것(사슬이면 끝 케이스의 종류), 없으면 CAD 가 적은
     것, 그것도 없으면 모달.
 
-    **아직 못 거는 레시피(다물체)도 그 종류로 편다.** 전에는 `RUNNABLE_RECIPES` 밖이면 모달로
-    폈다 — 다물체 진자가 조인트 · 구동 · 이력이 다 사라진 「구속 없는 강체 모달」 로 보였다
-    (2026-12-18, ADR 0017). 거는 길은 따로 막는다(`create` · `_doe_cases`).
+    **못 거는 레시피도 그 종류로 편다.** 전에는 `RUNNABLE_RECIPES` 밖이면 모달로 폈다 —
+    다물체 진자(M-1 에는 못 걸었다)가 조인트 · 구동 · 이력이 다 사라진 「구속 없는 강체
+    모달」 로 보였다(2026-12-18, ADR 0017). 거는 길은 따로 막는다(`create` · `_doe_cases`).
     """
     if recipe in SPEC_MODELS:
         return recipe
@@ -2188,6 +2216,7 @@ def import_doe(
     로그에서 찾게 하지 않는다.
     """
     doe = _read_doe(path_text)
+    _refuse_solver(spec_raw)
     spec_raw, spec = _with_cad_modes(doe, spec_raw)
     wanted = set(numbers) if numbers else None
     chosen = [one for one in doe.points if wanted is None or one.number in wanted]
@@ -3444,6 +3473,14 @@ def request_convergence(
     """
     original = _original_of(db, user, get_visible(db, user=user, simulation_id=simulation_id))
     _require_owner(user, original)
+    if (original.spec or {}).get("recipe") == multibody.MULTIBODY:
+        # 다물체는 강체라 메시가 없다(ADR 0017) — 크기를 바꿔 다시 걸 것이 없다.
+        raise AppError(
+            code("SIMULATIONS", 23),
+            "다물체 동역학은 메시가 없어 메시 수렴을 점검하지 않습니다 — 시간 간격을 줄여 "
+            "견주려면 CAD 의 「최대 시간 간격」 을 줄여 다시 내보내세요.",
+            status=400,
+        )
     if original.status != "done":
         raise AppError(
             code("SIMULATIONS", 22),

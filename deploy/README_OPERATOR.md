@@ -192,7 +192,7 @@ systemctl status <slug>-dataworker
 ```
 
 **워커가 살아 있는지는 화면에서 본다** — 관리 → 서버의 「워커 · 솔버」 카드(v0.3.0). 워커마다
-상태(기다림 · 작업 중 · 응답 없음) · 집는 솔버 · 깔린 도구(ccx · gmsh · Ansys) · 지금 하는 일,
+상태(기다림 · 작업 중 · 응답 없음) · 집는 솔버 · 깔린 도구(ccx · gmsh · Ansys · Exudyn 판) · 지금 하는 일,
 솔버마다 대기 · 실행 중 · 집을 워커 수, 그리고 Ansys 라이선스를 쥔 작업이 보인다. **기다리는
 작업이 있는데 그 솔버를 집는 워커가 없으면 맨 위에 빨갛게** 적힌다. 워커는 15초마다 신호를
 적고, 2분 끊기면 「응답 없음」 이 되며 그 워커가 잡고 있던 작업은 다른 워커가 곧바로 되살린다
@@ -200,20 +200,26 @@ systemctl status <slug>-dataworker
 
 ### 솔버를 갈라 띄우기 — CalculiX 로 설계점을 동시에 풀려면
 
-**Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 한다.** CalculiX(오픈소스)는 라이선스가
-없어 코어 수만큼 띄울 수 있다. 섞어 띄우면 CalculiX 를 늘리려다 **Ansys 작업이 라이선스 오류로
-실패한다** — 그래서 워커마다 집을 솔버를 정한다:
+**Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 한다.** CalculiX(오픈소스)와 Exudyn(다물체
+동역학, 오픈소스)은 라이선스가 없어 코어 수만큼 띄울 수 있다. 섞어 띄우면 CalculiX 를 늘리려다
+**Ansys 작업이 라이선스 오류로 실패한다** — 그래서 워커마다 집을 솔버를 정한다:
 
 ```bash
 cd ~/apps/<slug>
 echo SIMULATION_SOLVERS=ansys    > worker-1.env     # 하나만
-for i in 2 3 4; do echo SIMULATION_SOLVERS=calculix > worker-$i.env; done
+for i in 2 3 4; do echo SIMULATION_SOLVERS=calculix,exudyn > worker-$i.env; done
 sudo systemctl restart '<slug>-worker@*'
-journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix」 가 찍힌다
+journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix,exudyn」 이 찍힌다
 ```
 
 파일이 없는 워커는 **전부** 집는다(설정을 안 건드린 설치는 그대로 돈다). 워커 수 자체는
 `WORKER_COUNT` 로 정한다(한 번 주면 기억한다).
+
+**다물체 동역학(Exudyn)을 받는 판으로 올렸다면 `calculix` 만 적힌 `worker-N.env` 에 `,exudyn` 을
+더한다** — `deploy.sh` 는 이 파일을 쓰지 않는다(운영자의 파일이다). 안 더하면 다물체 작업이 대기에
+남고 「워커 · 솔버」 카드가 「집을 워커가 없다」 고 빨갛게 적는다. Exudyn 은 이미지에 들어 있고
+(`requirements-multibody.txt` · 판 고정), 워커는 **그 판일 때만** 다물체를 집는다 — 카드의 「깔린
+도구」 에 Exudyn 판이 보인다.
 
 **여러 사람이 함께 쓰면 워커 수가 곧 동시에 도는 해석 수다.** 기본 `WORKER_COUNT=1` 이면 모든
 해석이 한 줄로 선다. 줄은 **사람마다 번갈아** 선다(ADR 0011 — 같은 솔버 안에서 도는 작업이 적은
@@ -229,7 +235,7 @@ journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix」 가 찍힌다
 sudo APP_SLUG=<slug> WORKER_COUNT=6 ./deploy.sh update     # 끝에 「권장 워커 수 N 개 이하」 가 찍힌다
 cd ~/apps/<slug>
 echo SIMULATION_SOLVERS=ansys > worker-1.env
-for i in 2 3 4 5 6; do echo SIMULATION_SOLVERS=calculix > worker-$i.env; done
+for i in 2 3 4 5 6; do echo SIMULATION_SOLVERS=calculix,exudyn > worker-$i.env; done
 sudo systemctl restart '<slug>-worker@*'
 ```
 

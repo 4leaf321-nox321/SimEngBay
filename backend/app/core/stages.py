@@ -45,6 +45,10 @@ FailureCode = Literal[
     "ste_auth",  # 건 사람 명의의 STE 토큰을 못 받았다(설정 없음 · 건 사람 없음 · STE 거절)
     "ste_unavailable",  # STE 가 응답이 없거나 5xx 다
     "ste_rejected",  # STE 가 업로드 · 제출을 4xx 로 거절했다
+    # 다물체(ADR 0017) — 기구를 못 지었거나(좌표계 · 파트 짝, Exudyn 조립 오류) 풀이 중
+    # 조인트가 떨어졌다(구속 잔차, `multibody/checks.py`). 번호가 아니라 조인트 이름으로
+    # 말한다.
+    "mechanism_invalid",
     "internal",  # 코어의 버그 — 트레이스백이 로그에 있다
 ]
 
@@ -65,6 +69,10 @@ ArtifactKind = Literal[
     "mode_png",
     "mode_vtp",
     "log",
+    # 다물체(ADR 0017) — 솔버 중립 기구 덱(`mechanism.json`, `.inp` 의 자리)과
+    # 시간 이력(`histories.npz`).
+    "mechanism",
+    "histories",
 ]
 
 CONTENT_TYPES: dict[str, str] = {
@@ -81,6 +89,8 @@ CONTENT_TYPES: dict[str, str] = {
     "mode_png": "image/png",
     "mode_vtp": "application/octet-stream",
     "log": "text/plain",
+    "mechanism": "application/json",
+    "histories": "application/octet-stream",
 }
 
 

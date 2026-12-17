@@ -13,12 +13,14 @@ import { simulationApi } from '@/modules/simulations/api'
 import type {
   Artifact,
   HarmonicResult as HarmonicResultData,
+  MultibodyResult as MultibodyResultData,
   RandomResult as RandomResultData,
   SimulationResult,
   StaticResult as StaticResultData,
 } from '@/modules/simulations/api'
 import { HarmonicResult } from '@/modules/simulations/HarmonicResult'
 import { ModalResult } from '@/modules/simulations/ModalResult'
+import { MultibodyResult } from '@/modules/simulations/MultibodyResult'
 import { RandomResult } from '@/modules/simulations/RandomResult'
 import { StaticResult } from '@/modules/simulations/StaticResult'
 import { ApiError } from '@/shared/api/client'
@@ -42,7 +44,12 @@ export interface LoadedResult {
 }
 
 /** 화면이 받을 수 있는 결과 — **레시피마다 모양이 다르다.** */
-export type AnyResult = SimulationResult | StaticResultData | HarmonicResultData | RandomResultData
+export type AnyResult =
+  | SimulationResult
+  | StaticResultData
+  | HarmonicResultData
+  | RandomResultData
+  | MultibodyResultData
 
 /** **레시피로 가른다** — `SimulationResult.recipe` 가 넓은 글자형이라 좁혀 준다. */
 export function isStatic(result: AnyResult): result is StaticResultData {
@@ -55,6 +62,10 @@ export function isHarmonic(result: AnyResult): result is HarmonicResultData {
 
 export function isRandom(result: AnyResult): result is RandomResultData {
   return result.recipe === 'random'
+}
+
+export function isMultibody(result: AnyResult): result is MultibodyResultData {
+  return result.recipe === 'multibody'
 }
 
 /**
@@ -115,6 +126,9 @@ export function ResultPanel({ simulationId, status, artifacts, loaded }: Props) 
     }
     if (isRandom(result)) {
       return <RandomResult simulationId={simulationId} result={result} artifacts={artifacts} />
+    }
+    if (isMultibody(result)) {
+      return <MultibodyResult result={result} />
     }
     return (
       <ModalResult

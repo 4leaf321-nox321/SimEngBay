@@ -247,9 +247,13 @@ def test_하중_칸은_읽는_칸만_싣는다(recipe: str) -> None:
 
 
 def test_솔버와_해석은_작업_스펙과_같은_이름이다() -> None:
+    """능력표는 구조 해석의 두 솔버 · 네 해석이다. **다물체(Exudyn)는 아직 싣지 않는다** —
+    작업은 걸 수 있지만(M-2) 능력표 장은 M-3 에서 붙는다(ADR 0017). 실으면 CompCore 가 다물체
+    DOE 를 만들 수 있다고 읽는다 — 결과 화면 · 비교 값이 붙기 전에."""
     literal = typing.get_args(ModalSpec.model_fields["solver"].annotation)
-    assert set(capabilities.SOLVERS) == set(literal) == set(services.SOLVERS)
-    assert set(capabilities.RECIPES) == set(RUNNABLE_RECIPES)
+    assert set(capabilities.SOLVERS) == set(literal) == set(services.SOLVERS) - {"exudyn"}
+    assert set(capabilities.RECIPES) == set(RUNNABLE_RECIPES) - {"multibody"}
+    assert "exudyn" not in capabilities.SOLVERS
 
 
 def test_솔버마다_갈리는_곳() -> None:

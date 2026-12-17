@@ -534,39 +534,62 @@ describe('새 해석 작업', () => {
     expect(screen.getByRole('button', { name: '실행' })).toBeEnabled()
   })
 
-  it('다물체 동역학 점은 기구 줄을 보이고, CAD 조건을 꺼도 실행하지 않는다', async () => {
-    // CompCore ③ 의 진자 — 전에는 모달로 펴서 「구속 없는 강체」 로 보였다(ADR 0017). 풀 솔버가
-    // 붙기 전까지는 서버가 「막음」 한 줄을 싣는다.
+  /** CompCore ③ 의 진자 — 전에는 모달로 펴서 「구속 없는 강체」 로 보였다(ADR 0017). */
+  const PENDULUM: ConditionsPreview = {
+    ...SHEAR,
+    recipe: 'multibody',
+    suggested_recipe: null,
+    conditions: {
+      ...SHEAR.conditions,
+      lines: [
+        { kind: 'joint', label: '조인트 「피벗」', detail: '회전 · 바닥 → 「막대」 · 좌표계 「피벗」', status: 'applied', why: '' },
+        { kind: 'driver', label: '구동 「모터」', detail: '각속도 10 rad/s', status: 'applied', why: '' },
+        { kind: 'history', label: '조인트 반력 「피벗」', detail: '힘 · 모멘트', status: 'applied', why: '' },
+      ],
+    },
+  }
+
+  it('다물체 동역학 점은 기구 줄을 보이고 Exudyn 으로 건다 — 메시 · 물성 · 구속 칸이 없다', async () => {
+    vi.mocked(simulationApi.previewConditions).mockResolvedValue(PENDULUM)
+    await open()
+    await userEvent.upload(screen.getByLabelText('CAD 점 파일 (pNNNN.json)'), point())
+    await waitFor(() => expect(screen.getByText('조인트')).toBeDefined())
+    expect(screen.getByText('구동')).toBeDefined()
+    expect(screen.getByText('이력')).toBeDefined()
+    // 해석 종류는 케이스가 정한다 — 고르는 칸이 없다. 솔버는 Exudyn, Mechanical 대조는 아직이다.
+    expect(screen.queryByLabelText('해석 종류')).toBeNull()
+    const solver = screen.getByLabelText('솔버') as HTMLSelectElement
+    expect(solver.value).toBe('exudyn')
+    expect((within(solver).getByRole('option', { name: /Mechanical 대조/ }) as HTMLOptionElement).disabled).toBe(true)
+    expect(screen.queryByLabelText('요소 크기 (mm)')).toBeNull()
+    expect(screen.queryByLabelText('풀 곳')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /CAD 가 보낸 조건 사용/ })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    await waitFor(() => expect(simulationApi.create).toHaveBeenCalled())
+    // 서버의 다물체 스펙은 모르는 칸(메시 · 구속 · 조건 출처)을 거절한다 — 싣지 않는다.
+    expect(vi.mocked(simulationApi.create).mock.calls[0][0].spec).toEqual({ recipe: 'multibody', solver: 'exudyn' })
+  })
+
+  it('다물체 동역학 점에 막음 줄이 있으면 실행하지 않는다 — 조건이 곧 기구다', async () => {
     vi.mocked(simulationApi.previewConditions).mockResolvedValue({
-      ...SHEAR,
-      recipe: 'multibody',
-      suggested_recipe: null,
+      ...PENDULUM,
       conditions: {
-        ...SHEAR.conditions,
+        ...PENDULUM.conditions,
         lines: [
-          ...SHEAR.conditions.lines,
-          { kind: 'joint', label: '조인트 「피벗」', detail: '회전 · 바닥 → 「막대」 · 좌표계 「피벗」', status: 'applied', why: '' },
-          { kind: 'driver', label: '구동 「모터」', detail: '각속도 10 rad/s', status: 'applied', why: '' },
-          { kind: 'history', label: '조인트 반력 「피벗」', detail: '힘 · 모멘트', status: 'applied', why: '' },
+          ...PENDULUM.conditions.lines,
           {
-            kind: 'analysis',
-            label: '다물체 동역학 솔버',
+            kind: 'force_element',
+            label: '스프링 「완충」',
             detail: '',
             status: 'refused',
-            why: '다물체 동역학을 풀 솔버가 아직 없습니다.',
+            why: '힘 요소는 아직 받지 않습니다.',
           },
         ],
       },
     })
-    await openWithPoint()
-    expect(screen.getByText('조인트')).toBeDefined()
-    expect(screen.getByText('구동')).toBeDefined()
-    expect(screen.getByText('이력')).toBeDefined()
-    expect(screen.getByText(/다물체 동역학 조건입니다/)).toBeDefined()
-    expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
-    // 구조 해석이면 CAD 조건을 끄고 돌릴 수 있지만, 다물체는 조건이 곧 기구다.
-    await userEvent.click(screen.getByRole('checkbox', { name: /CAD 가 보낸 조건 사용/ }))
-    await userEvent.type(screen.getByLabelText('요소 크기 (mm)'), '2.5')
+    await open()
+    await userEvent.upload(screen.getByLabelText('CAD 점 파일 (pNNNN.json)'), point())
+    await waitFor(() => expect(screen.getByText(/다물체 동역학 조건입니다/)).toBeDefined())
     expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
   })
 

@@ -49,14 +49,25 @@
    - d. 출력 시각: `output_count` = N 이면 t = k · `end_time` / N(k = 0 … N, 0 s 포함) — N + 1 점.
      `max_time_step` 이 비면 해석 쪽이 min(`end_time` / N, 1 ms) 로 정한다.
 
-8. **풀 솔버가 붙기 전(M-1)에는 읽기만 한다.** `multibody` 는 `SPEC_MODELS` 에 있고 `RUNNABLE_RECIPES` 에는
-   없다. 미리 보기는 기구 줄(해석 설정 · 파트 질량 · 좌표계 · 조인트 · 구동 · 중력 · 이력)과 「다물체 동역학을
+8. **풀 솔버가 붙기 전(M-1)에는 읽기만 했다.** `multibody` 는 `SPEC_MODELS` 에 있고 `RUNNABLE_RECIPES` 에는
+   없었다. 미리 보기는 기구 줄(해석 설정 · 파트 질량 · 좌표계 · 조인트 · 구동 · 중력 · 이력)과 「다물체 동역학을
    풀 솔버가 아직 없습니다」 한 줄(막음)을 보이고, 작업 만들기는 SIMULATIONS-0002 로, DOE 가져오기는 점마다
-   같은 까닭으로 건너뛴다. 능력표는 그대로다(M-3).
+   같은 까닭으로 건너뛰었다. **M-2 부터 건다**(아래 결과) — 능력표는 그대로다(M-3).
+
+9. **레시피 · 솔버 짝은 만들기 전에 까닭으로 막는다**(M-2, SIMULATIONS-0047) — 다물체를 `calculix` 로, 구조 해석을
+   `exudyn` 으로, 다물체를 `ansys` 로(Mechanical 대조는 M-5 까지 「아직」). 짝의 정본은 `core/spec.py` 의
+   `choices_of`(스펙 모델의 `Literal`)이고, 스펙 검증의 칸 나열 대신 무엇을 고르면 되는지를 말한다. DOE 가져오기는
+   화면이 구조 해석의 스펙을 보내도 다물체 사슬을 그 레시피가 받는 솔버 · 풀 곳으로 좁히고, 사슬이 적은 대상
+   솔버로 못 풀면 그 사슬만 까닭을 달아 건너뛴다.
+
+10. **워커는 고정한 판일 때만 `exudyn` 을 집는다**(M-2) — 판은 단계 자식이 쓸 파이썬에서 `import exudyn` 으로
+    잰다(휠 이름표만 보면 `libGL.so.1` 이 없어 import 가 죽는 이미지를 「있다」 고 읽는다). 다른 판이면 집지
+    않고 경고한다 — 판정을 안 지난 판의 수가 같은 점의 다른 답으로 섞인다. 운영은 CalculiX 워커가 함께 집는다
+    (`SIMULATION_SOLVERS=calculix,exudyn`), windows-bridge 도 Exudyn 은 WSL 의 파이썬으로 푼다.
 
 ## 받지 않는 것
 
-- **CalculiX 로 다물체를 풀지 않는다** — 고르면 스펙 검증에서 막힌다(`solver` 에 `calculix` 가 없다).
+- **CalculiX 로 다물체를 풀지 않는다** — 고르면 만들기 전에 까닭으로 막는다(SIMULATIONS-0047, 결정 9).
 - **Ansys Motion** — 운영 Windows 에만 있고 리눅스 워커의 길이 없다.
 - **구조 해석으로 다물체 조건을 여는 것** — 전에는 미리 보기가 `multibody` 를 모달로 펴 「넘김」 만 적었다.
   이제 구조 조건 읽기는 `analysis.type = multibody` 를 **막는다**(`conditions.MULTIBODY_AS_STRUCTURAL`), 다물체에만
@@ -132,6 +143,44 @@
   SIMULATIONS-0046. 단계 실패 코드 `mechanism_invalid` 는 M-2 에서 더한다.
 - 세 픽스처를 `backend/tests/fixtures/doe/` 에 들였다(CompCore v0.37.0, 손셈 판정 포함). 판정 시험은 M-2
   (`tests/multibody/`), M-1 은 읽은 값으로 손셈의 입력을 다시 셈한다(`tests/unit/test_multibody_read.py`).
+
+### M-2 — Exudyn 으로 푼다(2026-12-18)
+
+- **코드**: `app/core/multibody/` 에 덱(`deck.py` — 점 파일 → 솔버 중립 `mechanism.json`, SI · 시각 계획 · 구동 각의
+  적분), 어댑터(`exudyn_adapter.py` — **Exudyn 을 부르는 유일한 파일**, 조립 · 풀이를 따로 띄운 파이썬에서,
+  `OPENBLAS_NUM_THREADS=1`), 이력(`histories.py` — `histories.npz`), 점검(`checks.py` — 중복 구속이 가린 반력 성분 ·
+  일률 균형 · 구속 잔차), 추출(`extract.py` — `result.json`), 단계(`build.py`). `run.py` 는 다물체 가지를 맨 앞에
+  둔다. 산출물 종류 `mechanism` · `histories`, 단계 실패 코드 `mechanism_invalid`(화면 이름표와 함께). 이미지
+  (`apptainer.def` — `requirements-multibody.txt`, `libgl1` · `libx11-6`) · CI(「다물체 (Exudyn)」 단계 — 판을 찍는
+  import 한 줄 뒤 `-m multibody`) · NOTICE(Exudyn 과 묶여 오는 라이브러리의 라이선스)를 더했다.
+- **네 단계**: 형상 준비는 입력 형상이 있는지만 본다(메시가 없다). 모델링이 덱을 쓰고 Exudyn 으로 한 번 조립해 자유도 · 중복 구속 ·
+  구속식 수를 요약에 적는다(중복 구속이 있을 때만 `ignoreSingularJacobian`). 솔브가 generalized-α(ρ∞ = 0.8)로 풀어
+  `histories.npz` 를 남기고, 추출이 `result.json` 과 점검을 낸다 — 일률이 1 % 넘게 어긋나면 경고(`energy_warning` ·
+  결과의 `warnings`), 조인트의 두 틀이 풀이 중 떨어지면(구속 잔차가 문턱을 넘으면) 결과를 쓰지 않고
+  `mechanism_invalid` 로 멈춘다(조인트 이름과 크기를 메시지에). 같은 덱이면 세 파일이 바이트까지 같다.
+- **M-1 의 까닭이 바뀌었다** — `NO_SOLVER_YET` 은 없어지고, 구조 해석 모델링이 다물체 스펙을 받으면
+  `NOT_CALCULIX` · `ANSYS_LATER` 로 멈춘다. 파트나 조인트가 하나도 없는 기구는 읽기에서 막는다(`NO_BODIES` ·
+  `NO_JOINTS`). 메시 수렴 점검은 SIMULATIONS-0023 으로 막는다(메시가 없다). 저장된 스펙의 Ansys 메우기
+  (`parse_stored_spec`)는 구조 해석에만 — 칸이 없는 다물체 작업은 Exudyn 이다.
+- **API 모양은 그대로다**(`openapi.json` 변화 없음). `GET /simulations/recipes` 의 `multibody` 가 `runnable: true` 가
+  되고, 새 오류 코드는 SIMULATIONS-0047 하나다. **능력표는 그대로다**(M-3) — `exudyn` 장을 내지 않는다(시험이 본다).
+  결과 화면은 점검 숫자 · 경고 · 이력 목록만 보이고(그림 · 비교 값은 M-3), 스터디 화면 · 견줄 값은 다물체 점을
+  비운 채 연다(500 이 아니다 — 주파수 요구 조건만 SIMULATIONS-0040 으로 「모달 DOE 에만」).
+- **판정**(`tests/multibody/`, Exudyn 1.14.6 · ρ∞ 0.8, 손셈은 CompCore README):
+
+  | 픽스처 | 견준 것 | 손셈 대비 |
+  | --- | --- | --- |
+  | 진자 길이 200 · 150 | 주기 0.716296 · 0.616432 s | +0.0178 % · +0.0181 %(3° 유한 진폭 보정 +0.017 % 가 남는다), 일률 0.131 · 0.177 % |
+  | 슬라이더크랭크 r 40 · 30 | 피스톤 자리 최대 오차 | 6.2e-5 % · 5.2e-5 % |
+  | 〃 | 토크 1 s 되풀이 · τω − d(운동에너지)/dt | 0.0001 % · 0.016 % / 0.0003 % · 0.015 %, 자유도 0 · 중복 구속 3, 구속 잔차 1e-14 mm |
+  | 비대칭 회전체 | 조인트 반력 M · F | 0.0017 % · 0.0022 %, 일률 0.0093 % |
+
+  **음성 대조**: 곱관성(Ixz) 부호를 뒤집은 덱은 M 이 63 % 어긋나고(F 는 그대로), ρ∞ = 1 이면 토크 되풀이 66 % ·
+  일률 102 % 로 경고가 선다 — 둘 다 1 % 문턱을 넘어 시험이 실패를 본다.
+- **끝까지 돌려 봤다**(2026-12-18, 버리는 DB · 개발 서버 `run.py` · 진짜 Exudyn): 진자 DOE 두 점을 가져와 워커가
+  네 단계를 다 돌렸다(둘 합쳐 약 4 s). 실행기 `local` 과 `windows-bridge`(Exudyn 은 이 기계에서) 둘 다 끝났고, 두
+  실행기의 `mechanism.json` · `histories.npz` · `result.json` 이 바이트까지 같았다. API 로 받은 결과에서 잰 주기는
+  0.716296 · 0.616432 s(+0.0178 % · +0.0181 %).
 
 ## 단계
 

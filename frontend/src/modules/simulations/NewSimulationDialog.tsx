@@ -143,6 +143,8 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   const [kase, setKase] = useState<string | null>(null)
   // **CalculiX 가 기본이다**(2026-10-08) — 라이선스 없이 서버에서 바로, 여러 점을 함께 푼다.
   const [solver, setSolver] = useState<Solver>('calculix')
+  // 다물체 동역학의 솔버 — **Exudyn 이 기본**, Ansys 는 Mechanical 대조다(ADR 0017 의 M-5).
+  const [mechanismSolver, setMechanismSolver] = useState<Solver>('exudyn')
   // **풀 곳** — 기본은 이 서버(요청서 E-2). DOE 면 모든 점이 같은 곳에서 푼다.
   const [solveOn, setSolveOn] = useState<SolveOn>('local')
   const [modes, setModes] = useState('10')
@@ -177,9 +179,10 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
   const hasCadConditions = lines.length > 0
   const useCadConditions = hasCadConditions && conditionsFromCad
   // **다물체 동역학은 CAD 조건이 곧 기구다** — 「CAD 가 보낸 조건 사용」 을 꺼도 막음은 막음이다(ADR 0017).
-  // 메시 · 물성 · 구속 칸이 없고, Exudyn 이 이 서버에서 푼다.
+  // 메시 · 물성 · 구속 칸이 없고, Exudyn 이 이 서버에서 푼다(Mechanical 대조는 라이선스 PC 에서).
+  // **솔버는 따로 고른다** — 구조 해석에서 고른 Ansys 가 다물체의 Mechanical 대조로 새지 않게.
   const mechanism = preview?.recipe === 'multibody'
-  const usedSolver: Solver = mechanism ? 'exudyn' : solver
+  const usedSolver: Solver = mechanism ? mechanismSolver : solver
   // **재료가 빠진 파트** — 서버가 거절하고, 걸어도 모델링이 멈춘다. 해석에서 뺀 파트는 물성이
   // 없어도 된다(메시에도 안 나온다).
   const bare = bodies.filter((one) => !one.material && !one.suppressed)
@@ -913,7 +916,12 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                   ) : (
                     <RecipeSelect id="sim-recipe" value={recipe} onChange={(next) => void changeRecipe(next)} suggested={suggested} />
                   )}
-                  <SolverSelect id="sim-solver" value={usedSolver} onChange={setSolver} mechanism={mechanism} />
+                  <SolverSelect
+                    id="sim-solver"
+                    value={usedSolver}
+                    onChange={mechanism ? setMechanismSolver : setSolver}
+                    mechanism={mechanism}
+                  />
                 </div>
                 {!mechanism && <SolveOnSelect id="sim-solve-on" value={solveOn} solver={solver} onChange={setSolveOn} />}
 

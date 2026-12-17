@@ -53,7 +53,6 @@ from typing import Any
 
 from app.core import cases, contract, units
 from app.core import conditions as condition_model
-from app.core.spec import NOT_YET
 
 MULTIBODY = cases.MULTIBODY
 #: 바닥 — 조인트의 `base` · `action` 에 파트 대신 쓴다(CompCore 와 같은 이름).
@@ -171,8 +170,13 @@ def _tag(name: str) -> str:
 NOT_CALCULIX = (
     "다물체 동역학은 CalculiX 로 풀지 않습니다. 솔버 \u2018exudyn\u2019 으로 겁니다(ADR 0017)."
 )
-#: Mechanical 대조(M-5) 전 — Ansys 길이 다물체 스펙을 받았을 때.
-ANSYS_LATER = NOT_YET[("multibody", "ansys")]
+#: 구조 해석의 Mechanical 짓기가 다물체 스펙을 받았을 때 — 다물체의 Ansys 길(Mechanical
+#: 대조, M-5)은 따로다(`multibody/ansys_adapter.py`, `run._multibody` 가 먼저 가른다). 손으로
+#: 단계를 불러도 속성 오류 대신 까닭으로 멈춘다.
+NOT_STRUCTURAL = (
+    "다물체 동역학은 구조 해석의 Mechanical 모델로 짓지 않습니다."
+    " 기구 덱으로 짓습니다(ADR 0017)."
+)
 NO_BODIES = (
     "강체 파트가 하나도 없습니다. 다물체 동역학은 질량이 있는 파트를 조인트로 이어 풉니다."
 )

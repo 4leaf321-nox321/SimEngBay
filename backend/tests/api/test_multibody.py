@@ -1,6 +1,6 @@
-"""다물체 동역학(`multibody`)을 받는 길(ADR 0017 의 M-1 · M-2) — **미리 보기는 기구를 보이고,
-작업은 Exudyn 으로 건다.** 레시피 · 솔버 짝이 안 맞으면 만들기 전에 까닭으로 막는다
-(SIMULATIONS-47).
+"""다물체 동역학(`multibody`)을 받는 길(ADR 0017 의 M-1 · M-2 · M-5) — **미리 보기는 기구를
+보이고, 작업은 Exudyn 으로(대조는 Mechanical 로) 건다.** 레시피 · 솔버 짝이 안 맞으면 만들기
+전에 까닭으로 막는다(SIMULATIONS-47).
 
 전에는 미리 보기가 `multibody` 를 모달로 폈다 — 진자가 조인트 · 구동 · 이력이 다 사라진 「구속
 없는 강체 모달」 로 보였다(2026-12-18). 픽스처는 CompCore v0.37.0 의 「동역학_*」 셋이다.
@@ -21,7 +21,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
-from app.core.spec import NOT_YET
 from app.shared.errors import code
 from tests.api.conftest import Signed
 
@@ -261,10 +260,19 @@ def test_다물체_작업을_만들고_솔버_짝이_틀리면_까닭으로_막�
         " \u2018exudyn\u2019 을 고르십시오."
     )
     assert calculix["details"]["solvers"] == ["exudyn", "ansys"]
-    # Mechanical 대조는 아직이다(M-5) — 스펙은 받지만 만들기가 막는다.
-    ansys = refused({"recipe": "multibody", "solver": "ansys", "case": "흔들기"})
-    assert ansys["code"] == code("SIMULATIONS", 47)
-    assert ansys["message"] == NOT_YET[("multibody", "ansys")]
+    # Mechanical 대조(M-5)는 걸린다 — Ansys 워커가 집는다(시험은 가짜 실행기라 끝까지 돈다).
+    compared = _create(
+        client, member, {"recipe": "multibody", "solver": "ansys", "case": "흔들기"}, topology
+    )
+    assert compared.status_code == 201, compared.text
+    job = compared.json()
+    assert (job["recipe"], job["spec"]["solver"], job["status"]) == (
+        "multibody",
+        "ansys",
+        "done",
+    )
+    result = client.get(f"/api/simulations/{job['id']}/result", headers=member.headers).json()
+    assert (result["recipe"], result["solver"]) == ("multibody", "ansys")
     # 구조 해석을 Exudyn 으로 — 레시피가 사슬과 달라도 솔버의 까닭이 먼저다.
     exudyn = refused({"recipe": "modal", "solver": "exudyn"})
     assert exudyn["code"] == code("SIMULATIONS", 47)
@@ -327,10 +335,57 @@ def test_DOE_가져오기도_솔버_짝이_틀리면_만들기_전에_막는다(
         "/api/simulations/doe/import",
         json={
             "path": str(PENDULUM),
-            "spec": {"recipe": "multibody", "solver": "ansys"},
+            "spec": {"recipe": "multibody", "solver": "calculix"},
             "workspace_slug": member.workspace,
         },
         headers=member.headers,
     )
     assert refused.status_code == 400, refused.text
     assert refused.json()["error"]["code"] == code("SIMULATIONS", 47)
+
+
+def _imported_solvers(
+    client: TestClient, member: Signed, folder: Path, spec: dict[str, Any]
+) -> list[str]:
+    imported = client.post(
+        "/api/simulations/doe/import",
+        json={"path": str(folder), "spec": spec, "workspace_slug": member.workspace},
+        headers=member.headers,
+    )
+    assert imported.status_code == 201, imported.text
+    body = imported.json()
+    assert body["skipped"] == []
+    jobs = [
+        client.get(f"/api/simulations/{one}", headers=member.headers).json()
+        for one in body["created"]
+    ]
+    assert all(job["recipe"] == "multibody" for job in jobs)
+    return [job["spec"]["solver"] for job in jobs]
+
+
+def test_DOE_의_Mechanical_대조는_다물체로_고를_때만_건다(
+    client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**고른 솔버는 고른 레시피 갈래(구조 해석 · 다물체)의 것이다.** 다물체로 `ansys` 를
+    고르면 Mechanical 대조로 건다(M-5). 구조 해석으로 `ansys` 를 고른 가져오기의 다물체 사슬은
+    기본(Exudyn)으로 — 그 `ansys` 는 구조 해석의 솔버라, 다물체를 라이선스 하나로 몇 분씩 푸는
+    대조로 바꾸지 않는다. 사슬이 대상 솔버를 적었으면 그것이 먼저다."""
+    folder = _fresh(PENDULUM, tmp_path, monkeypatch)
+    assert _imported_solvers(
+        client, member, folder, {"recipe": "multibody", "solver": "ansys"}
+    ) == ["ansys", "ansys"]
+
+    folder = _fresh(PENDULUM, tmp_path / "structural", monkeypatch)
+    structural = {"recipe": "modal", "solver": "ansys"}
+    assert _imported_solvers(client, member, folder, structural) == ["exudyn", "exudyn"]
+
+    # 사슬의 대상 솔버가 `ansys` 면 그대로(고른 솔버가 Exudyn 이어도).
+    folder = _fresh(PENDULUM, tmp_path / "aimed", monkeypatch)
+    point = folder / "points" / "p0002.json"
+    raw = json.loads(point.read_text(encoding="utf-8"))
+    raw["conditions"]["cases"][0]["target"]["solver"] = "ansys"
+    point.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert _imported_solvers(client, member, folder, {"recipe": "multibody"}) == [
+        "exudyn",
+        "ansys",
+    ]

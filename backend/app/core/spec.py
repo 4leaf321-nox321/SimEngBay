@@ -6,8 +6,8 @@ Mechanical 의 모든 기능을 노출하지 않는다. 오케스트레이터(�
 
 구조 해석 레시피는 넷이다 — `modal` · `static` · `harmonic` · `random`. 솔버도 둘이다
 (`ansys` · `calculix`) — 랜덤 진동은 두 솔버가 다르게 푼다(`RandomSpec`). 다섯째 `multibody`
-(다물체 동역학, `MultibodySpec`)는 솔버가 따로다(`exudyn` · 대조 `ansys`, ADR 0017) — 지금은
-`exudyn` 으로 푼다(M-2). Mechanical 대조는 아직 없다(M-5, `solver_problem`).
+(다물체 동역학, `MultibodySpec`)는 솔버가 따로다(`exudyn` · 대조 `ansys`, ADR 0017) — 기본은
+`exudyn`(M-2)이고, `ansys` 는 같은 덱을 Mechanical 로 풀어 대조한다(M-5).
 
 ## 단위
 
@@ -329,8 +329,8 @@ class MultibodySpec(BaseModel):
 
     **`exudyn` 으로 푼다**(M-2) — 모델링이 기구 덱(`mechanism.json`)을, 솔브가 시간
     이력(`histories.npz`)을, 추출이 `result.json` 을 남긴다(`app/core/multibody/`). `ansys`
-    (Mechanical 대조)는 스펙이 받지만 작업 만들기가 「아직」 으로 막는다(`solver_problem`,
-    M-5).
+    (Mechanical 대조, M-5)는 같은 덱으로 Mechanical 「과도 구조 해석 + 강체 + 조인트」 를
+    짓고 MAPDL 로 풀어 같은 꼴의 이력을 남긴다(`multibody/ansys_adapter.py`) — 추출은 같다.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -391,7 +391,7 @@ def parse_stored_spec(raw: object) -> AnySpec:
 
     **구조 해석에만 그렇다** — 다물체는 솔버 칸이 생긴 뒤에 왔고 저장할 때 늘 적는다
     (`services._stored_spec`). 칸이 없으면 기본(`exudyn`)으로 읽는다 — Ansys 로 채우면
-    Mechanical 대조(아직 없음)로 읽힌다.
+    Mechanical 대조로 읽혀 Ansys 워커가 집는다.
     """
     if (
         isinstance(raw, dict)
@@ -417,13 +417,9 @@ def solvers_of(recipe: str) -> tuple[str, ...]:
 
 
 #: 레시피 · 솔버 짝 중 스펙은 받지만 **아직 풀 길이 없는 것** — 까닭(작업 만들기 ·
-#: DOE 가져오기가 막는다). Mechanical 로 다물체를 대조하는 길은 M-5 다(ADR 0017).
-NOT_YET: dict[tuple[str, str], str] = {
-    ("multibody", "ansys"): (
-        "\u2018ansys\u2019(Mechanical 대조)로 다물체 동역학을 푸는 길은 아직 없습니다."
-        " \u2018exudyn\u2019 을 고르십시오."
-    ),
-}
+#: DOE 가져오기가 막는다). 지금은 없다 — 다물체의 Mechanical 대조(`ansys`)가 M-5 에서
+#: 열렸다(ADR 0017). 스펙에 솔버를 먼저 더하고 길을 나중에 붙일 때 다시 쓴다.
+NOT_YET: dict[tuple[str, str], str] = {}
 
 
 def solver_problem(recipe: str, solver: str | None) -> str:

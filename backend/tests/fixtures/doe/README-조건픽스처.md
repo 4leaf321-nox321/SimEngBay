@@ -788,7 +788,8 @@ gmsh · ccx, 점 파일 · STEP 을 그대로 `topology.json` · `input.step` �
   축은 반력에서 0)으로 맞췄다. 점 파일은 그대로다. 우리는 다물체를 **Exudyn 으로 풀고 Ansys Mechanical 로 대조한다**
   (ADR 0017) — Ansys Motion 은 쓰지 않는다. 조건은 `app/core/multibody/read.py` 가 읽고 Exudyn 1.14.6 이 푼다(M-2, 2026-12-18):
   - 미리 보기가 기구 줄(파트 질량 · 좌표계 · 조인트 · 구동 · 중력 · 이력)을 보이고, 작업 만들기 · DOE 가져오기는 Exudyn
-    으로 건다(다른 솔버를 고르면 SIMULATIONS-0047 — Mechanical 대조는 아직). M-1 에는 「풀 솔버가 아직 없습니다」 로 막았다.
+    으로 건다(CalculiX 를 고르면 SIMULATIONS-0047, `ansys` 는 Mechanical 대조 — M-5). M-1 에는 「풀 솔버가 아직
+    없습니다」 로 막았다.
   - 손셈의 입력(①의 m · d · I_O → T, ②의 r · l → 피스톤 자리, ③의 T_O,xz → 모멘트)을 **읽은 기구에서** 다시 셈해 위 값과
     견준다(`tests/unit/test_multibody_read.py`) — 단위(t · mm → kg · m)와 곱관성의 부호가 읽기에서 틀리지 않았는지 본다.
   - **풀어서 판정한다**(`tests/multibody/test_exudyn.py`, `-m multibody` — Exudyn 이 있어야 돈다): ① 주기 +0.0178 % ·
@@ -796,6 +797,10 @@ gmsh · ccx, 점 파일 · STEP 을 그대로 `topology.json` · `input.step` �
     되풀이 0.0001 % · 0.0003 % · τω = d(운동에너지)/dt 0.016 % · 0.015 %, ③ 반력 M 0.0017 % · F 0.0022 %. ② 의 면 밖 반력
     성분(중복 구속 셋)은 결과의 `undetermined` 에 적고 판정에 쓰지 않는다. 음성 대조로 ③ 의 Ixz 부호를 뒤집으면 M 이
     63 % 어긋나고, ② 를 수치 감쇠 없이(ρ∞ = 1) 풀면 토크 되풀이가 66 % 어긋난다.
+  - **Mechanical 로도 판정한다**(`tests/ansys/test_multibody_ansys.py`, `-m ansys` — M-5, 2025 R2 Student · HHT-α
+    ρ∞ 0.8): ① 주기 +0.0176 % · +0.0178 %, ② 피스톤 6.2e-5 % · 5.2e-5 % · 토크 되풀이 0.0001 % · 0.0000 %, ③ M 0.076 % ·
+    F 0.0025 %. 같은 덱의 Exudyn 곡선과 가장 큰 차이는 ① 1.40 % · 1.77 %(MAPDL 의 진폭 감쇠 — 주기당 약 0.3 %),
+    ② 0.47 %, ③ 0.54 %. ② 는 「크랭크 핀」 의 힘 Z · 모멘트 X · Y 를 풀어 짓는다(ADR 0017 결정 14).
 
 - **2026-11-28 — ② 비선형 정적 픽스처 여덟**(CompCore v0.34.0 `f603f81` · v0.35.0 `4f85f7a`, `fixtures/simengbay` 트리
   `cfa6766` — 폴더마다 트리 해시가 같다, 위 「② 비선형 정적 픽스처」 · 「② 소성 픽스처」). 두 솔버 모두 손셈과 맞는다

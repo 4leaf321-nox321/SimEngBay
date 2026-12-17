@@ -261,7 +261,8 @@ def test_하중_칸은_읽는_칸만_싣는다(recipe: str) -> None:
 def test_솔버와_해석은_작업_스펙과_같은_이름이다() -> None:
     """구조 해석은 두 솔버 · 네 해석, 다물체 동역학은 `MULTIBODY_SOLVERS` 의 솔버마다 한
     해석이다. 다물체를 싣는 솔버 = 작업 스펙이 받고 **풀 길이가 있는** 솔버(`NOT_YET` 밖) —
-    Mechanical 대조(M-5)가 `NOT_YET` 에서 빠지면 표에도 한 줄을 더해야 이 시험이 지난다."""
+    솔버가 `NOT_YET` 에서 빠지면 표에도 한 줄을 더해야 이 시험이 지난다(Mechanical 대조가
+    M-5 에서 그랬다)."""
     literal = typing.get_args(ModalSpec.model_fields["solver"].annotation)
     assert set(capabilities.STRUCTURAL_SOLVERS) == set(literal)
     assert set(capabilities.SOLVERS) == set(services.SOLVERS)
@@ -273,7 +274,8 @@ def test_솔버와_해석은_작업_스펙과_같은_이름이다() -> None:
         if (capabilities.MULTIBODY, one) not in NOT_YET
     }
     assert set(capabilities.MULTIBODY_SOLVERS) == runnable
-    assert "exudyn" in runnable  # 기본 해석기(결정 1) — Mechanical 은 M-5 가 더한다
+    # 기본 해석기(결정 1)와 Mechanical 대조(M-5) — 둘 다 다물체 장을 싣는다.
+    assert {"exudyn", "ansys"} <= runnable
     for solver in capabilities.SOLVERS:
         shown = capabilities.analyses(solver)
         structural = solver in capabilities.STRUCTURAL_SOLVERS

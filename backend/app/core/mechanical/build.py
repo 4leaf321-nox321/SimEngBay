@@ -33,7 +33,7 @@ from app.core import touching as touch
 from app.core.bodies import BodyRecord, match_bodies, place_settings, without
 from app.core.harmonic import HarmonicPlan, harmonic_plan
 from app.core.modes import search as mode_search
-from app.core.multibody.read import ANSYS_LATER
+from app.core.multibody.read import NOT_STRUCTURAL
 from app.core.regions import FaceRecord, match_regions
 from app.core.spec import (
     RIGID_BODY_MODES,
@@ -100,10 +100,10 @@ def build(
 
     프로세스당 임베디드 App 은 하나다 — 워커가 한 번에 작업 하나만 돌리는 이유이기도 하다.
     """
-    if isinstance(spec, MultibodySpec):  # 서비스가 만들기 전에 막는다
-        # Mechanical 로 다물체를 대조하는 길은 M-5 다(ADR 0017) — 속성 오류 대신 까닭으로
-        # 멈춘다.
-        raise StageFailure("internal", ANSYS_LATER)
+    if isinstance(spec, MultibodySpec):  # `run._multibody` 가 먼저 가른다
+        # Mechanical 로 다물체를 대조하는 길은 따로다(`multibody/ansys_adapter.py`, ADR 0017
+        # 의 M-5) — 속성 오류 대신 까닭으로 멈춘다.
+        raise StageFailure("internal", NOT_STRUCTURAL)
     step = workdir / input_name
     if not step.is_file() or step.stat().st_size == 0:
         raise StageFailure("geometry_import", f"입력 형상이 없습니다: {input_name}")

@@ -9,7 +9,8 @@
 - 솔브 — 덱을 Exudyn 으로 지어 풀고 이력(`histories.npz`)을 남긴다.
 
 Exudyn 은 둘 다 **자식 프로세스**에서 부른다(`exudyn_adapter.run_child` — 네이티브가
-죽어도 단계는 까닭을 적는다).
+죽어도 단계는 까닭을 적는다). 솔버 `ansys`(Mechanical 대조, M-5)의 모델링 · 솔브는
+`ansys_adapter.py` 다 — 같은 덱(`make_deck`)에서 출발한다(`run._multibody` 가 가른다).
 """
 
 from __future__ import annotations

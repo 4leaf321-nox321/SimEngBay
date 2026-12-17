@@ -6,8 +6,8 @@
  *
  * 네이티브 `<select>` 다 — 고를 것이 둘이고, 시험이 `selectOptions` 로 바로 고를 수 있다.
  *
- * **다물체 동역학은 고를 것이 다르다**(ADR 0017) — Exudyn 이 풀고, Mechanical 대조는 아직이라
- * 보이기만 하고 막는다(서버도 만들 때 막는다 — SIMULATIONS-0047).
+ * **다물체 동역학은 고를 것이 다르다**(ADR 0017) — Exudyn 이 풀고(기본), Ansys Mechanical 은 같은
+ * 기구를 풀어 대조한다(M-5 — 라이선스 PC 의 Ansys 워커가 집는다).
  *
  * ## 집을 워커가 없으면 말한다
  *
@@ -29,7 +29,7 @@ interface Props {
   id: string
   value: Solver
   onChange: (next: Solver) => void
-  /** 다물체 동역학의 점 — Exudyn 과 「아직」 인 Mechanical 대조만 보인다. */
+  /** 다물체 동역학의 점 — Exudyn 과 Mechanical 대조만 보인다. */
   mechanism?: boolean
 }
 
@@ -65,9 +65,7 @@ export function SolverSelect({ id, value, onChange, mechanism = false }: Props) 
         {mechanism ? (
           <>
             <option value="exudyn">Exudyn (다물체 · 서버에서 바로)</option>
-            <option value="ansys" disabled>
-              Ansys Mechanical 대조 — 아직
-            </option>
+            <option value="ansys">Ansys Mechanical 대조 (라이선스 PC)</option>
           </>
         ) : (
           <>
@@ -78,7 +76,9 @@ export function SolverSelect({ id, value, onChange, mechanism = false }: Props) 
       </select>
       <p className="text-muted-foreground text-xs">
         {mechanism
-          ? '오픈소스 다물체 해석기로 서버에서 바로 풉니다. 메시 · 물성 없이 CAD 가 보낸 질량 · 관성 · 조인트 · 구동으로 풉니다.'
+          ? value === 'ansys'
+            ? '같은 기구를 Ansys Mechanical(과도 구조 해석 · 강체 · 조인트)로 풀어 Exudyn 과 대조합니다. 라이선스가 있는 PC 에서 한 점에 몇 분씩 풉니다.'
+            : '오픈소스 다물체 해석기로 서버에서 바로 풉니다. 메시 · 물성 없이 CAD 가 보낸 질량 · 관성 · 조인트 · 구동으로 풉니다.'
           : value === 'ansys'
             ? '라이선스가 있는 PC 에서 실행합니다. 조건을 가장 많이 반영합니다.'
             : '라이선스 없이 서버에서 바로 실행하고 여러 건을 동시에 처리합니다. 요소 크기가 필요하고, 반영하지 못하는 조건은 까닭과 함께 거절합니다.'}

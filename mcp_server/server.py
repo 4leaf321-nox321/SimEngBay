@@ -871,8 +871,9 @@ async def jobs_create(
       또는 `path`(`folder_find` · `folder_browse` 가 준 이 서버의 경로). CompCore 가 준 Windows
       경로를 `path` 로 넘겨도 그 꼬리의 id 로 찾는다. 답의 `folder` 가 실제로 건 폴더다.
     - `spec`: `recipe_schema` 대로의 스펙(dict). 모든 점에 같은 스펙이다. CAD 의 다물체
-      케이스는 스펙이 무엇이든 그 레시피와 받는 솔버로 좁혀 이 서버에서 푼다(대개
-      `{"recipe": "multibody", "solver": "exudyn"}`, 기구는 점 파일이 정한다).
+      케이스는 스펙이 무엇이든 그 레시피와 받는 솔버로 좁혀 건다(대개
+      `{"recipe": "multibody", "solver": "exudyn"}` — Mechanical 대조는 `"solver": "ansys"`,
+      기구는 점 파일이 정한다).
     - `numbers`: 고른 설계점 번호. 비우면 걸 수 있는 전부(설계 하나면 그 하나).
     - `name`: 작업 이름 — 비우면 폴더 이름 · 「폴더 pNNNN (변수 값)」.
     - `workspace_slug`: 작업의 부서 꼬리표 — 비우면 화면처럼 내 대표 부서(없으면 첫 소속).

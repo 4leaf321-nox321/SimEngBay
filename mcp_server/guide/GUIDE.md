@@ -26,7 +26,9 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 
 **다물체 동역학(`multibody`)은 `exudyn`(오픈소스 다물체 해석기)으로 푼다.** 메시 · 물성 · 구속이 없고,
 파트의 질량 · 관성, 조인트, 구동, 중력, 남길 이력은 모두 CAD 의 점 파일이 정한다. CalculiX 는 조인트 ·
-구동이 없어 다물체를 풀지 않는다. 다물체를 받는 솔버는 `capabilities` 의 `multibody` 장이 말한다.
+구동이 없어 다물체를 풀지 않는다. `ansys` 는 같은 기구를 Ansys Mechanical(과도 구조 해석 · 강체 · 조인트)로 풀어
+대조한다 — 라이선스 PC 에서 한 점에 몇 분, 한 번에 하나다. 다물체를 받는 솔버는 `capabilities` 의 `multibody` 장이
+말한다.
 
 ## CompCore 와 어떻게 이어지나
 
@@ -96,7 +98,7 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 | 칸 | 기본 | 언제 바꾸나 |
 | --- | --- | --- |
 | `recipe` | (필수) | `modal` · `static` · `harmonic` · `random` · `multibody`(아래 「다물체 동역학 걸기」) |
-| `solver` | `calculix`(다물체는 `exudyn`) | 조건이 CalculiX 에서 거절되면 `ansys` |
+| `solver` | `calculix`(다물체는 `exudyn`, 대조는 `ansys`) | 조건이 CalculiX 에서 거절되면 `ansys` |
 | `mesh.element_size_mm` | CAD 값(「전체」 메시 힌트, 없으면 CompCore 의 제안값) | **비워 둔다** — 사람이 크기를 정해 달라고 할 때만. 주면 CAD 의 전역 크기를 덮는다(파트 · 면 크기는 CAD 그대로) |
 | `mesh.order` | `quadratic` | 거의 안 바꾼다 |
 | `modes` | CAD 값(없으면 10) | 모달 · 조화 · 랜덤 — 볼 탄성 모드 수(조화 · 랜덤은 모드 중첩에 쓸 수)(강체 6개는 따로 찾는다). DOE 는 **비교하는 6개보다 넉넉히**(10 권장) — 6개 이하면 치수에 따라 모드가 밀려나 비교 선이 끊긴다 |
@@ -112,12 +114,15 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 
 - **CAD 의 다물체 케이스로만 온다**(판 2 의 `cases`). 다물체 케이스는 사슬에 들지 않아 케이스 하나가
   작업 하나다.
-- 스펙은 `{"recipe": "multibody", "solver": "exudyn"}` 이면 된다. 메시 · 물성 · 구속 칸이 없다. 파트의
+- 스펙은 `{"recipe": "multibody", "solver": "exudyn"}` 이면 된다(Mechanical 대조는 `"solver": "ansys"`). 메시 ·
+  물성 · 구속 칸이 없다. 파트의
   질량 · 관성, 조인트, 구동, 중력, 남길 이력, 종료 시간 · 결과 저장 횟수는 모두 점 파일이 정한다
   (바꾸려면 CAD 에서 고쳐 다시 내보낸다). 폴더를 가져올 때 구조 해석 스펙을 주어도 다물체 케이스는
-  그 레시피 · 받는 솔버로 좁혀 건다(메시 칸 · STE 는 버린다).
-- 이 서버에서만 푼다(`solve_on` 은 `local`. STE 는 CalculiX 솔브만이다). `recipe_schema` 의 `solvers` 에서
-  `exudyn` 을 집을 워커가 있나 본다.
+  그 레시피 · 받는 솔버로 좁혀 건다(메시 칸 · STE 는 버린다). 구조 해석으로 `ansys` 를 골라도 다물체는
+  `exudyn` 이다 — Mechanical 대조는 다물체 스펙으로 고르거나 CAD 의 사슬이 `ansys` 를 적을 때만 건다.
+- `solve_on` 은 `local` 이다(STE 는 CalculiX 솔브만이다). `exudyn` 은 이 서버가 몇 초에서 몇 분에 풀고, `ansys` 는
+  Ansys 워커(라이선스 PC)가 한 점에 몇 분씩 하나씩 푼다. `recipe_schema` 의 `solvers` 에서 그 솔버를 집을 워커가
+  있나 본다.
 - 걸기 전에 `folder_preview(…, number=N)` 의 `conditions.lines` 를 본다. 기구가 줄로 펴진다(해석 설정 ·
   파트 · 좌표계 · 조인트 · 구동 · 하중 · 이력). 받지 않는 조인트 · 구동 · 하중은 `refused` 라 작업을
   만들 때 막힌다. 까닭 칸의 「주의」(바닥과 이어지지 않은 파트 · 출발 충격)는 막지 않는 알림이니
@@ -196,7 +201,7 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 
 다물체 케이스는 구조 조건(구속 · 접촉 · 면 그룹 · 측정점)을 쓰지 않는다. 기구를 다섯 묶음(조인트 ·
 힘 요소 · 구동 · 바디 하중 · 이력)과 중력으로 보내고, 받는 것의 정본은 `capabilities(solver="exudyn")`
-의 `multibody` 장이다(묶음마다 받는 종류, `fields.<묶음>` 이 읽는 칸). 지금 받는 것:
+(대조는 `solver="ansys"`)의 `multibody` 장이다(묶음마다 받는 종류, `fields.<묶음>` 이 읽는 칸). 지금 받는 것:
 
 | 묶음 | 받는 것 | 그 밖 |
 | --- | --- | --- |
@@ -316,7 +321,10 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
   최대 시간 간격을 의심한다), `constraint_residual` 풀이 뒤
   조인트의 두 틀이 가장 많이 벌어진 조인트와 그 거리(길이 단위) · 각(rad). 벌어짐이 문턱(1 µm ·
   1 µrad)을 넘으면 작업이 `mechanism_invalid` 로 멈추므로, 끝난 작업에서는 0 근처다.
-- Mechanical 로 푼 결과는 0 s 의 반력 · 가속도를 모를 수 있다(그 시각이 `null`).
+- Mechanical 로 푼 결과(`ansys`)는 0 s 의 반력 · 구동 토크 · 가속도가 `null` 이다(MAPDL 은 0 s 를 풀지 않는다).
+  중복 구속이 있으면 Mechanical 은 그 성분을 풀어 짓고 `checks.released` 에 적는다(그 성분은 0 이고
+  `undetermined` 에 든다). 같은 기구의 Exudyn 결과와 몇 % 안에서 같다 — 수치 감쇠 방식이 달라 긴 자유 진동은
+  Mechanical 쪽 진폭이 주기당 약 0.3 % 더 준다(최대 시간 간격 1 ms 일 때).
 
 ### 그 밖
 

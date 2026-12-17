@@ -427,12 +427,13 @@ def test_구조_해석의_점에_조인트가_차_있으면_막는다() -> None:
     )
 
 
-# --- 구조 해석의 길은 다물체를 까닭으로 멈춘다(M-2 부터 다물체는 Exudyn 의 길로 간다) ------
+# --- 구조 해석의 길은 다물체를 까닭으로 멈춘다(다물체는 제 길 — Exudyn · Mechanical 대조) --
 
 
 def test_구조_해석의_모델링은_다물체_스펙을_까닭으로_멈춘다(tmp_path: Path) -> None:
-    """서비스가 만들기 전에 막지만(SIMULATIONS-47), 손으로 단계를 불러도 같은 말을 한다 —
-    속성 오류(`spec.mesh`)로 죽지 않는다."""
+    """서비스가 만들기 전에 막고(CalculiX, SIMULATIONS-47) 실행이 다물체의 길로 먼저
+    가르지만(`run._multibody` — Mechanical 대조는 `ansys_adapter`), 손으로 구조 해석의 단계를
+    불러도 까닭을 말한다 — 속성 오류(`spec.mesh`)로 죽지 않는다."""
     from app.core.calculix import build as calculix_build
     from app.core.mechanical import build as mechanical_build
     from app.core.spec import MultibodySpec, parse_spec
@@ -444,7 +445,7 @@ def test_구조_해석의_모델링은_다물체_스펙을_까닭으로_멈춘�
     (tmp_path / "input.step").write_text("ISO-10303-21;", encoding="utf-8")
     calls: list[tuple[Callable[[], object], str]] = [
         (lambda: calculix_build(spec, tmp_path), multibody.NOT_CALCULIX),
-        (lambda: mechanical_build(spec, tmp_path), multibody.ANSYS_LATER),
+        (lambda: mechanical_build(spec, tmp_path), multibody.NOT_STRUCTURAL),
     ]
     for call, said in calls:
         with pytest.raises(StageFailure) as caught:

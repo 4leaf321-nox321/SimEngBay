@@ -4,7 +4,8 @@
 기본 해석기는 Exudyn(솔버 이름 `exudyn`), 대조는 Ansys Mechanical 「과도 구조 해석 +
 조인트」. CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다.
 
-지금(M-1) 있는 것은 **조건 읽기 · 검사**(`read.py`)뿐이다 — 미리 보기가 기구 줄을 보이고,
-받지 않는 칸 · 종류는 까닭과 함께 막는다. 기구 덱 · Exudyn 어댑터 · 단계는 M-2 에서 이
-꾸러미에 붙는다.
+조건 읽기 · 검사(`read.py`, M-1) → 기구 덱(`deck.py` · `build.py`) → 풀이(Exudyn 은
+`exudyn_adapter.py`, M-2 · Mechanical 대조는 `ansys_adapter.py` · `ansys_map.py`, M-5) → 같은
+꼴의 시간 이력(`histories.py`) → 점검 · 추출(`checks.py` · `extract.py`). 덱 · 이력 · 추출이
+솔버 중립이라 두 솔버가 같은 덱을 풀고 같은 `result.json` 을 남긴다.
 """

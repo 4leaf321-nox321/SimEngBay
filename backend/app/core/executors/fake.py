@@ -527,7 +527,8 @@ def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
     made = deck_io.load(ctx.workdir)
     path = ctx.workdir / history_io.HISTORIES_NAME
     meta = {
-        "solver": "exudyn",
+        # 스펙의 솔버 그대로 — Mechanical 대조(`ansys`)로 건 작업도 결과의 솔버가 맞게.
+        "solver": spec.solver,
         "solver_version": "fake",
         "spectral_radius": 0.8,
         "steps": int(made["time"]["steps"]),
@@ -551,10 +552,4 @@ def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
 def _freedom(made: dict[str, Any]) -> dict[str, int]:
     from app.core.multibody import checks as mechanism_checks
 
-    redundant, _ = mechanism_checks.undetermined(made)
-    held = sum(len(mechanism_checks.held(one)) for one in made["joints"])
-    return {
-        "dof": 6 * len(made["bodies"]) - held + redundant,
-        "redundant": redundant,
-        "constraints": held,
-    }
+    return mechanism_checks.freedom(made)

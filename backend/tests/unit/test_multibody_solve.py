@@ -28,6 +28,7 @@ from app.core.multibody import exudyn_adapter
 from app.core.multibody import histories as history_io
 from app.core.multibody.read import read
 from app.core.spec import (
+    NOT_YET,
     MultibodySpec,
     choices_of,
     parse_spec,
@@ -243,20 +244,18 @@ def test_레시피와_솔버의_짝이_안_맞으면_까닭을_말한다() -> No
     assert solver_problem("multibody", "exudyn") == ""
     assert solver_problem("multibody", None) == ""
     assert solver_problem("modal", "calculix") == ""
+    # Mechanical 대조(M-5)가 열렸다 — 다물체를 `ansys` 로 걸 수 있다(Ansys 워커가 집는다).
+    assert solver_problem("multibody", "ansys") == ""
+    assert NOT_YET == {}
     calculix = solver_problem("multibody", "calculix")
     # 칸 이름표는 작은 꺾쇠 따옴표 — CompCore 의 문구 규칙.
     assert calculix == (
         "\u2018calculix\u2019 는 다물체 동역학을 풀지 않습니다."
         " \u2018exudyn\u2019 을 고르십시오."
     )
-    assert "아직" in solver_problem("multibody", "ansys")
     assert "다물체 동역학만" in solver_problem("static", "exudyn")
     # CompCore 에 보이는 문장 — 줄표를 쓰지 않는다.
-    for said in (
-        calculix,
-        solver_problem("multibody", "ansys"),
-        solver_problem("modal", "exudyn"),
-    ):
+    for said in (calculix, solver_problem("modal", "exudyn")):
         assert "—" not in said
 
 

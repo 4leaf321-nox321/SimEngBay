@@ -25,11 +25,11 @@ Ansys 빌드(`mechanical.build`), 물성(`materials`). 해석마다 갈리는 �
 
 ## 다물체 동역학(ADR 0017 M-3)
 
-다물체는 솔버 `exudyn` 의 장에 `multibody` 하나로 싣는다(`MULTIBODY_SOLVERS`). 받는 목록 ·
-읽는 칸은 다물체 조건 읽기(`multibody.read`)의 상수 그대로이고, 기구 다섯 묶음(`joints` ·
-`force_elements` · `drivers` · `body_loads` · `histories`)은 **다물체 장에만** 있다 — 구조
-해석의 장에 빈 목록으로 실으면 CompCore 는 「아무것도 받지 않음」 으로 읽는다(묶음이 없으면
-거르지 않는다, CompCore 와 정함).
+다물체는 솔버 `exudyn` · `ansys`(Mechanical 대조)의 장에 `multibody` 하나로 싣는다
+(`MULTIBODY_SOLVERS`). 받는 목록 · 읽는 칸은 다물체 조건 읽기(`multibody.read`)의 상수
+그대로이고, 기구 다섯 묶음(`joints` · `force_elements` · `drivers` · `body_loads` ·
+`histories`)은 **다물체 장에만** 있다 — 구조 해석의 장에 빈 목록으로 실으면 CompCore 는
+「아무것도 받지 않음」 으로 읽는다(묶음이 없으면 거르지 않는다, CompCore 와 정함).
 """
 
 from __future__ import annotations
@@ -49,10 +49,14 @@ from app.core.multibody import read as multibody_read
 #: 구조 해석(아래 `RECIPES`)을 받는 솔버.
 STRUCTURAL_SOLVERS = ("calculix", "ansys")
 #: 다물체 동역학을 받는 솔버 → 기구 다섯 묶음의 받는 종류(`multibody.read.GROUPS`). **한 줄을
-#: 더하면 그 솔버의 장에도 `multibody` 가 실린다** — Mechanical 대조(ADR 0017 M-5)는
-#: `"ansys": multibody_read.GROUPS` 한 줄이다. 작업 스펙이 받고(`spec.solvers_of`) 풀 길이가
-#: 있는(`spec.NOT_YET` 밖) 솔버와 같아야 한다 — 시험이 견준다.
-MULTIBODY_SOLVERS: dict[str, dict[str, tuple[str, ...]]] = {"exudyn": multibody_read.GROUPS}
+#: 더하면 그 솔버의 장에도 `multibody` 가 실린다**. Exudyn(기본)과 Mechanical 대조(ADR 0017
+#: 의 M-5)는 지금 받는 종류가 같다 — 조건 읽기가 하나다. 솔버마다 갈리면(M-4) 솔버 몫의
+#: 묶음을 준다. 작업 스펙이 받고(`spec.solvers_of`) 풀 길이가 있는(`spec.NOT_YET` 밖)
+#: 솔버와 같아야 한다 — 시험이 견준다.
+MULTIBODY_SOLVERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "exudyn": multibody_read.GROUPS,
+    "ansys": multibody_read.GROUPS,
+}
 #: 표를 내는 솔버 — 작업 스펙의 `solver` 값과 같은 이름이다.
 SOLVERS: tuple[str, ...] = (
     *STRUCTURAL_SOLVERS,

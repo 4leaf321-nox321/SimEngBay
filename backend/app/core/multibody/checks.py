@@ -48,9 +48,11 @@ def held(joint: dict[str, Any]) -> tuple[int, ...]:
     return DRIVEN_HELD if joint.get("driver") else HELD[joint["kind"]]
 
 
-def undetermined(deck: dict[str, Any]) -> tuple[int, dict[str, list[str]]]:
-    """(중복 구속 수, 조인트 → 하나로 정해지지 않는 성분). 구동이 걸린 회전 조인트의 Z 모멘트는
-    반력이 아니라 구동 토크라 목록에 `moment.z` 로 남는다(구동 이력이 그것을 본다)."""
+def equilibrium(deck: dict[str, Any]) -> tuple[np.ndarray, list[tuple[str, int]]]:
+    """처음 자세의 **평형 행렬**과 열의 주인 — 열이 조인트가 묶는 반력 성분 하나(조인트 이름,
+    성분 번호), 행이 바디마다 무게중심의 힘 3 · 모멘트 3 이다. 중복 구속 수는 열 수 - 계수,
+    영공간이 하나로 정해지지 않는 성분이다(`undetermined`). Mechanical 대조가 풀 성분을 고를
+    때도 이 행렬을 본다(`ansys_map.releases`)."""
     bodies = {one["name"]: index for index, one in enumerate(deck["bodies"])}
     centers = [np.asarray(one["center"], dtype=float) for one in deck["bodies"]]
     columns: list[np.ndarray] = []
@@ -74,8 +76,28 @@ def undetermined(deck: dict[str, Any]) -> tuple[int, dict[str, list[str]]]:
             columns.append(column)
             owners.append((joint["name"], component))
     if not columns:
+        return np.zeros((6 * len(bodies), 0)), owners
+    return np.column_stack(columns), owners
+
+
+def rank_of(matrix: np.ndarray, largest: float | None = None) -> int:
+    """행렬의 계수 — 특이값이 `largest`(비우면 이 행렬의 가장 큰 특이값) x `RANK_TOLERANCE`
+    를 넘는 수. 열 몇 개를 뺀 행렬을 견줄 때는 원래 행렬의 값을 준다(문턱이 같게)."""
+    if matrix.size == 0:
+        return 0
+    values = np.linalg.svd(matrix, compute_uv=False)
+    top = float(values[0]) if largest is None else largest
+    if top <= 0:
+        return 0
+    return int(np.sum(values > RANK_TOLERANCE * top))
+
+
+def undetermined(deck: dict[str, Any]) -> tuple[int, dict[str, list[str]]]:
+    """(중복 구속 수, 조인트 → 하나로 정해지지 않는 성분). 구동이 걸린 회전 조인트의 Z 모멘트는
+    반력이 아니라 구동 토크라 목록에 `moment.z` 로 남는다(구동 이력이 그것을 본다)."""
+    matrix, owners = equilibrium(deck)
+    if not owners:
         return 0, {}
-    matrix = np.column_stack(columns)
     _, values, right = np.linalg.svd(matrix)
     largest = values[0] if values.size else 0.0
     rank = int(np.sum(values > RANK_TOLERANCE * largest)) if largest > 0 else 0
@@ -85,6 +107,19 @@ def undetermined(deck: dict[str, Any]) -> tuple[int, dict[str, list[str]]]:
         if null.size and float(np.linalg.norm(null[row])) > 1e-6:
             out.setdefault(name, []).append(COMPONENTS[component])
     return matrix.shape[1] - rank, out
+
+
+def freedom(deck: dict[str, Any]) -> dict[str, int]:
+    """그뤼블러 셈 — 자유도(6 x 파트 - 묶은 성분 + 중복 구속) · 중복 구속 · 묶은 성분 수.
+    Exudyn 은 조립해서 같은 값을 낸다(`exudyn_adapter._freedom`). Mechanical 대조 · 가짜
+    실행기는 이것을 적는다."""
+    redundant, _ = undetermined(deck)
+    constraints = sum(len(held(one)) for one in deck["joints"])
+    return {
+        "dof": 6 * len(deck["bodies"]) - constraints + redundant,
+        "redundant": redundant,
+        "constraints": constraints,
+    }
 
 
 def kinetic_energy(deck: dict[str, Any], arrays: dict[str, Any]) -> np.ndarray:
@@ -123,11 +158,13 @@ def power_balance(deck: dict[str, Any], arrays: dict[str, Any]) -> float | None:
     supplied = np.sum(parts, axis=0) if parts else np.zeros_like(time)
     change = (energy[2:] - energy[:-2]) / (time[2:] - time[:-2])
     inner = np.arange(1, time.size - 1)
-    # 꺾인 점을 걸친 차분과, 그 뒤 승수가 가라앉는 동안(`SETTLE_STEPS`)은 뺀다.
+    # 꺾인 점을 걸친 차분과, 그 뒤 승수가 가라앉는 동안(`SETTLE_STEPS`)은 뺀다. 모르는 값(NaN —
+    # Mechanical 대조의 0 s 구동 토크, `ansys_map`)이 낀 줄도 뺀다.
     settle = SETTLE_STEPS * float(deck["time"]["step"])
     keep = np.array(
         [not any(time[i] - settle <= one <= time[i + 1] for one in breaks) for i in inner]
     )
+    keep &= np.isfinite(change) & np.isfinite(supplied[inner])
     if not keep.any():
         return None
     size = np.abs(np.asarray(parts)).sum(axis=0)[inner] if parts else np.zeros(inner.size)
@@ -138,10 +175,11 @@ def power_balance(deck: dict[str, Any], arrays: dict[str, Any]) -> float | None:
     return float(np.max(mismatch) / scale * 100.0)
 
 
-def _pose(
+def pose(
     deck: dict[str, Any], arrays: dict[str, Any], name: str
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(무게중심 (M,3), 회전 (M,3,3), 처음 무게중심 (3,)) — 바닥이면 제자리 · 단위 행렬."""
+    """(무게중심 (M,3), 회전 (M,3,3), 처음 무게중심 (3,)) — 바닥이면 제자리 · 단위 행렬.
+    Mechanical 대조가 조인트 모멘트를 base 쪽 점으로 옮길 때도 쓴다(`ansys_map`)."""
     count = len(arrays["time"])
     if deck_io.is_ground(name):
         return np.zeros((count, 3)), np.broadcast_to(np.eye(3), (count, 3, 3)), np.zeros(3)
@@ -164,8 +202,8 @@ def residual(deck: dict[str, Any], arrays: dict[str, Any]) -> dict[str, Any]:
     for joint in deck["joints"]:
         frame = np.asarray(joint["axes"], dtype=float).T  # 열이 x · y · z(전역)
         origin = np.asarray(joint["origin"], dtype=float)
-        base_at, base_turn, base_center = _pose(deck, arrays, joint["base"])
-        act_at, act_turn, act_center = _pose(deck, arrays, joint["action"])
+        base_at, base_turn, base_center = pose(deck, arrays, joint["base"])
+        act_at, act_turn, act_center = pose(deck, arrays, joint["action"])
         base_point = base_at + base_turn @ (origin - base_center)
         act_point = act_at + act_turn @ (origin - act_center)
         base_frame = base_turn @ frame

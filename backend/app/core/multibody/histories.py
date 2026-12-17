@@ -1,7 +1,9 @@
 """시간 이력 파일(`histories.npz`) — 풀이가 남기고 추출이 읽는 **솔버 중립 이력**(ADR 0017).
 
-풀이(`exudyn_adapter` — Mechanical 대조도 같은 꼴로 쓸 자리)가 출력 시각마다 값을 SI 로 적는다.
-솔버의 부호 · 틀은 여기 오기 전에 우리 약속으로 맞춘다(CompCore ADR 0014 의 12):
+풀이(`exudyn_adapter` · Mechanical 대조의 `ansys_map.to_histories`)가 출력 시각마다 값을 SI 로
+적는다. 솔버의 부호 · 틀은 여기 오기 전에 우리 약속으로 맞춘다(CompCore ADR 0014 의 12).
+**모르는 값은 NaN** 이다 — MAPDL 은 0 s 를 풀지 않아 Mechanical 대조의 0 s 반력 · 구동 토크 ·
+가속도가 그렇다(추출이 null 로 적는다):
 
     time                    (M,)    출력 시각 t = k · end / N
     body.<i>.position       (M, 3)  바디 i(덱 차례)의 무게중심, 전역

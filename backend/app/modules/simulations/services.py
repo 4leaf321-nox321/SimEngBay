@@ -1277,7 +1277,8 @@ def not_runnable(recipe: str) -> str:
 
 def _refuse_solver(spec_raw: dict[str, Any]) -> None:
     """**레시피 · 솔버 짝이 안 맞으면 만들기 전에 까닭으로 막는다**(SIMULATIONS-47) — 다물체를
-    `calculix` 로, 구조 해석을 `exudyn` 으로, 다물체를 `ansys`(Mechanical 대조, 아직)로.
+    `calculix` 로, 구조 해석을 `exudyn` 으로. 다물체를 `ansys` 로 거는 것은 Mechanical 대조다
+    (ADR 0017 의 M-5 — 막지 않는다, Ansys 워커가 집는다).
 
     스펙 검증(SIMULATIONS-1)도 막지만 그 말은 칸 이름과 허용 값의 나열이다. 모르는 솔버
     이름은 거기에 맡긴다(무엇이 되는지 그 말이 나열한다)."""
@@ -1308,8 +1309,11 @@ def _doe_cases(
     판 2 면 **사슬마다 하나**다. 레시피는 끝 케이스의 해석 종류로 정하고(다른 레시피의 칸은
     뺀다),
     대상 솔버가 적힌 사슬은 그 솔버로, 빈 사슬은 고른 솔버로 건다 — 한 번 가져오기에 솔버가
-    섞여도 된다(CompCore 와 정함). 모드 수를 안 줬으면 끝 케이스가 적은 값이다. 스펙에 `case`
-    가 있으면 그 사슬만 건다."""
+    섞여도 된다(CompCore 와 정함). **고른 솔버는 고른 레시피 갈래(구조 해석 · 다물체)의
+    것이다** — 구조 해석으로 `ansys` 를 고른 가져오기의 다물체 사슬은 Mechanical 대조가 아니라
+    그 레시피의 기본(Exudyn)으로 건다(대조는 다물체로 고르거나 사슬이 적을 때만, ADR 0017 의
+    M-5). 모드 수를 안 줬으면 끝 케이스가 적은 값이다. 스펙에 `case` 가 있으면 그 사슬만
+    건다."""
     if payload is None or not core_cases.is_cases(payload):
         return [("", spec_raw, payload, "")]
     found, broken = core_cases.chains(payload)
@@ -1328,9 +1332,9 @@ def _doe_cases(
             continue
         aimed = solver_problem(chain.kind, chain.solver)
         if aimed:
-            # **사슬이 적은 대상 솔버로는 못 푼다**(다물체를 calculix 로 · 다물체를 ansys 로 —
-            # 아직 · 모르는 이름) — 그 사슬만 까닭으로 건너뛴다. 스펙을 지으면 검증 오류가
-            # 가져오기 전체를 멈춘다(앞 점들은 이미 만들어졌다).
+            # **사슬이 적은 대상 솔버로는 못 푼다**(다물체를 calculix 로 · 모르는 이름) — 그
+            # 사슬만 까닭으로 건너뛴다. 스펙을 지으면 검증 오류가 가져오기 전체를 멈춘다(앞
+            # 점들은 이미 만들어졌다). 다물체를 ansys 로 적은 사슬은 Mechanical 대조로 건다.
             out.append((chain.name, spec_raw, None, f"케이스 「{chain.name}」: {aimed}"))
             continue
         raw = {key: value for key, value in spec_raw.items() if key in model.model_fields}
@@ -1338,10 +1342,13 @@ def _doe_cases(
         raw["case"] = chain.name
         if chain.solver:
             raw["solver"] = chain.solver
-        elif solver_problem(chain.kind, raw.get("solver")):
-            # **고른 솔버를 이 레시피가 못 받으면 그 레시피의 기본으로** — 구조 해석을
-            # CalculiX 로 고른 가져오기의 다물체 사슬은 Exudyn 으로 푼다. 한 번 가져오기에
-            # 솔버가 섞여도 된다(CompCore 와 정함).
+        elif (chain.kind == core_cases.MULTIBODY) != (
+            spec_raw.get("recipe") == core_cases.MULTIBODY
+        ) or solver_problem(chain.kind, raw.get("solver")):
+            # **고른 솔버가 다른 갈래의 것이거나 이 레시피가 못 받으면 그 레시피의 기본으로**
+            # — 구조 해석을 CalculiX · Ansys 로 고른 가져오기의 다물체 사슬은 Exudyn 으로
+            # 푼다(Ansys 로 고른 것을 Mechanical 대조로 바꾸지 않는다 — 대조는 라이선스 하나를
+            # 점마다 몇 분씩 쥔다). 한 번 가져오기에 솔버가 섞여도 된다(CompCore 와 정함).
             raw.pop("solver", None)
         if "solve_on" in raw and raw["solve_on"] not in choices_of(chain.kind, "solve_on"):
             # 풀 곳도 같다 — STE 는 CalculiX 솔브 하나라 다물체는 이 서버에서 푼다.

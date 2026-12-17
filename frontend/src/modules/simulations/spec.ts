@@ -148,7 +148,9 @@ export function buildSpec(input: SpecInput): Record<string, unknown> {
 /** 보내기 전에 막을 것 — 서버가 400 으로 답할 것을 미리 말한다. 없으면 `null`. */
 export function specProblem(input: SpecInput): string | null {
   if (input.recipe === 'multibody')
-    return input.solver === 'exudyn' ? null : '다물체 동역학은 Exudyn 으로 풉니다(Mechanical 대조는 아직입니다).'
+    return input.solver === 'exudyn' || input.solver === 'ansys'
+      ? null
+      : '다물체 동역학은 Exudyn 으로 풉니다(대조는 Ansys Mechanical).'
   if (input.recipe !== 'static' && !(Number(input.modes) >= 1)) return '모드 수는 1 이상입니다.'
   if (input.elementSize.trim() && !(Number(input.elementSize) > 0))
     return '요소 크기는 0 보다 커야 합니다.'

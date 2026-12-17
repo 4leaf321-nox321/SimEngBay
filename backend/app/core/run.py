@@ -65,7 +65,15 @@ def run_stage(
     # **다물체가 맨 앞이다**(ADR 0017) — 솔버도 단계의 내용도 구조 해석과 다르다(메시가 없고
     # 기구 덱 · 시간 이력이다). 형상 확인만 같은 것을 쓴다.
     if isinstance(spec, MultibodySpec):
-        return _multibody(stage, spec, workdir, input_name, timeout_seconds)
+        return _multibody(
+            stage,
+            spec,
+            workdir,
+            input_name,
+            timeout_seconds,
+            version=version,
+            ansys_root=ansys_root,
+        )
 
     if stage == "fetching":
         return _fetch(workdir, input_name)
@@ -170,15 +178,31 @@ _CHILD_MARGIN = 30
 
 
 def _multibody(
-    stage: Stage, spec: MultibodySpec, workdir: Path, input_name: str, timeout_seconds: int
+    stage: Stage,
+    spec: MultibodySpec,
+    workdir: Path,
+    input_name: str,
+    timeout_seconds: int,
+    *,
+    version: int,
+    ansys_root: Path | None,
 ) -> StageResult:
-    """다물체의 네 단계 — 모델링(기구 덱 + 조립) · 솔브(Exudyn) · 추출(`result.json`)."""
+    """다물체의 네 단계 — 모델링(기구 덱 + 조립) · 솔브(Exudyn) · 추출(`result.json`).
+    솔버 `ansys` 는 Mechanical 대조다(M-5) — 모델링 · 솔브만 다르고 추출은 같다."""
     if stage == "fetching":
         return _fetch(workdir, input_name)
-    if spec.solver != "exudyn":  # 서비스가 만들 때 막는다(Mechanical 대조는 M-5)
-        from app.core.multibody.read import ANSYS_LATER
+    if spec.solver == "ansys" and stage in ("modeling", "solving"):
+        from app.core.multibody import ansys_adapter
 
-        raise StageFailure("internal", ANSYS_LATER)
+        if stage == "modeling":
+            return ansys_adapter.build(spec, workdir, input_name=input_name, version=version)
+        return ansys_adapter.solve(
+            spec,
+            workdir,
+            version=version,
+            root=ansys_root,
+            timeout_seconds=timeout_seconds or 10800,
+        )
     limit = max(60, (timeout_seconds or 3600) - _CHILD_MARGIN)
     if stage == "modeling":
         from app.core.multibody.build import build as build_mechanism

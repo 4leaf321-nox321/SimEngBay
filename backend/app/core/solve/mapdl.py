@@ -297,12 +297,19 @@ def _diagnose(log: str, return_code: int, artifacts: list[ArtifactSpec]) -> Stag
 
 
 def _elapsed(log: str) -> float | None:
-    """`solve.out` 의 경과 시간. 못 찾으면 None — 없는 값을 0 으로 적지 않는다."""
-    for line in log.splitlines():
-        if "ELAPSED TIME" in line.upper():
-            for token in line.replace("=", " ").split():
-                try:
-                    return float(token)
-                except ValueError:
-                    continue
+    """`solve.out` 의 경과 시간 — 끝 머리의 「Elapsed Time (sec) =」. 못 찾으면 None — 없는
+    값을 0 으로 적지 않는다.
+
+    2025 R2 는 그 앞에 「Elapsed time spent obtaining a license : 1.2 seconds」 같은 나눔 줄을
+    먼저 적는다 — 처음 줄을 집으면 라이선스 받는 시간이 솔버 시간이 된다(실측: 19 s 가 1.2 s,
+    다물체 98 s 가 1.6 s). 끝 머리가 없으면 나눔 줄이 아닌 처음 줄을 본다."""
+    lines = [line for line in log.splitlines() if "ELAPSED TIME" in line.upper()]
+    banner = [line for line in lines if "ELAPSED TIME (SEC)" in line.upper()]
+    others = [line for line in lines if "SPENT" not in line.upper()]
+    for line in banner[-1:] or others:
+        for token in line.replace("=", " ").split():
+            try:
+                return float(token)
+            except ValueError:
+                continue
     return None

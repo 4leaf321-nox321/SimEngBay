@@ -181,6 +181,9 @@ const SUMMARY_LABELS: Record<string, string> = {
   energy_warning: '일률 경고',
   histories: '시간 이력',
   solver_version: '솔버 버전',
+  // Mechanical 대조(ADR 0017 의 M-5) — 중복 구속을 풀어 지은 성분, 형상에서 잰 질량 · 관성이 점 파일과 다를 때.
+  released: '풀어 지은 구속',
+  geometry_warning: '형상 질량 경고',
 }
 
 /** 작업 상세 맨 위에 띠로 보이는 요약 경고 — 단위가 어긋나면 결과 숫자 전체가 틀린다. */
@@ -206,6 +209,8 @@ const WIDE_SUMMARY = new Set([
   'result_warning',
   'mechanism_warnings',
   'energy_warning',
+  'released',
+  'geometry_warning',
 ])
 
 /** 요약 묶음 — 메시 · 모델 · 해석 · 실행. 모르는 열쇠는 「기타」 로. */
@@ -255,8 +260,10 @@ const SUMMARY_GROUPS: [string, string[]][] = [
       'drivers',
       'dof',
       'redundant',
+      'released',
       'constraints',
       'mechanism_warnings',
+      'geometry_warning',
       'unit_system',
       'input_bytes',
     ],

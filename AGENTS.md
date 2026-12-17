@@ -157,9 +157,11 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   같은 코드를 쓴다** — 그래서 교차 검증이 뜻을 가진다(`tests/opensolver`). 다물체 동역학은 세 번째
   솔버 `exudyn`(칸이 없으면 이것)으로 따로 간다(ADR 0017, `app/core/multibody/`) — 구조 해석 넷의 모델링 ·
   추출은 `StructuralSpec` 만 받는다. **레시피 · 솔버 짝은 `core/spec.py` 의 `choices_of` 가 정본이다** — 안
-  맞는 짝(다물체를 CalculiX 로 · 구조 해석을 Exudyn 으로 · 다물체를 Ansys 로 — Mechanical 대조는 아직)은
-  만들기 전에 까닭으로 막는다(SIMULATIONS-0047). DOE 는 그 사슬만 까닭을 달아 건너뛰고, 화면이 구조 해석의
-  스펙을 보내도 다물체 사슬은 그 레시피가 받는 솔버로 좁힌다(`services._doe_cases`).
+  맞는 짝(다물체를 CalculiX 로 · 구조 해석을 Exudyn 으로)은 만들기 전에 까닭으로 막는다(SIMULATIONS-0047).
+  다물체를 Ansys 로 거는 것은 Mechanical 대조다(ADR 0017 의 M-5 — Ansys 워커가 집는다). DOE 는 그 사슬만
+  까닭을 달아 건너뛰고, 화면이 구조 해석의 스펙을 보내도 다물체 사슬은 그 레시피가 받는 솔버로 좁힌다 —
+  **고른 솔버는 고른 레시피 갈래의 것이라** 구조 해석으로 고른 Ansys 가 다물체 사슬을 Mechanical 대조로 바꾸지
+  않는다(`services._doe_cases`, 사슬이 적은 대상 솔버는 그대로).
 - **gmsh · CalculiX 는 `import` 하지 않는다 — `subprocess` 로만 부른다.** 둘 다 GPL 이라 같은
   프로세스에 올리면 한 프로그램이 되고, 그러면 사외 납품 때 우리 코드까지 걸린다. 사내 사용만
   하는 지금은 의무가 없지만, **그때 아무것도 안 고치려면** 경계가 파일(`.geo` · `.msh` ·
@@ -478,7 +480,9 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   채운다. **부모는 종료 코드가 아니라 그 파일을 믿는다.**
 - **Ansys 가 필요한 시험은 표시를 단다**(`@pytest.mark.ansys`, `tests/ansys/`). 기본 실행에서
   빠진다 — 없는 것을 이유로 빨간 줄이 서면 사람은 곧 전체 결과를 안 읽는다. 돌리려면
-  `SIMULATION_EXECUTOR=windows-bridge WINDOWS_PYTHON=… .venv/bin/python -m pytest -m ansys`.
+  `ANSYS_TEST_EXECUTOR=windows-bridge ANSYS_TEST_PYTHON=… ANSYS_TEST_WORK_DIR=… .venv/bin/python -m pytest -m
+  ansys` — `SIMULATION_EXECUTOR` 이 아니다(`tests/conftest.py` 가 `fake` 로 못 박는다, `tests/ansys/test_pipeline.py`
+  머리말). 작업 폴더는 Windows 디스크로 — UNC(`\\wsl.localhost`)에서 풀면 MAPDL 이 네 배 느리다.
 - **워커의 파이썬 의존성은 `requirements-worker.txt` 다.** API 이미지에 PyMechanical · DPF 를
   넣지 않는다 — 수백 MB 가 늘고, Ansys 없는 기계(프론트 개발 · CI)에서 설치가 실패한다.
   **다물체(Exudyn)는 `requirements-multibody.txt` 다** — 이미지에는 들어 있고(`apptainer.def`), 개발 venv
@@ -586,7 +590,11 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   으로 한 번 조립해 자유도 · 중복 구속을 요약에 적는다 → 솔브가 `histories.npz` 를 남긴다 → 추출이 `result.json`
   과 점검(자유도 · 중복 구속 · 걸음 · 일률 균형 — 1 % 넘으면 경고 · 구속 잔차 — 넘으면 `mechanism_invalid`)을
   낸다. **Exudyn 은 어댑터 한 파일(`multibody/exudyn_adapter.py`)에서만, 함수 안에서 부른다**
-  (`test_boundaries`) — 덱 · 이력 · 점검 · 추출은 솔버 중립이라 Mechanical 대조가 같은 덱을 읽는다. 단계
+  (`test_boundaries`) — 덱 · 이력 · 점검 · 추출은 솔버 중립이라 Mechanical 대조가 같은 덱을 읽는다. **Mechanical
+  대조**(솔버 `ansys`, M-5)는 `multibody/ansys_adapter.py`(Ansys 를 부르는 쪽)와 `ansys_map.py`(대응 셈 — Ansys
+  없이 단위 시험)다: 같은 덱으로 강체 · 조인트를 짓고, 입력 파일의 질량 · 관성을 점 파일 값으로 고치고, 같은 ρ∞ 의
+  HHT-α(α_m = 0)로 풀어 POST26 CSV 를 같은 꼴의 이력으로 옮긴다. 중복 구속은 풀어 짓고(`releases` — 결과의
+  `checks.released`), MAPDL 이 풀지 않는 0 s 의 반력 · 구동 토크 · 가속도는 모름(null)이다. 단계
   자식은 `OPENBLAS_NUM_THREADS=1` 이고 **같은 덱이면 바이트까지 같은 결과**다. windows-bridge 도 Exudyn 은 이
   기계의 파이썬으로 푼다(`_here`). 판정 시험은 `tests/multibody/`(`-m multibody`) — 진자 주기 · 슬라이더 크랭크 ·
   회전축을 손 계산과 1 % 로 견주고, 음성 대조(ρ∞ = 1 · 관성 곱을 뒤집은 덱)가 그 문턱을 넘는 것까지 본다.

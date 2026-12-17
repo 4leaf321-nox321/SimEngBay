@@ -136,8 +136,12 @@ def build(mechanism: Mechanism, *, export_units: str) -> dict[str, Any]:
 
 
 def write(deck: dict[str, Any], workdir: Path) -> Path:
+    """줄 끝은 늘 LF — Mechanical 대조는 Windows 파이썬이 덱을 써서(windows-bridge) CRLF 가
+    되면 같은 점의 덱이 솔버마다 바이트가 달라진다(M-5 실측)."""
     path = workdir / DECK_NAME
-    path.write_text(json.dumps(deck, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(
+        json.dumps(deck, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n"
+    )
     return path
 
 

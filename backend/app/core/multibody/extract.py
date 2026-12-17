@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -67,13 +68,18 @@ class _Scale:
         self.inertia = mass * system.length_m**2
 
 
-def _series(values: Any, scale: float) -> list[float]:
+def _series(values: Any, scale: float) -> list[float | None]:
     # `+ 0.0` 은 -0.0 을 0.0 으로 편다 — 부호만 있는 0 이 `result.json` · CSV 에 「-0」 으로
-    # 남는다.
-    return [significant(float(one) / scale) + 0.0 for one in np.asarray(values, dtype=float)]
+    # 남는다. **모르는 값(NaN)은 null** 이다 — Mechanical 대조의 0 s 반력 · 구동 토크 ·
+    # 가속도(MAPDL 은 0 s 를 풀지 않는다, `ansys_map.to_histories`). JSON 에 NaN 을 쓰면 표준
+    # JSON 이 아니다.
+    return [
+        significant(float(one) / scale) + 0.0 if math.isfinite(one) else None
+        for one in np.asarray(values, dtype=float)
+    ]
 
 
-def _vector(values: Any, scale: float) -> dict[str, list[float]]:
+def _vector(values: Any, scale: float) -> dict[str, list[float | None]]:
     block = np.asarray(values, dtype=float)
     return {axis: _series(block[:, k], scale) for k, axis in enumerate(_AXES)}
 
@@ -92,7 +98,8 @@ def build_result(
     joints = {one["name"]: index for index, one in enumerate(deck["joints"])}
     drivers = {one["name"]: index for index, one in enumerate(deck["drivers"])}
     bodies = {one["name"]: index for index, one in enumerate(deck["bodies"])}
-    warnings = list(deck.get("warnings") or [])
+    # 덱의 경고(기구) 뒤에 풀이가 남긴 경고(Mechanical 대조의 질량 · 관성 견주기)를 잇는다.
+    warnings = [*(deck.get("warnings") or []), *(meta.get("warnings") or [])]
 
     out: list[dict[str, Any]] = []
     for number, history in enumerate(deck["histories"]):
@@ -207,8 +214,23 @@ def build_result(
                 "position": significant(gap / scale.length, 3),
                 "angle_rad": significant(tilt, 3),
             },
+            **_released(meta),
         },
         "warnings": warnings,
+    }
+
+
+def _released(meta: dict[str, Any]) -> dict[str, Any]:
+    """Mechanical 대조가 **풀어 준 구속 성분**(중복 구속, `ansys_map.releases`) —
+    `{"released": [{"joint": 이름, "components": ["moment.x", …]}]}`. Exudyn 은 풀지 않는다
+    (칸이 없다). 푼 성분은 하나로 정해지지 않는 성분이라 그 이력의 `undetermined` 에도 있다."""
+    released = meta.get("released")
+    if released is None:
+        return {}
+    return {
+        "released": [
+            {"joint": name, "components": list(found)} for name, found in released.items()
+        ]
     }
 
 

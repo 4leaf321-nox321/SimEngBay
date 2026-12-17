@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app import schema_version, version
 from app.config import get_settings
+from app.core.calculix import ste
 from app.database import engine, get_db
 from app.modules.accounts.models import User
 from app.modules.review import services as review_services
@@ -51,6 +52,7 @@ from app.modules.server.schemas import (
     RuntimeSettingIn,
     RuntimeSettingOut,
     ServerStatusOut,
+    SteCheckOut,
     TableCountOut,
     ToolCodeOut,
     ToolPathOut,
@@ -297,6 +299,51 @@ def clear_runtime_setting(
 ) -> RuntimeSettingOut:
     """서버 설정을 지운다 — 환경 · `.env` · 기본값으로 돌아간다."""
     return _setting_out(db, runtime.clear(db, user=user, key=key))
+
+
+@router.get("/ste-check", response_model=SteCheckOut)
+def ste_check(
+    _: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> SteCheckOut:
+    """**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로
+    닿나(`GET /api/health`) · 비밀이 맞나(`POST /api/auth/sso/verify`)를 본다. 사람 토큰을
+    받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`)."""
+    settings = get_settings()
+    base = runtime.effective(db)["ste_base_url"].value.strip().rstrip("/")
+    secret = settings.ste_sso_secret.strip()
+    client = settings.ste_sso_client.strip()
+    ca_bundle = settings.ste_ca_bundle.strip()
+    if not base:
+        return SteCheckOut(
+            base_url="",
+            client=client,
+            ca_bundle=ca_bundle,
+            reachable=None,
+            reach_note="STE 주소가 비어 있어 확인하지 않았습니다 — 「STE 주소」 를 "
+            "입력하세요.",
+            secret="missing" if not secret else "unknown",
+            secret_note=(
+                f".env 의 {ste.SECRET_ENV} 가 비어 있습니다."
+                if not secret
+                else "주소가 없어 확인하지 못했습니다."
+            ),
+        )
+    found = ste.check_connection(
+        ste.SteConfig(base_url=base, secret=secret, client=client, ca_bundle=ca_bundle)
+    )
+    return SteCheckOut(
+        base_url=base,
+        client=client,
+        ca_bundle=ca_bundle,
+        reachable=found.reachable,
+        reach_note=found.reach_note,
+        secret="missing" if not secret else found.secret,
+        secret_note=(
+            f".env 의 {ste.SECRET_ENV} 가 비어 있어 STE 를 선택할 수 없습니다."
+            if not secret
+            else found.secret_note
+        ),
+    )
 
 
 def _profile_out(db: Session) -> PlatformProfileOut:

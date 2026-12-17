@@ -171,6 +171,25 @@ class RuntimeSettingIn(BaseModel):
     value: str
 
 
+class SteCheckOut(BaseModel):
+    """서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 위임 비밀이
+    맞나(`POST /api/auth/sso/verify`)를 본다. 둘 다 STE 의 사람 · 토큰을 안 건드린다."""
+
+    base_url: str
+    """지금 쓰는 STE 주소(서버 설정 → `.env`). 비면 묻지 않는다."""
+    client: str
+    """`X-Heax-Client` — 이 설치가 STE 에 내미는 이름."""
+    ca_bundle: str
+    """STE 인증서를 믿을 CA 파일(`.env` 의 `STE_CA_BUNDLE`). 비면 기본 검증."""
+    reachable: bool | None
+    """닿나 — `None` 이면 주소가 없어 묻지 않았다."""
+    reach_note: str
+    secret: Literal["ok", "wrong", "off", "unknown", "missing"]
+    """위임 비밀 — `ok` 맞음 · `wrong` 틀림(401) · `off` STE 위임 꺼짐(404) · `unknown` 못
+    물음 · `missing` 이 서버의 `.env` 에 비밀이 없음."""
+    secret_note: str
+
+
 class PlatformProfileOut(BaseModel):
     """이 플랫폼의 자기소개 — **로그인 없이 읽힌다**(MCP 안내문의 첫머리 · `whoami`).
 

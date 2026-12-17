@@ -51,7 +51,7 @@ def _done(folder: Path, params: object) -> Outcome:
 
 @pytest.fixture(autouse=True)
 def fake(db: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeSte]:
-    made = FakeSte(secrets_by_client={CLIENT: "ste-secret"}, runner=_done, hold=True)
+    made = FakeSte(secret="ste-secret", runner=_done, hold=True)
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(made.handle))
     settings = get_settings()
     monkeypatch.setattr(settings, "jobs_inline", False)
@@ -194,6 +194,30 @@ def test_STE_설정이_지워졌으면_못_멈춘_까닭을_남긴다(
     solving = next(one for one in after.stages if one["name"] == "solving")
     assert "멈춘 것을 못 봤습니다" in solving["detail"]
     assert "STE 설정이 없어" in solving["ste_jobs"][0]["cancel_error"]
+
+
+def test_취소_창구가_없으면_까닭을_단계와_감사에_크게_남긴다(
+    client: TestClient, db: Session, member: Signed, fake: FakeSte
+) -> None:
+    """취소 경로는 짐작이다 — STE 가 404 · 405 면 60초를 기다리지 않고 곧바로 「취소하지 못함」
+    으로 적는다. 그 잡은 STE 에서 끝까지 돈다(사람이 STE 화면에서 멈춰야 한다)."""
+    simulation = _queue(client, db, member)
+    fake.cancel_status = 405
+    solver = _Stopped(StageCanceled("solving 단계에서 취소했습니다."))
+
+    services.execute(db, simulation, worker_id="me:1", executor=solver)
+
+    assert solver.job is not None and fake.jobs[solver.job].state == "RUNNING"
+    db.expire_all()
+    after = db.get(Simulation, simulation.id)
+    assert after is not None and after.status == "canceled"
+    solving = next(one for one in after.stages if one["name"] == "solving")
+    [job] = solving["ste_jobs"]
+    assert job["ste_state"] == ste.CANCEL_REQUESTED
+    assert "취소 창구가 없거나" in job["cancel_error"] and "405" in job["cancel_error"]
+    assert "취소하지 못해 멈춘 것을 못 봤습니다" in solving["detail"]
+    [audit] = _audits(db, simulation, services.STE_CANCEL)
+    assert "405" in (audit.changes or {})["cancel_error"]
 
 
 def test_끝까지_푼_STE_작업은_아무것도_취소하지_않는다(

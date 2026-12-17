@@ -376,6 +376,12 @@ describe('해석 작업 화면', () => {
             ste_jobs: [
               { ste_job_id: 'j0008', ste_state: 'CANCELLED', canceled_by: 'server', mem_gb: 2 },
               { ste_job_id: 'j0009', ste_state: 'CANCEL_REQUESTED', canceled_by: 'server' },
+              {
+                ste_job_id: '301e2c766da6',
+                ste_state: 'CANCEL_REQUESTED',
+                canceled_by: 'server',
+                cancel_error: 'STE 가 취소(POST /api/jobs/301e2c766da6/cancel)에 404 로 답했습니다',
+              },
               { ste_job_id: 'j0010', ste_state: 'COMPLETED', canceled_by: 'server', discarded: true },
               { ste_job_id: 'j0011', ste_state: 'COMPLETED', ccx_matches_local: false },
               { ste_job_id: 'j0012', ste_state: 'COMPLETED', ccx_matches_local: true },
@@ -389,6 +395,10 @@ describe('해석 작업 화면', () => {
     expect(await screen.findByText(/STE 잡 j0008 · CANCELLED · 이 서버가 취소함 · 대기/)).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0009 · 취소를 청함\(멈춘 것은 못 봄\) · 이 서버가 취소함/)).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0010 · COMPLETED · 이 서버가 취소함 · 결과 버림/)).toBeInTheDocument()
+    // 취소하지 못한 잡은 까닭과 함께 — STE 에서 계속 돌 수 있다.
+    expect(
+      screen.getByText(/STE 잡 301e2c766da6 · 취소를 청함\(멈춘 것은 못 봄\) · 이 서버가 취소함 · ⚠ 취소하지 못함: STE 가 취소\(POST/),
+    ).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0011 · COMPLETED · ⚠ ccx 지문이 이 서버와 다름/)).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0012 · COMPLETED · 대기/)).toBeInTheDocument()
   })

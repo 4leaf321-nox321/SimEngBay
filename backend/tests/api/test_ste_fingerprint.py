@@ -26,7 +26,7 @@ from app.core.calculix import ste
 from app.modules.simulations import services
 from app.modules.simulations.models import Simulation, SimulationWorker
 from tests.api.conftest import Signed
-from tests.fake_ste import CLIENT, FakeSte
+from tests.fake_ste import FakeSte
 
 MINE = "6adaabf5bf0382fc2bfd692b984320ed375dba777f7dc8297562f818043faa1b"
 OTHER = "0" * 63 + "1"
@@ -59,7 +59,7 @@ def _forget(db: Session) -> None:
 
 @pytest.fixture(autouse=True)
 def fake(db: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeSte]:
-    made = FakeSte(secrets_by_client={CLIENT: "ste-secret"})
+    made = FakeSte(secret="ste-secret")
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(made.handle))
     settings = get_settings()
     monkeypatch.setattr(settings, "jobs_inline", False)

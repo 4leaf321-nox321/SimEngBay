@@ -580,6 +580,12 @@ class Settings(BaseSettings):
     """같은 기계의 워커가 사람별 STE 토큰을 나눠 둘 폴더(0700, 파일 0600). 비우면
     `/dev/shm/<client>-ste-<uid>`(메모리) — STE 는 같은 사람 · 같은 client 의 직전 토큰을
     지우므로, 워커마다 따로 받으면 서로의 토큰을 죽인다."""
+    ste_ca_bundle: str = ""
+    """STE 인증서를 믿을 CA 파일(PEM, `STE_CA_BUNDLE`) — STE 포털 인증서가 사설 CA 일
+    때(cae00 포털은 자체서명이었다). 주면 **그 파일의 CA 만** 믿는다. 비우면 httpx 기본
+    검증(certifi 묶음 · `SSL_CERT_FILE`). 컨테이너 안에서 보이는 경로를 적는다
+    (`/data/filestore` 아래 등 — 이미지의 `/etc` 는 호스트 것이 아니다). 기계의 사실이라
+    화면이 아니라 `.env` 에 둔다."""
 
     work_dir: Path | None = None
     """작업 폴더의 뿌리. 비우면 `filestore_dir/simulations`. **windows-bridge 면 NTFS 쪽**

@@ -15,19 +15,29 @@ E-3. 메시 · 덱 쓰기 · 결과 뽑기는 그대로 이 서버에서 하고,
 토큰으로 하므로 「업로드 주인 = 제출자」(STE 가 강제한다, 다르면 404)가 저절로 맞는다. STE 잡
 인자 · 업로드 파일에는 어떤 자격도 넣지 않는다.
 
-## STE 계약 — 무엇을 확인했고 무엇이 짐작인가 (2026-11-24)
+## STE 계약 — 무엇을 확인했고 무엇이 짐작인가 (2026-11-24, 2026-12-18 다시 맞춤)
 
-STE 서버 소스는 공개 저장소에 없다. HWAXPortal(`ste_credential.py`, `docs/ste-cae00` ·
-`docs/ste-stepforge-1117`) · HWAXMcpGateway · SmartTwinCluster(`sso_delegate_api.py`)에서
-맞췄다.
+붙는 서버는 **SmartTwinExplorer**(24대 클러스터의 웹 · REST)다 — 같은 조직의 SmartTwinCluster
+(stcx 356대의 KooSlurm 대시보드, `/api/jobs/submit` 등)와 **다른 서버**라 그쪽 경로를 들이지
+않는다. STE 서버 소스는 공개 저장소에 없어, 운영 STE 에 붙어 돈 클라이언트 코드(HWAXPortal
+`ste_credential.py` · HWAXMcpGateway `gateway.py`)와 HWAXPortal 문서가 STE 소스를 인용한 곳
+(`docs/ste-cae00` · `docs/ste-stepforge-1117`)에서 맞췄다.
 
-- 확인: `POST /api/auth/sso`(머리 넷 → 200 `{access_token, expires_in}`, 403 계정 정지),
-  `POST /api/uploads` → `{id, ticket, expires_at}`, `PUT /api/uploads/{id}/{파일}`(주인 PAT 도
-  받는다), 결과 `GET /api/jobs/{id}/result/file/{파일}`, 오류 본문 `{"detail": …}`.
+- 확인: `POST /api/auth/sso`(머리 넷 → 200 `{access_token, expires_in}`, 401 비밀 틀림 ·
+  403 계정 정지 · 404 위임 꺼짐), `POST /api/auth/sso/verify`(204 맞음 · 401 틀림 · 404
+  꺼짐 — 사람 · 토큰을 안 건드린다), `GET /api/auth/me`, `GET /api/health`(인증 없음),
+  `POST /api/uploads` → 201 `{id, owner_id, expires_at, used_at, files, bytes, sha256,
+  ticket, put_path}`, `PUT /api/uploads/{id}/{파일}`(이름은 `quote(…, safe="")`,
+  octet-stream → `{id, file, bytes, files, sha256}` — `sha256` 은 새 판부터), 결과 `GET
+  /api/jobs/{id}/result/file/{파일}`, 대기열 `GET /api/cluster`(확인된 칸은 `nodes_total` ·
+  `controller` 뿐), 오류 본문 `{"detail": …}`.
 - 짐작 — **`ENDPOINTS` · `_submit_form` · `_state` 세 곳만 고치면 된다**: 제출 `POST
   /api/jobs`(폼 `app` · `upload_id` · `params`), 상태 `GET /api/jobs/{id}`(`state` ·
-  `exit_code` · `max_rss_mb` · `ccx_sha256`), 취소 `POST /api/jobs/{id}/cancel`, 앱 정보
-  `GET /api/apps/{app}`(메타의 `ccx_sha256` — `sha_in`).
+  `exit_code` · `reason_code` · `max_rss_mb` · `ccx_sha256` — STE 의 상태 낱말은 PENDING ·
+  RUNNING · COMPLETED · FAILED · CANCELLED 다섯이고 accounting 이 없어 최대 메모리 칸은 안 올
+  공산이 크다), 취소 `POST /api/jobs/{id}/cancel`, 앱 정보 `GET /api/apps/{app}`(메타의
+  `ccx_sha256` — `sha_in`). 취소가 404 · 405 면 창구가 없거나 틀린 것으로 보고 기다리지 않고
+  크게 남긴다(`_close_one`).
 
 ## 취소를 STE 까지 (E-4, 2026-11-26)
 
@@ -61,6 +71,7 @@ import logging
 import math
 import os
 import re
+import ssl
 import stat
 import string
 import subprocess
@@ -69,7 +80,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -89,6 +100,9 @@ POLL_ENV = "STE_POLL_SECONDS"
 POLL_GRACE_ENV = "STE_POLL_GRACE_SECONDS"
 MEM_MAX_ENV = "STE_MEM_GB_MAX"
 TOKEN_DIR_ENV = "STE_TOKEN_DIR"
+#: STE 인증서를 믿을 CA 파일(PEM) — 포털 인증서가 사설 CA 일 수 있다(cae00 포털이 그랬다).
+#: 비우면 httpx 기본 검증(certifi 묶음 · `SSL_CERT_FILE`).
+CA_BUNDLE_ENV = "STE_CA_BUNDLE"
 
 DEFAULT_APP = "calculix"
 #: 상태를 묻는 간격(초) — 요청서 E-1 의 15초.
@@ -110,17 +124,25 @@ HTTP_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 #: 짐작이 든 경로는 여기 한 곳(모듈 머리글).
 ENDPOINTS = {
     "sso": "/api/auth/sso",
+    # 위임 비밀이 맞나 — 사람 · 토큰을 안 건드린다(204 · 401 · 404). 서버 화면의 연결 점검.
+    "sso_verify": "/api/auth/sso/verify",
+    # 토큰이 살아 있나(그 사람 명의) — 풀 곳 고르기.
+    "me": "/api/auth/me",
+    # 닿나 — 인증 없음.
+    "health": "/api/health",
     "uploads": "/api/uploads",
     "upload_file": "/api/uploads/{upload}/{name}",
+    # --- 아래 넷은 짐작이다(제출 · 상태 · 취소 · 앱 정보) ---
     "jobs": "/api/jobs",
     "job": "/api/jobs/{job}",
     "cancel": "/api/jobs/{job}/cancel",
-    "result_file": "/api/jobs/{job}/result/file/{name}",
     # 앱 정보 — 앱이 쓰는 ccx 의 sha256(요청서 A-2 「앱 정보(`app.yaml` 메타)」).
-    # 길은 짐작이다.
     "app": "/api/apps/{app}",
-    # 대기열 요약 — `cluster_info` 가 쓰는 길(포털 게이트웨이 점검이 `GET /api/cluster` 를
-    # 부른다). 응답 꼴은 요청서 S-3 이 바라는 것으로 읽는다(`_queue`) — 모르는 칸은 버린다.
+    # --- 확인 ---
+    "result_file": "/api/jobs/{job}/result/file/{name}",
+    # 대기열 요약 — STE 의 `routes/cluster.py`(MCP `cluster_info` 가 그대로 넘긴다). 확인된
+    # 칸은 `nodes_total` · `controller` 뿐이고, 나머지는 요청서 S-3 이 바라는 이름으로 있으면
+    # 읽는다(`_queue`) — 모르는 칸은 버린다.
     "cluster": "/api/cluster",
 }
 
@@ -132,7 +154,8 @@ SLURM_LOG = ("slurm.out", "ste-slurm.out")
 #: 옮긴다. 자식이 도중에 죽어도 낸 잡은 여기 남는다.
 LEDGER_NAME = ".ste-jobs.jsonl"
 
-#: Slurm 이 끝낸 상태들.
+#: 끝난 상태들 — STE 가 내는 셋(COMPLETED · FAILED · CANCELLED)과, `_state` 가 FAILED 에서 갈라
+#: 내거나 Slurm 낱말을 그대로 싣는 판이 줄 수 있는 것.
 FINISHED = frozenset(
     {
         "COMPLETED",
@@ -165,6 +188,8 @@ class SteConfig:
     poll_grace_seconds: float = POLL_GRACE_SECONDS
     mem_gb_max: int = MEM_GB_MAX
     token_dir: Path | None = None
+    ca_bundle: str = ""
+    """STE 인증서를 믿을 CA 파일(`STE_CA_BUNDLE`). 비우면 httpx 기본 검증."""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SteConfig:
@@ -190,6 +215,7 @@ class SteConfig:
             poll_grace_seconds=float(env.get(POLL_GRACE_ENV, "") or POLL_GRACE_SECONDS),
             mem_gb_max=int(env.get(MEM_MAX_ENV, "") or MEM_GB_MAX),
             token_dir=Path(given) if given else default_token_dir(client),
+            ca_bundle=env.get(CA_BUNDLE_ENV, "").strip(),
         )
 
 
@@ -204,8 +230,32 @@ def default_token_dir(client: str) -> Path | None:
 TRANSPORT: httpx.BaseTransport | None = None
 
 
-def http_client() -> httpx.Client:
-    return httpx.Client(timeout=HTTP_TIMEOUT, transport=TRANSPORT)
+def http_client(
+    config: SteConfig | None = None, *, timeout: httpx.Timeout = HTTP_TIMEOUT
+) -> httpx.Client:
+    """STE 를 부를 클라이언트 — 인증서는 `config.ca_bundle` 로 믿는다(`tls_verify`). CA 파일을
+    못 읽으면 `ste_unavailable`."""
+    return httpx.Client(
+        timeout=timeout,
+        transport=TRANSPORT,
+        verify=tls_verify(config.ca_bundle if config else ""),
+    )
+
+
+def tls_verify(ca_bundle: str) -> ssl.SSLContext | bool:
+    """STE 인증서를 무엇으로 믿나 — 비면 httpx 기본(certifi 묶음 · `SSL_CERT_FILE`), 있으면
+    **그 파일의 CA 만**(STE 포털이 사설 CA 일 때 — cae00 포털은 자체서명이었다). 경로를
+    글자로 넘기는 것은 httpx 0.28 에서 낡은 길이라 맥락을 만들어 준다."""
+    path = ca_bundle.strip()
+    if not path:
+        return True
+    try:
+        return ssl.create_default_context(cafile=path)
+    except (OSError, ssl.SSLError) as failure:
+        raise StageFailure(
+            "ste_unavailable",
+            f"STE 인증서를 믿을 CA 파일({CA_BUNDLE_ENV}={path})을 읽지 못했습니다: {failure}",
+        ) from failure
 
 
 def _detail(response: httpx.Response) -> str:
@@ -396,7 +446,15 @@ class SteSession:
         self.http = http
         self.tokens = tokens
 
-    def call(self, method: str, path: str, *, what: str, **kwargs: Any) -> httpx.Response:
+    def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        what: str,
+        headers: Mapping[str, str] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
         """보낸다. 닿지 못함 · 5xx 는 `ste_unavailable`, 두 번째 401 은 `ste_auth` — 나머지
         응답은 부른 쪽이 가른다."""
         token = self.tokens.get(self.email, self.name)
@@ -405,7 +463,7 @@ class SteSession:
                 response = self.http.request(
                     method,
                     self.config.base_url + path,
-                    headers={"Authorization": f"Bearer {token}"},
+                    headers={**(headers or {}), "Authorization": f"Bearer {token}"},
                     **kwargs,
                 )
             except httpx.HTTPError as failure:
@@ -475,8 +533,11 @@ def _state(status: dict[str, Any]) -> str:
 
 #: 화면이 기다리는 한도 — 고르는 창이 STE 를 오래 기다리면 안 된다.
 PROBE_TIMEOUT = httpx.Timeout(8.0, connect=5.0)
-#: 대기열 요약에서 읽는 칸(요청서 S-3) — STE 가 다른 이름을 쓰면 여기만 고친다.
+#: 대기열 요약에서 읽는 칸 — `nodes_total` 만 STE 에서 확인됐고(`slurm.cluster_info`),
+#: 나머지는 요청서 S-3 이 바라는 이름이다(있으면 읽고 없으면 모름). STE 가 다른 이름을 쓰면
+#: 여기만 고친다.
 QUEUE_KEYS = (
+    "nodes_total",
     "partition",
     "cpus_total",
     "cpus_allocated",
@@ -496,31 +557,73 @@ class Probe:
 
 
 def probe(config: SteConfig, email: str, name: str = "") -> Probe:
-    """**그 사람의 토큰을 받아** 대기열 요약을 묻는다. 토큰은 워커와 같은 자리에 나눠 둔 것을
-    쓴다(`Tokens`) — 살아 있으면 새로 받지 않는다(새로 받으면 그 사람의 돌던 잡의 토큰이
-    바뀐다 — 그래도 워커는 나눠 둔 것을 다시 읽어 잇는다). 요약 길이 없으면(404) 쓸 수는 있다고
-    본다."""
-    http = httpx.Client(timeout=PROBE_TIMEOUT, transport=TRANSPORT)
+    """**닿나 · 그 사람의 토큰이 사나**로 고를 수 있나를 정하고, 대기열은 덤으로 묻는다.
+
+    - 닿나 — `GET /api/health`(인증 없음). 못 닿거나 5xx 면 못 고른다.
+    - 토큰 — 그 사람 명의로 받아(워커와 같은 자리에 나눠 둔 것을 쓴다 — `Tokens`, 살아 있으면
+      새로 받지 않는다) `GET /api/auth/me`. 거절이면 STE 의 문장 그대로.
+    - 대기열 — `GET /api/cluster`. **헤드의 slurm 조회 하나가 STE 전체를 막지 않게** 5xx ·
+      4xx · 못 닿음은 「모름」(대기열 없음)으로 두고 고를 수는 있다.
+    """
     try:
-        session = SteSession(config, email, name=name, http=http, tokens=Tokens(config, http))
-        response = session.call("GET", ENDPOINTS["cluster"], what="대기열 요약")
+        http = http_client(config, timeout=PROBE_TIMEOUT)
     except StageFailure as failure:
         return Probe(False, failure.message)
+    try:
+        down = _health(config, http)
+        if down:
+            return Probe(False, down)
+        session = SteSession(config, email, name=name, http=http, tokens=Tokens(config, http))
+        try:
+            me = session.call("GET", ENDPOINTS["me"], what="토큰 확인")
+        except StageFailure as failure:
+            return Probe(False, failure.message)
+        # 404 · 405 면 이 창구가 없는 판이다 — 토큰은 이미 받았으니 고를 수 있다고 본다.
+        if me.status_code >= 400 and me.status_code not in (404, 405):
+            return Probe(
+                False,
+                f"STE 가 {email} 명의의 토큰을 받지 않습니다(HTTP {me.status_code}): "
+                f"{_detail(me)}",
+            )
+        return Probe(True, None, _cluster_queue(session))
     finally:
         http.close()
+
+
+def _health(config: SteConfig, http: httpx.Client) -> str | None:
+    """STE 에 닿나(`GET /api/health`, 인증 없음) — 닿으면 `None`, 아니면 사람이 읽을 한 줄."""
+    try:
+        response = http.get(config.base_url + ENDPOINTS["health"])
+    except httpx.HTTPError as failure:
+        return f"STE 에 닿지 못했습니다({type(failure).__name__})."
+    if response.status_code >= 500:
+        return f"STE 가 상태 확인에 {response.status_code} 로 답했습니다: {_detail(response)}"
+    return None
+
+
+def _cluster_queue(session: SteSession) -> dict[str, Any] | None:
+    """대기열 요약 — 못 읽으면 `None`(모름). 고르기는 막지 않는다."""
+    try:
+        response = session.call("GET", ENDPOINTS["cluster"], what="대기열 요약")
+    except StageFailure as failure:
+        logger.info("STE 대기열 요약을 못 읽었습니다(고르기는 막지 않음): %s", failure.message)
+        return None
     if response.status_code >= 400:
-        return Probe(True)
+        return None
     try:
         body = response.json()
     except ValueError:
-        return Probe(True)
-    return Probe(True, None, _queue(body))
+        return None
+    return _queue(body)
 
 
 def app_fingerprint(config: SteConfig, email: str, name: str = "") -> str | None:
     """**STE 앱이 쓰는 ccx 의 sha256**(요청서 E-5 · A-2) — 그 사람 명의로 앱 정보를 묻는다.
     길이 없거나(404) · 칸이 없거나 · 못 닿으면 `None`(모른다 — 다르다가 아니다)."""
-    http = httpx.Client(timeout=PROBE_TIMEOUT, transport=TRANSPORT)
+    try:
+        http = http_client(config, timeout=PROBE_TIMEOUT)
+    except StageFailure:
+        return None
     try:
         session = SteSession(config, email, name=name, http=http, tokens=Tokens(config, http))
         response = session.call("GET", ENDPOINTS["app"].format(app=config.app), what="앱 정보")
@@ -545,8 +648,8 @@ def sha_in(body: dict[str, Any]) -> str | None:
 
 
 def _queue(body: Any) -> dict[str, Any] | None:
-    """`GET /api/cluster` → `{partition, cpus_total, cpus_allocated, cpus_idle, jobs_pending,
-    jobs_running, mine: {running, pending}}` 중 있는 것만. 남은 코어는 없으면 셈한다."""
+    """`GET /api/cluster` → `QUEUE_KEYS` 와 `mine: {running, pending}` 중 있는 것만. 남은
+    코어는 없으면 셈한다."""
     if not isinstance(body, dict):
         return None
     summary = body.get("summary")
@@ -565,6 +668,85 @@ def _queue(body: Any) -> dict[str, Any] | None:
             key: mine[key] for key in ("running", "pending") if isinstance(mine.get(key), int)
         }
     return found or None
+
+
+# --- 서버 화면의 연결 점검 ----------------------------------------------------------------
+
+#: 위임 비밀 확인의 답 — `ok` 맞음 · `wrong` 틀림 · `off` 위임 꺼짐(또는 확인 창구가 없는
+#: 옛 판) · `unknown` 못 물음 · 모르는 답.
+SecretState = Literal["ok", "wrong", "off", "unknown"]
+
+
+@dataclass(frozen=True)
+class Connection:
+    """**사람 토큰 없이** 본 STE 연결 — 닿나(`GET /api/health`) · 위임 비밀이 맞나(`POST
+    /api/auth/sso/verify`). 둘 다 사람 · 토큰을 안 건드린다."""
+
+    reachable: bool
+    reach_note: str
+    secret: SecretState
+    secret_note: str
+
+
+def check_connection(config: SteConfig) -> Connection:
+    """서버 화면의 「연결 점검」 — 주소 · 인증서 · 위임 비밀을 사람 토큰 없이 본다. 비밀이
+    비었으면(`config.secret == ""`) 닿나만 본다(부른 쪽이 「비밀 없음」 을 적는다)."""
+    try:
+        http = http_client(config, timeout=PROBE_TIMEOUT)
+    except StageFailure as failure:
+        return Connection(
+            False, failure.message, "unknown", "인증서를 못 믿어 묻지 않았습니다."
+        )
+    try:
+        try:
+            health = http.get(config.base_url + ENDPOINTS["health"])
+        except httpx.HTTPError as failure:
+            note = f"STE 에 닿지 못했습니다({type(failure).__name__}: {str(failure)[:200]})."
+            if "CERTIFICATE_VERIFY_FAILED" in str(failure):
+                note += (
+                    f" STE 인증서가 사설 CA 면 .env 의 {CA_BUNDLE_ENV} 에 그 CA 파일 경로를 "
+                    "입력하세요."
+                )
+            return Connection(False, note, "unknown", "닿지 못해 비밀을 확인하지 못했습니다.")
+        if health.status_code >= 500:
+            reachable = False
+            reach_note = (
+                f"STE 에 닿지만 상태 확인이 {health.status_code} 입니다: {_detail(health)}"
+            )
+        else:
+            reachable = True
+            reach_note = f"STE 에 닿습니다(상태 확인 HTTP {health.status_code})."
+        if not config.secret:
+            return Connection(reachable, reach_note, "unknown", "")
+        secret, secret_note = _verify_secret(config, http)
+        return Connection(reachable, reach_note, secret, secret_note)
+    finally:
+        http.close()
+
+
+def _verify_secret(config: SteConfig, http: httpx.Client) -> tuple[SecretState, str]:
+    """`POST /api/auth/sso/verify` — 204 맞음 · 401 틀림 · 404 위임 꺼짐. 사람 머리는 싣지
+    않는다(누구의 토큰도 안 만든다)."""
+    try:
+        response = http.post(
+            config.base_url + ENDPOINTS["sso_verify"],
+            headers={"X-Heax-Gateway-Secret": config.secret, "X-Heax-Client": config.client},
+        )
+    except httpx.HTTPError as failure:
+        return "unknown", f"위임 비밀을 확인하지 못했습니다({type(failure).__name__})."
+    status = response.status_code
+    if status in (200, 204):
+        return "ok", f"STE 가 이 서버의 위임 비밀을 받습니다(client {config.client})."
+    if status == 401:
+        return "wrong", (
+            f"STE 가 이 서버의 위임 비밀이 틀렸다고 합니다(401) — .env 의 {SECRET_ENV} 를 STE "
+            "담당과 맞추세요."
+        )
+    if status == 404:
+        return "off", (
+            "STE 의 위임이 꺼져 있거나(STE 에 비밀이 없음) 확인 창구가 없는 옛 판입니다(404)."
+        )
+    return "unknown", f"STE 가 위임 확인에 {status} 로 답했습니다: {_detail(response)}"
 
 
 # --- ccx 한 번 ------------------------------------------------------------------------------
@@ -593,7 +775,7 @@ class SteCcx:
                 "작업을 건 사람이 없어 STE 를 쓸 수 없습니다 — STE 잡은 건 사람 명의로만 "
                 "냅니다(옛 작업 · 시스템 작업은 「이 서버」 로 거세요).",
             )
-        http = http_client()
+        http = http_client(config)
         session = SteSession(config, email, name=name, http=http, tokens=Tokens(config, http))
         return cls(
             session=session,
@@ -635,7 +817,9 @@ class SteCcx:
         upload_id = str(upload.get("id") or "")
         if not upload_id:
             raise StageFailure("ste_rejected", "STE 가 업로드 번호를 주지 않았습니다.")
-        session.accepted(self._put(upload_id, deck), "덱 올리기")
+        data = deck.read_bytes()
+        put = session.accepted(self._put(upload_id, deck.name, data), "덱 올리기")
+        _check_sent(put, deck.name, hashlib.sha256(data).hexdigest(), upload_id)
         submitted = session.accepted(
             session.call(
                 "POST",
@@ -715,12 +899,15 @@ class SteCcx:
 
     # --- 속 ---
 
-    def _put(self, upload_id: str, deck: Path) -> httpx.Response:
+    def _put(self, upload_id: str, name: str, data: bytes) -> httpx.Response:
+        """덱 하나를 올린다 — 이름은 `quote(…, safe="")`, 본문은 octet-stream(게이트웨이가 운영
+        STE 에 올리는 꼴, HWAXMcpGateway `gateway.py`)."""
         return self.session.call(
             "PUT",
-            ENDPOINTS["upload_file"].format(upload=upload_id, name=deck.name),
+            ENDPOINTS["upload_file"].format(upload=upload_id, name=quote(name, safe="")),
             what="덱 올리기",
-            content=deck.read_bytes(),
+            content=data,
+            headers={"content-type": "application/octet-stream"},
         )
 
     def _wait(self, job: str, timeout_seconds: int) -> tuple[dict[str, Any], float, float]:
@@ -765,18 +952,31 @@ class SteCcx:
                     started = began if began is not None else now
                     return (status, *_durations(status, started - submitted, now - started))
             if now - submitted > timeout_seconds:
-                self._cancel(job)
+                problem = self._cancel(job)
                 raise StageFailure(
                     "timeout",
                     f"STE 잡 {job} 이 {timeout_seconds}초 안에 끝나지 않았습니다(대기열에 선 "
-                    "시간 포함) — STE 에서 취소했습니다.",
+                    "시간 포함) — "
+                    + (
+                        f"STE 에서 취소하지 못했습니다: {problem}"
+                        if problem
+                        else "STE 에서 취소했습니다."
+                    ),
                 )
             self.sleep(config.poll_seconds)
 
-    def _cancel(self, job: str) -> None:
-        """되는 만큼만 — 취소가 실패해도 이쪽의 판정은 그대로다."""
-        with contextlib.suppress(StageFailure):
-            self.session.call("POST", ENDPOINTS["cancel"].format(job=job), what="잡 취소")
+    def _cancel(self, job: str) -> str | None:
+        """되는 만큼만 — 취소가 실패해도 이쪽의 판정은 그대로다. 못 했으면 그 까닭(사람이 읽을
+        한 줄)을 돌려준다 — 취소 창구가 없다는 답(404 · 405)은 경고 로그도 남긴다. 그 밖의 4xx
+        (이미 끝남 등)는 `None`. 끝을 장부에 적는 것은 워커의 `close_open` 이다(한 번 더 취소를
+        청하고 끝을 본다)."""
+        try:
+            response = self.session.call(
+                "POST", ENDPOINTS["cancel"].format(job=job), what="잡 취소"
+            )
+        except StageFailure as failure:
+            return failure.message
+        return cancel_refused(self.session.config, job, response)
 
     def _fetch(self, job: str) -> None:
         """결과를 같은 이름으로. 없는 파일(404)은 건너뛴다 — 무엇이 빠졌는지는 판정이
@@ -891,6 +1091,45 @@ CANCEL_REQUESTED = "CANCEL_REQUESTED"
 CANCELED_HERE = "server"
 
 
+#: 취소의 답 중 「취소 창구가 없다 · 경로가 틀렸다」 로 보는 것 — 취소 경로는 짐작이라(모듈
+#: 머리글) 이 답에 `CANCELLED` 를 기다리면 60초 뒤 「취소를 청함」 으로 끝나고 잡은 STE 에서
+#: 끝까지 돈다. 기다리지 않고 곧바로 크게 남긴다.
+CANCEL_ROUTE_MISSING = frozenset({404, 405})
+
+
+def cancel_refused(config: SteConfig, job: str, response: httpx.Response) -> str | None:
+    """취소의 답이 404 · 405 면 **경고 로그**(잡 · 주소 · 상태 코드)를 남기고 장부의
+    `cancel_error` 에 실을 한 줄을 돌려준다. 아니면 `None`."""
+    if response.status_code not in CANCEL_ROUTE_MISSING:
+        return None
+    path = ENDPOINTS["cancel"].format(job=job)
+    logger.warning(
+        "STE 잡 %s 를 취소하지 못했습니다 — POST %s 가 %d 로 답했습니다(취소 창구가 없거나 "
+        "경로가 틀렸습니다). 잡은 STE 에서 계속 돕니다.",
+        job,
+        config.base_url + path,
+        response.status_code,
+    )
+    return (
+        f"STE 가 취소(POST {path})에 {response.status_code} 로 답했습니다"
+        f"({_detail(response)}) — 취소 창구가 없거나 경로가 틀렸습니다. 잡은 STE 에서 계속 "
+        "돕니다 — STE 화면에서 멈추세요."
+    )
+
+
+def mark_unclosed(workdir: Path, job: str, why: str) -> dict[str, Any]:
+    """**닫지 못한 잡**을 장부에 끝으로 적는다 — 상태는 `CANCEL_REQUESTED`, 까닭은
+    `cancel_error`. 다음에 다시 해 보지 않는다(같은 까닭으로 또 못 닫는다)."""
+    entry: dict[str, Any] = {
+        "ste_job_id": job,
+        "ste_state": CANCEL_REQUESTED,
+        "canceled_by": CANCELED_HERE,
+        "cancel_error": why,
+    }
+    append_ledger(workdir, {"event": "end", **entry, "at": time.time()})
+    return entry
+
+
 def open_jobs(workdir: Path, offset: int = 0) -> list[dict[str, Any]]:
     """**낸 뒤 끝을 못 적은 잡** — 자식이 취소 · 단계 시간 초과 · 죽음으로 멈췄다. 자식은 낸
     즉시 장부에 적으므로(`SteCcx.run`) 여기 없는 잡은 STE 에도 없다 — 제출 답을 받기 전에
@@ -918,7 +1157,13 @@ def close_open(
     pending = open_jobs(workdir, offset)
     if not pending:
         return []
-    http = http_client()
+    try:
+        http = http_client(config)
+    except StageFailure as failure:
+        logger.warning("STE 잡을 닫지 못했습니다: %s", failure.message)
+        return [
+            mark_unclosed(workdir, str(job["ste_job_id"]), failure.message) for job in pending
+        ]
     try:
         session = SteSession(config, email, name=name, http=http, tokens=Tokens(config, http))
         return [
@@ -941,6 +1186,10 @@ def _close_one(
     deadline = time.monotonic() + wait_seconds
     try:
         response = session.call("POST", ENDPOINTS["cancel"].format(job=job), what="잡 취소")
+        refused = cancel_refused(session.config, job, response)
+        if refused:
+            # 취소 창구가 없다 — 기다려도 멈추지 않는다(곧바로 크게 남긴다).
+            raise StageFailure("ste_rejected", refused)
         if response.status_code < 400:
             state = _state(_json_dict(response))
         # 취소의 답이 끝을 말하지 않으면(4xx — 이미 끝남 · 409 도) 상태를 따로 묻는다.
@@ -962,10 +1211,36 @@ def _close_one(
     if state in FINISHED and state != "CANCELLED":
         entry["discarded"] = True
     append_ledger(workdir, {"event": "end", **entry, "at": time.time()})
-    logger.info(
-        "STE 잡 %s 를 취소했습니다(%s 명의) → %s", job, session.email, entry["ste_state"]
-    )
+    if "cancel_error" in entry:
+        logger.warning(
+            "STE 잡 %s 를 취소하지 못했습니다(%s 명의): %s",
+            job,
+            session.email,
+            entry["cancel_error"],
+        )
+    else:
+        logger.info(
+            "STE 잡 %s 를 취소했습니다(%s 명의) → %s", job, session.email, entry["ste_state"]
+        )
     return entry
+
+
+def _check_sent(answer: dict[str, Any], name: str, sent: str, upload: str) -> None:
+    """**보낸 덱이 그대로 닿았나** — PUT 의 답(`sha256: {이름: hex}`)에 그 파일 칸이 있으면
+    보낸 것의 sha256 과 견준다. 다르면 전송 중에 바뀐 것이라(프록시 · 끊겼다 이어진 전송) 잡을
+    내지 않고 `ste_transfer` 로 끝낸다. 칸이 없으면(옛 판 — STE 4e2bf0b 전) 건너뛴다."""
+    sums = answer.get("sha256")
+    if not isinstance(sums, dict):
+        return
+    got = str(sums.get(name) or "").strip().lower()
+    if not got or got == sent:
+        return
+    raise StageFailure(
+        "ste_transfer",
+        f"STE 가 받은 {name} 의 sha256({got[:12]}…)이 보낸 것({sent[:12]}…)과 다릅니다(업로드 "
+        f"{upload}) — 전송 중에 손상돼 잡을 내지 않았습니다. 다시 실행하거나 「이 서버」 에서 "
+        "푸세요.",
+    )
 
 
 def _json_dict(response: httpx.Response) -> dict[str, Any]:

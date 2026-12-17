@@ -4280,15 +4280,17 @@ def machine_env(settings: Settings) -> tuple[tuple[str, str], ...]:
 
 
 def ste_env(settings: Settings) -> tuple[tuple[str, str], ...]:
-    """STE 의 **비밀 쪽**(위임 비밀 · client · 토큰 폴더) — 서버 화면에 두지 않는 것. 실행기가
-    STE 로 푸는 솔브 단계의 자식에만 싣는다. 주소 · 앱 · 폴링은 서버 설정이다(`stage_env`).
-    **비밀이 비면 아무것도 안 싣는다** — 그때 STE 로 건 작업은 자식이 `ste_auth` 로 끝낸다."""
+    """STE 의 **`.env` 쪽**(위임 비밀 · client · 토큰 폴더 · CA 파일) — 서버 화면에 두지 않는
+    것(비밀이거나 기계의 사실). 실행기가 STE 로 푸는 솔브 단계의 자식에만 싣는다. 주소 · 앱 ·
+    폴링은 서버 설정이다(`stage_env`). **비밀이 비면 아무것도 안 싣는다** — 그때 STE 로 건
+    작업은 자식이 `ste_auth` 로 끝낸다."""
     if not settings.ste_sso_secret.strip():
         return ()
     pairs = {
         ste.SECRET_ENV: settings.ste_sso_secret.strip(),
         ste.CLIENT_ENV: settings.ste_sso_client.strip(),
         ste.TOKEN_DIR_ENV: settings.ste_token_dir.strip(),
+        ste.CA_BUNDLE_ENV: settings.ste_ca_bundle.strip(),
     }
     return tuple((key, value) for key, value in pairs.items() if value)
 
@@ -4302,8 +4304,8 @@ def ste_ready(db: Session) -> bool:
 
 def ste_config(db: Session) -> ste.SteConfig | None:
     """API 쪽에서 STE 를 부를 설정 — 서버 설정(주소 · 앱 · 폴링 · 메모리 상한) + `.env`(비밀 ·
-    client · 토큰 폴더). 자식은 같은 값을 환경으로 받는다(`stage_env` · `ste_env`). 주소나
-    비밀이 비면 `None`."""
+    client · 토큰 폴더 · CA 파일). 자식은 같은 값을 환경으로 받는다(`stage_env` · `ste_env`).
+    주소나 비밀이 비면 `None`."""
     settings = get_settings()
     now = runtime.effective(db)
     base = now["ste_base_url"].value.strip().rstrip("/")
@@ -4321,6 +4323,7 @@ def ste_config(db: Session) -> ste.SteConfig | None:
         poll_grace_seconds=float(now["ste_poll_grace_seconds"].value),
         mem_gb_max=int(now["ste_mem_gb_max"].value),
         token_dir=Path(given) if given else ste.default_token_dir(client),
+        ca_bundle=settings.ste_ca_bundle.strip(),
     )
 
 
@@ -4331,9 +4334,10 @@ _probes: dict[tuple[str, str, str], tuple[float, ste.Probe]] = {}
 
 
 def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
-    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 그 사람 명의로 토큰을 받아
-    대기열을 물어 본다 — 설정이 없거나 · STE 가 그 사람을 거절하거나(그 문장을 그대로) · 응답이
-    없으면 까닭을 단다. 30초 동안은 같은 답을 쓴다."""
+    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 닿나(`/api/health`)와 그
+    사람 명의의 토큰이 사나(`/api/auth/me`)로 판정하고 대기열(`/api/cluster`)은 덤으로 묻는다
+    (`ste.probe` — 대기열이 5xx 여도 고를 수 있다). 설정이 없거나 · 닿지 않거나 · STE 가 그
+    사람을 거절하면(그 문장을 그대로) 까닭을 단다. 30초 동안은 같은 답을 쓴다."""
     local = SolvePlaceOut(
         place="local",
         label=SOLVE_PLACE_LABELS["local"],
@@ -4751,16 +4755,12 @@ def _close_ste_jobs(
             if config is None
             else "건 사람이 없어 그 명의로 취소하지 못했습니다"
         )
-        closed: list[dict[str, Any]] = []
-        for job in pending:
-            entry = {
-                "ste_job_id": job["ste_job_id"],
-                "ste_state": ste.CANCEL_REQUESTED,
-                "canceled_by": ste.CANCELED_HERE,
-                "cancel_error": f"{why} — STE 화면에서 멈추세요.",
-            }
-            ste.append_ledger(workdir, {"event": "end", **entry, "at": time.time()})
-            closed.append(entry)
+        closed = [
+            ste.mark_unclosed(
+                workdir, str(job["ste_job_id"]), f"{why} — STE 화면에서 멈추세요."
+            )
+            for job in pending
+        ]
         logger.warning("해석 작업 %s 의 STE 잡을 닫지 못했습니다: %s", simulation.id, why)
         return closed
     closed = ste.close_open(
@@ -4794,7 +4794,9 @@ def _closed_detail(closed: list[dict[str, Any]]) -> str:
     stopped = [one["ste_job_id"] for one in closed if one.get("ste_state") == "CANCELLED"]
     done = [one["ste_job_id"] for one in closed if one.get("discarded")]
     unsure = [
-        one["ste_job_id"] for one in closed if one.get("ste_state") == ste.CANCEL_REQUESTED
+        one["ste_job_id"]
+        for one in closed
+        if one.get("ste_state") == ste.CANCEL_REQUESTED and not one.get("cancel_error")
     ]
     parts = []
     if stopped:
@@ -4806,6 +4808,14 @@ def _closed_detail(closed: list[dict[str, Any]]) -> str:
             f"STE 잡 {' · '.join(unsure)} 은 취소를 청했지만 멈춘 것을 못 봤습니다 — STE "
             "화면에서 확인하세요"
         )
+    # **못 닫은 잡은 까닭과 함께**(취소 창구가 없음 · 못 닿음 · 설정 없음) — 그 잡은 STE 에서
+    # 계속 돌 수 있다.
+    parts.extend(
+        f"STE 잡 {one['ste_job_id']} 은 취소하지 못해 멈춘 것을 못 봤습니다: "
+        f"{str(one['cancel_error']).rstrip('.')}"
+        for one in closed
+        if one.get("ste_state") == ste.CANCEL_REQUESTED and one.get("cancel_error")
+    )
     return ". ".join(parts) + "." if parts else ""
 
 

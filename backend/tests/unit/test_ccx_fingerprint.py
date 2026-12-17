@@ -64,7 +64,7 @@ def _done(folder: Path, params: object) -> Outcome:
 def test_잡마다_이_서버의_ccx_와_같은지_남긴다(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: str | None, matches: bool | None
 ) -> None:
-    fake = FakeSte(secrets_by_client={CLIENT: "ste-secret"}, runner=_done)
+    fake = FakeSte(secret="ste-secret", runner=_done)
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(fake.handle))
     monkeypatch.setattr(ste, "_local_ccx_sha", lambda: local)
     for name, value in (

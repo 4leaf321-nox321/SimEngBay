@@ -29,6 +29,8 @@ function queueLine(place: SolvePlace): string | null {
   const queue = place.queue
   if (!queue) return null
   const parts: string[] = []
+  // STE 가 준다고 확인된 칸은 노드 수뿐이다 — 나머지는 오면 보인다.
+  if (queue.nodes_total != null) parts.push(`노드 ${queue.nodes_total.toLocaleString()}대`)
   if (queue.cpus_idle != null)
     parts.push(
       `남은 코어 ${queue.cpus_idle.toLocaleString()}` +

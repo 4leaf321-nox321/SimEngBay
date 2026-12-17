@@ -21518,6 +21518,28 @@
         }
       }
     },
+    "/api/server/ste-check": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Ste Check",
+        "description": "**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로\n닿나(`GET /api/health`) · 비밀이 맞나(`POST /api/auth/sso/verify`)를 본다. 사람 토큰을\n받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`).",
+        "operationId": "ste_check_api_server_ste_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SteCheckOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/server/profile": {
       "get": {
         "tags": [
@@ -64305,8 +64327,77 @@
         "title": "StayOut",
         "description": "머무는 기간 — 기간마다의 값이 최근 `periods` 기간의 합이다(ADR 0023)."
       },
+      "SteCheckOut": {
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "client": {
+            "type": "string",
+            "title": "Client"
+          },
+          "ca_bundle": {
+            "type": "string",
+            "title": "Ca Bundle"
+          },
+          "reachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reachable"
+          },
+          "reach_note": {
+            "type": "string",
+            "title": "Reach Note"
+          },
+          "secret": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "wrong",
+              "off",
+              "unknown",
+              "missing"
+            ],
+            "title": "Secret"
+          },
+          "secret_note": {
+            "type": "string",
+            "title": "Secret Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "base_url",
+          "client",
+          "ca_bundle",
+          "reachable",
+          "reach_note",
+          "secret",
+          "secret_note"
+        ],
+        "title": "SteCheckOut",
+        "description": "서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 위임 비밀이\n맞나(`POST /api/auth/sso/verify`)를 본다. 둘 다 STE 의 사람 · 토큰을 안 건드린다."
+      },
       "SteQueueOut": {
         "properties": {
+          "nodes_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodes Total"
+          },
           "partition": {
             "anyOf": [
               {
@@ -64398,7 +64489,7 @@
         },
         "type": "object",
         "title": "SteQueueOut",
-        "description": "STE 대기열 요약(요청서 S-3) — STE 가 준 것만 찬다."
+        "description": "STE 대기열 요약 — STE 가 준 것만 찬다. `nodes_total` 은 STE 의 `cluster_info` 에서\n확인된 칸, 나머지는 요청서 S-3 이 바라는 이름이다(없으면 비운다 — 모름)."
       },
       "StudyAnalysisOut": {
         "properties": {

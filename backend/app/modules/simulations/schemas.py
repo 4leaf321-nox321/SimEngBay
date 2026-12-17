@@ -21,7 +21,8 @@ class StageOut(BaseModel):
     ste_jobs: list[dict[str, Any]] = Field(default_factory=list)
     """STE 에서 푼 솔브 단계가 낸 잡(`calculix/ste.py` 의 장부) — `ste_job_id` · `ste_state` ·
     `queued_s` · `run_s` · `max_rss_mb` · `mem_gb` · `ccx_sha256`. 재시도 · 모드 찾기면
-    여럿이다."""
+    여럿이다. 이 서버가 닫으려다 못 닫은 잡은 `cancel_error`(까닭 — 취소 창구가 없음 · 못
+    닿음 · 설정 없음)를 싣는다 — 그 잡은 STE 에서 계속 돌 수 있다."""
 
 
 class ArtifactOut(BaseModel):
@@ -834,8 +835,10 @@ class WorkersOut(BaseModel):
 
 
 class SteQueueOut(BaseModel):
-    """STE 대기열 요약(요청서 S-3) — STE 가 준 것만 찬다."""
+    """STE 대기열 요약 — STE 가 준 것만 찬다. `nodes_total` 은 STE 의 `cluster_info` 에서
+    확인된 칸, 나머지는 요청서 S-3 이 바라는 이름이다(없으면 비운다 — 모름)."""
 
+    nodes_total: int | None = None
     partition: str | None = None
     cpus_total: int | None = None
     cpus_allocated: int | None = None

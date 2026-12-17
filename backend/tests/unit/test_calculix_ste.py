@@ -3,7 +3,8 @@
 
 가짜 STE(`tests/fake_ste.py`)를 `httpx.MockTransport` 로 꽂고 `solve()` 를 그대로 부른다 —
 판정 · 재시도 · 모드 찾기가 로컬과 같은 코드를 지나는지 본다. 진짜 ccx 로 로컬과 STE 를 견주는
-것은 `tests/opensolver/test_ste_solve.py` 다.
+것은 `tests/opensolver/test_ste_solve.py` 다. 가짜는 2026-12-18 에 실제 STE 모양으로 맞췄다 —
+상태 낱말은 다섯, 최대 메모리 · ccx 지문 칸은 기본으로 안 온다, PUT 답에 sha256.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def work(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeSte:
-    made = FakeSte(secrets_by_client={CLIENT: SECRET}, runner=finished, ccx_sha256=SHA)
+    made = FakeSte(secret=SECRET, runner=finished, ccx_sha256=SHA)
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(made.handle))
     monkeypatch.setenv(ste.BASE_URL_ENV, "http://ste.test/ste")
     monkeypatch.setenv(ste.SECRET_ENV, SECRET)
@@ -105,22 +106,85 @@ def test_ccx_한_번이_STE_잡_한_번이고_결과를_같은_이름으로_받�
     assert fake.mints == [(ME, CLIENT)]
     # 장부 · 작업 폴더에 토큰이 없다.
     for path in work.iterdir():
-        assert "kst_" not in path.read_text(encoding="utf-8", errors="replace"), path.name
+        text = path.read_text(encoding="utf-8", errors="replace")
+        assert not any(token in text for token in fake.issued), path.name
+    # 잡 행의 낸 사람 메일 · 주소는 장부로 옮기지 않는다.
+    assert "source_ip" not in record and "submitted_by" not in record
+    assert fake.put_types == ["application/octet-stream"]
+
+
+def test_파일_이름은_통째로_인코딩해_올린다(fake: FakeSte, work: Path) -> None:
+    """`quote(…, safe="")` — 이름의 `#` · `?` 가 주소의 조각 · 질의로 잘리지 않는다."""
+    ccx = ste.SteCcx.start(work, email=ME)
+    upload = ccx.session.accepted(
+        ccx.session.call("POST", ste.ENDPOINTS["uploads"], what="u"), "u"
+    )
+    answer = ccx.session.accepted(ccx._put(upload["id"], "모델 #1?.inp", b"*NODE\n"), "p")
+    assert answer["files"] == ["모델 #1?.inp"]
+    assert list(fake.uploads[upload["id"]]["files"]) == ["모델 #1?.inp"]
+
+
+def test_STE_가_받은_덱의_sha256_이_다르면_잡을_내지_않고_ste_transfer(
+    fake: FakeSte, work: Path
+) -> None:
+    fake.mangle_put = True
+    with pytest.raises(StageFailure) as caught:
+        _solve(work)
+    assert caught.value.code == "ste_transfer"
+    assert "전송 중에 손상" in caught.value.message
+    assert not fake.jobs, "잡을 내지 않았다"
+
+
+def test_PUT_답에_sha256_이_없는_옛_판이면_견주지_않는다(fake: FakeSte, work: Path) -> None:
+    fake.put_sha256 = False
+    fake.mangle_put = True  # 손상돼도 알 길이 없다 — 지금까지와 같다
+    assert _solve(work).summary["ste_jobs"] == 1
+
+
+def _oom_once(folder: Path, params: dict[str, Any]) -> Outcome:
+    if solve_module.ITERATIVE_LINE not in (folder / "model.inp").read_text():
+        return Outcome("OUT_OF_MEMORY", None, "out_of_memory", max_rss_mb=2100.0)
+    return finished(folder, params)
 
 
 def test_메모리_초과면_반복_솔버로_새_업로드_새_잡을_낸다(fake: FakeSte, work: Path) -> None:
-    def runner(folder: Path, params: dict[str, Any]) -> Outcome:
-        if solve_module.ITERATIVE_LINE not in (folder / "model.inp").read_text():
-            return Outcome("FAILED", None, "out_of_memory", max_rss_mb=2100.0)
-        return finished(folder, params)
-
-    fake.runner = runner
+    """STE 는 메모리 초과도 FAILED 로 낸다 — `reason_code` 가 있는 판이면 그것으로 가른다.
+    최대 메모리 칸은 안 온다(accounting 없음) — 판정은 같고 잡 기록에서만 빈다."""
+    fake.runner = _oom_once
     done = _solve(work)
     assert len(fake.jobs) == 2 and len(fake.uploads) == 2, "업로드는 한 번만 쓴다"
     assert done.summary["linear_solver"] == "iterative"
     assert "반복 솔버로 다시" in str(done.summary["solver_retry"])
-    states = [one["ste_state"] for one in ste.read_ledger(work)]
-    assert states == ["OUT_OF_MEMORY", "COMPLETED"], "일반 FAILED 에 실린 메모리 초과를 갈랐다"
+    first, second = ste.read_ledger(work)
+    assert (first["ste_state"], second["ste_state"]) == ("OUT_OF_MEMORY", "COMPLETED"), (
+        "일반 FAILED 에 실린 메모리 초과를 갈랐다"
+    )
+    assert first["max_rss_mb"] is None and first["exit_code"] == fake.oom_exit_code
+
+
+def test_최대_메모리를_주는_판이면_잡_기록에_싣는다(fake: FakeSte, work: Path) -> None:
+    fake.report_max_rss = True
+    fake.runner = _oom_once
+    _solve(work)
+    first, _ = ste.read_ledger(work)
+    assert first["max_rss_mb"] == 2100.0
+
+
+def test_reason_code_가_없는_판이면_메모리_초과를_종료_코드로만_본다(
+    fake: FakeSte, work: Path
+) -> None:
+    """**지금 동작을 적어 둔다**(사용자 결정 거리 — STE 답 Q4 전). 상태가 FAILED 하나에 종료
+    코드뿐이면 `_state` 는 메모리 초과를 가르지 못한다 — 반복 솔버로 다시 풀지 않고 로컬과 같은
+    판정(「CalculiX 가 137 로 끝났습니다」 · `solver_failed`)으로 끝난다."""
+    fake.reason_codes = False
+    fake.runner = _oom_once
+    with pytest.raises(StageFailure) as caught:
+        _solve(work)
+    assert caught.value.code == "solver_failed"
+    assert str(fake.oom_exit_code) in caught.value.message
+    assert len(fake.jobs) == 1, "반복 솔버로 다시 내지 않았다"
+    [record] = ste.read_ledger(work)
+    assert record["ste_state"] == "FAILED" and record["exit_code"] == fake.oom_exit_code
 
 
 def test_시간_초과는_재시도하지_않고_timeout(fake: FakeSte, work: Path) -> None:
@@ -158,11 +222,14 @@ def test_ERROR_덱은_로컬과_같은_실패_문장으로_끝난다(
 
 
 def test_오류를_안_적은_FAILED_는_STE_사정이라고_말한다(fake: FakeSte, work: Path) -> None:
+    """노드 장애 같은 것도 STE 는 FAILED 로 낸다(부모 `status` 파일만 본다) — 까닭은
+    `reason_code` 로."""
     fake.runner = lambda folder, params: Outcome("NODE_FAIL", None, "node_fail")
     with pytest.raises(StageFailure) as caught:
         _solve(work)
     assert caught.value.code == "solver_failed"
-    assert "NODE_FAIL" in caught.value.message
+    assert "FAILED(node_fail)" in caught.value.message
+    assert "ccx 는 오류를 적지 않았습니다" in caught.value.message
 
 
 def test_모드_찾기는_다시_풀_때마다_STE_잡을_내고_고유치는_한_스레드다(
@@ -250,15 +317,35 @@ def test_STE_가_그_사람을_거절하면_그_문장을_그대로_보인다(fa
     assert not fake.jobs
 
 
-def test_비밀이_틀리면_ste_auth_이고_다른_client_비밀로는_안_된다(
+def test_비밀이_틀리면_ste_auth(
     fake: FakeSte, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake.secrets["hwax-portal"] = "portal-secret"
+    monkeypatch.setenv(ste.SECRET_ENV, "wrong-secret")
+    with pytest.raises(StageFailure) as caught:
+        _solve(work)
+    assert caught.value.code == "ste_auth"
+    assert "401" in caught.value.message
+    assert not fake.mints
+
+
+def test_client_마다_비밀이면_다른_client_비밀로는_안_된다(
+    fake: FakeSte, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """요청서 S-1 모드 — STE 가 받는 곳마다 비밀을 가른다면(지금은 하나라는 근거뿐)."""
+    fake.secrets_by_client = {CLIENT: SECRET, "hwax-portal": "portal-secret"}
     monkeypatch.setenv(ste.SECRET_ENV, "portal-secret")
     with pytest.raises(StageFailure) as caught:
         _solve(work)
     assert caught.value.code == "ste_auth"
     assert "401" in caught.value.message
+
+
+def test_STE_위임이_꺼져_있으면_ste_auth(fake: FakeSte, work: Path) -> None:
+    fake.secret = ""
+    with pytest.raises(StageFailure) as caught:
+        _solve(work)
+    assert caught.value.code == "ste_auth"
+    assert "404" in caught.value.message
 
 
 def test_401_이면_한_번만_다시_받는다(fake: FakeSte, work: Path) -> None:
@@ -293,13 +380,13 @@ def test_워커끼리_토큰을_나눠_쓰고_서로_죽이지_않는다(fake: F
     first = ste.SteSession(config, ME, http=http, tokens=ste.Tokens(config, http))
     second = ste.SteSession(config, ME, http=http, tokens=ste.Tokens(config, http))
 
-    assert first.call("POST", "/api/uploads", what="t").status_code == 200
-    assert second.call("POST", "/api/uploads", what="t").status_code == 200
+    assert first.call("POST", "/api/uploads", what="t").status_code == 201
+    assert second.call("POST", "/api/uploads", what="t").status_code == 201
     assert len(fake.mints) == 1, "두 번째 워커는 나눠 둔 토큰을 썼다"
 
     fake.revoke(ME)  # 포털 · 다른 기계가 같은 client 로 받았다
-    assert first.call("POST", "/api/uploads", what="t").status_code == 200
-    assert second.call("POST", "/api/uploads", what="t").status_code == 200
+    assert first.call("POST", "/api/uploads", what="t").status_code == 201
+    assert second.call("POST", "/api/uploads", what="t").status_code == 201
     assert len(fake.mints) == 2, "두 번째 워커는 첫 워커가 새로 받은 것을 이어 썼다"
 
     folder = tmp_path / "tokens"
@@ -354,7 +441,30 @@ def test_시간_안에_안_끝나면_STE_에서_취소하고_timeout(fake: FakeS
     with pytest.raises(StageFailure) as caught:
         _solve(work, timeout_seconds=0)
     assert caught.value.code == "timeout"
+    assert "STE 에서 취소했습니다" in caught.value.message
     assert [one.state for one in fake.jobs.values()] == ["CANCELLED"]
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_시간_초과에_취소_창구가_없으면_못_했다고_말하고_크게_남긴다(
+    fake: FakeSte, work: Path, status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.lazy = False
+    fake._run = lambda job: None  # type: ignore[method-assign]
+    fake.cancel_status = status
+    with (
+        caplog.at_level("WARNING", logger=ste.logger.name),
+        pytest.raises(StageFailure) as caught,
+    ):
+        _solve(work, timeout_seconds=0)
+    [job] = fake.jobs
+    assert caught.value.code == "timeout"
+    assert "STE 에서 취소하지 못했습니다" in caught.value.message
+    assert "취소 창구가 없거나" in caught.value.message
+    assert fake.jobs[job].state == "PENDING", "STE 에서는 멈추지 않았다"
+    [warned] = [one for one in caplog_records(caplog) if job in one]
+    assert f"http://ste.test/ste/api/jobs/{job}/cancel" in warned and str(status) in warned
+    assert ste.open_jobs(work)[0]["ste_job_id"] == job, "끝은 워커가 닫으며 적는다"
 
 
 # --- 스펙 · 실행기 ----------------------------------------------------------------------
@@ -393,7 +503,13 @@ def test_실행기는_건_사람을_명령줄로_비밀을_환경으로_준다(t
     assert ste.SECRET_ENV not in runner.child_env(modeling), "솔브 밖 단계에도"
 
 
+def caplog_records(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+
 def test_대기열_요약은_있는_칸만_읽고_남은_코어를_셈한다() -> None:
+    # STE 에서 확인된 꼴 — 노드 수 · 컨트롤러(호스트 이름은 싣지 않는다).
+    assert ste._queue({"nodes_total": 24, "controller": "ste-head-01"}) == {"nodes_total": 24}
     assert ste._queue(
         {"partition": "alpha", "cpus_total": 2944, "cpus_allocated": 2722, "nodes": [1, 2]}
     ) == {"partition": "alpha", "cpus_total": 2944, "cpus_allocated": 2722, "cpus_idle": 222}

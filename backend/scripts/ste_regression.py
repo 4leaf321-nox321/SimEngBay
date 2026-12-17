@@ -283,7 +283,7 @@ def _points(only: list[str], numbers: list[int]) -> Iterator[tuple[str, Any, Doe
 def _use_fake(root: Path) -> tuple[Any, str]:
     from tests.fake_ste import CLIENT, FakeSte, serve
 
-    fake = FakeSte(secrets_by_client={CLIENT: "fake-ste-secret"}, lazy=False)
+    fake = FakeSte(secret="fake-ste-secret", lazy=False)
     server, url = serve(fake)
     os.environ.update(
         {
@@ -304,6 +304,7 @@ def _use_real(base_url: str | None) -> str:
         ste.SECRET_ENV: settings.ste_sso_secret.strip(),
         ste.CLIENT_ENV: settings.ste_sso_client.strip(),
         ste.APP_ENV: settings.ste_calculix_app.strip(),
+        ste.CA_BUNDLE_ENV: settings.ste_ca_bundle.strip(),
     }
     missing = [name for name in (ste.BASE_URL_ENV, ste.SECRET_ENV) if not values[name]]
     if missing:

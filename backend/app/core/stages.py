@@ -45,6 +45,7 @@ FailureCode = Literal[
     "ste_auth",  # 건 사람 명의의 STE 토큰을 못 받았다(설정 없음 · 건 사람 없음 · STE 거절)
     "ste_unavailable",  # STE 가 응답이 없거나 5xx 다
     "ste_rejected",  # STE 가 업로드 · 제출을 4xx 로 거절했다
+    "ste_transfer",  # STE 가 받은 덱의 sha256 이 보낸 것과 다르다 — 전송 중 손상(잡을 안 냈다)
     "internal",  # 코어의 버그 — 트레이스백이 로그에 있다
 ]
 

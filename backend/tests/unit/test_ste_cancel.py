@@ -30,7 +30,7 @@ def _done(folder: Path, params: object) -> Outcome:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSte:
-    made = FakeSte(secrets_by_client={CLIENT: SECRET}, runner=_done, hold=True)
+    made = FakeSte(secret=SECRET, runner=_done, hold=True)
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(made.handle))
     return made
 
@@ -139,6 +139,53 @@ def test_STE_에_못_닿아도_던지지_않고_까닭을_남긴다(
 
     assert closed["ste_state"] == ste.CANCEL_REQUESTED
     assert "503" in closed["cancel_error"]
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_취소_창구가_없다는_답이면_기다리지_않고_크게_남긴다(
+    fake: FakeSte,
+    config: ste.SteConfig,
+    tmp_path: Path,
+    status: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """취소 경로는 짐작이다(Q5) — 틀렸으면 STE 는 404 · 405 를 주고 잡은 끝까지 돈다. 전에는
+    그 4xx 를 지나쳐 60초 동안 상태만 묻다가 「취소를 청함」 으로 조용히 끝냈다."""
+    job = _submitted(config, tmp_path)
+    fake.cancel_status = status
+    naps: list[float] = []
+    asked = len(fake.requests)
+
+    with caplog.at_level("WARNING", logger=ste.logger.name):
+        [closed] = ste.close_open(config, tmp_path, email=ME, sleep=naps.append)
+
+    assert fake.jobs[job].state == "RUNNING", "STE 에서는 멈추지 않았다"
+    assert closed["ste_state"] == ste.CANCEL_REQUESTED
+    assert "취소 창구가 없거나" in closed["cancel_error"]
+    assert str(status) in closed["cancel_error"]
+    assert naps == [], "기다리지 않는다"
+    assert [(method, path) for method, path, _ in fake.requests[asked:]] == [
+        ("POST", f"/ste/api/jobs/{job}/cancel")
+    ], "상태를 묻지 않았다"
+    warned = " ".join(one.getMessage() for one in caplog.records if one.levelname == "WARNING")
+    assert job in warned and str(status) in warned
+    assert f"http://ste.test/ste/api/jobs/{job}/cancel" in warned
+    [record] = ste.read_ledger(tmp_path)
+    assert record["cancel_error"] == closed["cancel_error"], "장부에 남는다"
+    assert ste.open_jobs(tmp_path) == []
+
+
+def test_CA_파일을_못_읽으면_던지지_않고_까닭을_남긴다(
+    fake: FakeSte, config: ste.SteConfig, tmp_path: Path
+) -> None:
+    job = _submitted(config, tmp_path)
+    broken = dataclasses.replace(config, ca_bundle=str(tmp_path / "없는-ca.pem"))
+
+    [closed] = ste.close_open(broken, tmp_path, email=ME)
+
+    assert fake.jobs[job].state == "RUNNING"
+    assert closed["ste_state"] == ste.CANCEL_REQUESTED
+    assert ste.CA_BUNDLE_ENV in closed["cancel_error"]
 
 
 def test_끝을_적은_잡은_건드리지_않는다(

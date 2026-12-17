@@ -1,8 +1,9 @@
 """풀 곳 고르기(요청서 E-2) — **지금 이 사람이 STE 를 고를 수 있나**, 못 고르면 까닭.
 
 `GET /simulations/solve-places` 는 STE 를 그 사람 명의로 물어 본다(가짜 STE —
-`tests/fake_ste.py`). STE 가 안 돼 실패한 작업은 「이 서버에서 다시」(`retry` 의 `solve_on`)로
-풀 곳을 바꿔 다시 건다.
+`tests/fake_ste.py`) — 닿나(`/api/health`) · 토큰이 사나(`/api/auth/me`)로 판정하고 대기열
+(`/api/cluster`)은 덤이다. STE 가 안 돼 실패한 작업은 「이 서버에서 다시」(`retry` 의
+`solve_on`)로 풀 곳을 바꿔 다시 건다.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def clean(db: Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSte:
-    made = FakeSte(secrets_by_client={CLIENT: "ste-secret"})
+    made = FakeSte(secret="ste-secret")
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(made.handle))
     monkeypatch.setattr(get_settings(), "ste_base_url", "http://ste.test/ste")
     monkeypatch.setattr(get_settings(), "ste_sso_secret", "ste-secret")
@@ -95,14 +96,67 @@ def test_그_사람_명의로_물어_대기열을_보인다(
 ) -> None:
     ste_place = _places(client, member)["ste"]
     assert ste_place["available"] is True and ste_place["reason"] is None
-    assert ste_place["queue"]["cpus_idle"] == 2944 - 2722, "남은 코어를 셈한다"
-    assert ste_place["queue"]["partition"] == "alpha"
-    assert ste_place["queue"]["mine_pending"] == 0
+    # 실제 STE 의 대기열에서 확인된 칸은 노드 수뿐이다 — 나머지는 모름(비움).
+    assert ste_place["queue"]["nodes_total"] == 24
+    assert (
+        ste_place["queue"]["cpus_idle"] is None and ste_place["queue"]["mine_pending"] is None
+    )
+    assert "controller" not in ste_place["queue"], "헤드 호스트 이름은 싣지 않는다"
     assert fake.mints == [(member.email, CLIENT)], "그 사람 명의로"
+    # 닿나 → 토큰(받고 · 확인) → 대기열(덤) 차례.
+    asked_paths = [path.removeprefix("/ste") for _, path, _ in fake.requests]
+    assert asked_paths[:4] == ["/api/health", "/api/auth/sso", "/api/auth/me", "/api/cluster"]
     # 30초 안에는 다시 묻지 않는다.
     asked = len(fake.requests)
     _places(client, member)
     assert len(fake.requests) == asked
+
+
+def test_요청서_S3_의_칸이_오면_읽고_남은_코어를_셈한다(
+    client: TestClient, member: Signed, fake: FakeSte
+) -> None:
+    fake.cluster = {
+        "nodes_total": 24,
+        "partition": "alpha",
+        "cpus_total": 2944,
+        "cpus_allocated": 2722,
+        "jobs_pending": 3,
+    }
+    fake.cluster_mine = True
+    queue = _places(client, member)["ste"]["queue"]
+    assert queue["cpus_idle"] == 2944 - 2722, "남은 코어를 셈한다"
+    assert queue["partition"] == "alpha"
+    assert queue["mine_pending"] == 0
+
+
+def test_대기열이_5xx_여도_STE_를_고를_수_있다(
+    client: TestClient, member: Signed, fake: FakeSte
+) -> None:
+    """헤드의 slurm 조회 하나가 STE 전체를 막지 않는다 — 대기열은 「모름」."""
+    fake.fault("cluster", 503)
+    ste_place = _places(client, member)["ste"]
+    assert ste_place["available"] is True and ste_place["reason"] is None
+    assert ste_place["queue"] is None
+
+
+def test_STE_가_아프면_토큰을_받지_않고_못_고른다(
+    client: TestClient, member: Signed, fake: FakeSte
+) -> None:
+    fake.fault("health", 502)
+    ste_place = _places(client, member)["ste"]
+    assert ste_place["available"] is False
+    assert "502" in ste_place["reason"]
+    assert fake.mints == [], "닿는지 먼저 — 그 사람의 토큰을 바꾸지 않는다"
+
+
+def test_토큰이_안_받아지면_못_고른다(
+    client: TestClient, member: Signed, fake: FakeSte
+) -> None:
+    fake.fault("me", 401, 401)
+    ste_place = _places(client, member)["ste"]
+    assert ste_place["available"] is False
+    assert "401" in ste_place["reason"]
+    assert len(fake.mints) == 2, "401 이면 한 번만 다시 받는다"
 
 
 def test_STE_가_그_사람을_거절하면_그_문장을_보인다(

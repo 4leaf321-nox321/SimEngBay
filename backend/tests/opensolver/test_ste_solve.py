@@ -40,7 +40,7 @@ def ready() -> None:
 
 @pytest.fixture
 def fake_ste(ready: None) -> Iterator[tuple[FakeSte, str]]:
-    fake = FakeSte(secrets_by_client={CLIENT: SECRET}, lazy=False)
+    fake = FakeSte(secret=SECRET, lazy=False)
     server, url = serve(fake)
     try:
         yield fake, url
@@ -177,12 +177,16 @@ def test_같은_덱을_로컬과_STE_로_풀면_같다(
         assert remote == pytest.approx(ours, rel=1e-6)
         assert ours[2] == pytest.approx(100.0, rel=1e-6), "바닥 반력이 하중과 같다"
     [record] = ste.read_ledger(there)
-    assert record["ste_state"] == "COMPLETED" and record["ccx_sha256"]
+    assert record["ste_state"] == "COMPLETED"
+    # 실제 STE 는 ccx 지문을 상태에 싣지 않는다(근거 없음 — 가짜도 기본으로 안 싣는다) · 앱이
+    # `ccx.out` 첫 줄에 찍지도 않는다 — 그러면 모른다로 두고 견주지 않는다(E-5).
+    assert record["ccx_sha256"] is None and "ccx_matches_local" not in record
     assert record["equation_solver_threads"] == (1 if step == "modal" else record["threads"])
     for path in there.iterdir():
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="replace")
-            assert "kst_" not in text and SECRET not in text, path.name
+            assert SECRET not in text, path.name
+            assert not any(token in text for token in fake.issued), path.name
 
 
 def test_ERROR_덱은_로컬과_같은_실패로_끝난다(
@@ -223,7 +227,7 @@ def test_취소하면_자식을_멈추고_STE_잡도_다음_폴링_안에_CANCEL
     """요청서 E-4 · 받아들임 7. 자식은 SIGTERM 으로 바로 죽는다 — 낸 잡의 「끝」 줄이 없다.
     워커가 그 장부를 보고 낸 사람 명의로 취소한다(`ste.close_open` ·
     `services._note_ste_jobs`)."""
-    fake = FakeSte(secrets_by_client={CLIENT: SECRET}, lazy=False, hold=True)
+    fake = FakeSte(secret=SECRET, lazy=False, hold=True)
     server, url = serve(fake)
     tokens = tmp_path / "tokens"
     try:

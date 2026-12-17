@@ -37,7 +37,7 @@ export function solveOnOf(spec: Record<string, unknown> | null | undefined): Sol
 }
 
 /** STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). */
-export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected'])
+export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected', 'ste_transfer'])
 
 export function solverOf(spec: Record<string, unknown> | null | undefined): string {
   const value = spec?.solver
@@ -74,6 +74,7 @@ export const FAILURE_LABELS: Record<string, string> = {
   ste_auth: 'STE 에 건 사람 명의로 들어가지 못했습니다 — STE 권한 · 서버의 STE 설정을 보거나 이 서버에서 다시 풉니다',
   ste_unavailable: 'STE 가 응답하지 않았습니다 — 잠시 뒤 다시 걸거나 이 서버에서 풉니다',
   ste_rejected: 'STE 가 업로드 · 제출을 거절했습니다 — 메시지의 STE 사유를 확인합니다',
+  ste_transfer: 'STE 에 업로드한 덱이 전송 중에 손상됐습니다 — 다시 실행하거나 이 서버에서 풉니다',
   internal: '내부 오류입니다 — 서버 로그를 확인합니다',
 }
 

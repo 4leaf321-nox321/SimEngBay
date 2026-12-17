@@ -5,7 +5,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { RuntimeSetting } from '@/shared/api/types'
+import type { RuntimeSetting, SteCheck } from '@/shared/api/types'
 
 const get = vi.hoisted(() => vi.fn())
 const put = vi.hoisted(() => vi.fn())
@@ -88,5 +88,25 @@ describe('서버 화면 · 해석 설정', () => {
     del.mockResolvedValue({ ...POLL, value: '20', source: 'env' })
     fireEvent.click(await screen.findByRole('button', { name: '서버 설정 지우기' }))
     await waitFor(() => expect(del).toHaveBeenCalledWith('/server/settings/ste_poll_seconds'))
+  })
+
+  it('STE 묶음의 연결 점검은 클릭할 때만 묻고, 닿나 · 위임 비밀을 보인다', async () => {
+    await show([POLL])
+    await screen.findByText('STE 상태를 묻는 간격')
+    expect(get).toHaveBeenCalledTimes(1)
+    const found: SteCheck = {
+      base_url: 'https://hwax.example/ste',
+      client: 'example-client',
+      ca_bundle: '',
+      reachable: true,
+      reach_note: 'STE 에 닿습니다(상태 확인 HTTP 200).',
+      secret: 'wrong',
+      secret_note: 'STE 가 이 서버의 위임 비밀이 틀렸다고 합니다(401)',
+    }
+    get.mockResolvedValueOnce(found)
+    fireEvent.click(screen.getByRole('button', { name: '연결 점검' }))
+    await waitFor(() => expect(get).toHaveBeenLastCalledWith('/server/ste-check'))
+    expect(await screen.findByText('STE 에 닿습니다(상태 확인 HTTP 200).')).toBeInTheDocument()
+    expect(screen.getByText(/틀림 — STE 가 이 서버의 위임 비밀이 틀렸다고 합니다/)).toBeInTheDocument()
   })
 })

@@ -135,7 +135,7 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 - **풀 곳**: 기본은 이 서버다. 사용자가 STE 클러스터를 말하면 `recipe_schema` 의 `solve_places` 로
   고를 수 있나 보고(못 고르면 `reason` 을 그대로 전한다) `jobs_create(…, solve_on="ste")` — CalculiX 만,
   솔브만 STE 에서 하고 잡은 **그 사람 명의**로 나간다. STE 가 안 돼 실패하면(`ste_auth` ·
-  `ste_unavailable` · `ste_rejected`) 서버는 몰래 이 서버로 풀지 않는다 — 사용자가 원하면
+  `ste_unavailable` · `ste_rejected` · `ste_transfer`) 서버는 몰래 이 서버로 풀지 않는다 — 사용자가 원하면
   `job_retry(job_id, solve_on="local")`.
 
 <!--@ conditions -->

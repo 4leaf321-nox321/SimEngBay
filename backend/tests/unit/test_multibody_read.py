@@ -419,22 +419,20 @@ def test_같은_파트가_처음_속도_두_줄에_들면_막는다() -> None:
     assert [one.on for one in made.initial] == ["전체"]
 
 
-def test_Mechanical_대조는_1차_밖의_종류를_까닭과_함께_막는다() -> None:
-    """사용자 결정 U2 — Mechanical 대조는 회전 · 미끄럼 조인트, 각속도 구동만(M-4b 에서
-    넓힌다). 까닭은 무엇을 고르면 되는지 말한다."""
+def test_Mechanical_대조는_받지_않는_종류를_까닭과_함께_막는다() -> None:
+    """사용자 결정 U2 — Mechanical 대조는 M-4b 부터 조인트 다섯, 회전 구동 셋(원통의 회전 쪽
+    포함), 바디 외력 · 외부 토크를 받는다. 미끄럼 구동 · 힘 요소 · 처음 속도는 아직이다. 까닭은
+    무엇을 고르면 되는지 말한다."""
     tail = (
         "은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오."
     )
     expected = {
-        ("동역학_고정외팔", None): [("joint", "조인트 「뿌리」", "고정 조인트")],
-        ("동역학_원통구동둘", "구동 둘"): [
-            ("joint", "조인트 「원통」", "원통 조인트"),
-            ("driver", "구동 「올림」", "속도 구동"),
-        ],
+        ("동역학_원통구동둘", "구동 둘"): [("driver", "구동 「올림」", "속도 구동")],
+        ("동역학_연직피스톤", "변위"): [("driver", "구동 「구동」", "변위 구동")],
         ("동역학_스프링예하중", None): [
             ("force_element", "스프링-댐퍼 「누름 스프링」", "스프링-댐퍼")
         ],
-        ("동역학_외부토크", None): [("body_load", "외부 토크 「비틀기」", "외부 토크")],
+        ("동역학_부싱", None): [("force_element", "부싱 「고무」", "부싱")],
         ("동역학_처음속도진자", None): [("initial", "처음 속도 「전체」", "처음 속도")],
     }
     for (folder, case), flags in expected.items():
@@ -442,8 +440,18 @@ def test_Mechanical_대조는_1차_밖의_종류를_까닭과_함께_막는다()
         assert [(one.kind, one.what, one.why) for one in found] == [
             (kind, what, f"{label}{tail}") for kind, what, label in flags
         ], folder
-    for folder in ("동역학_진자", "동역학_슬라이더크랭크", "동역학_비대칭회전체"):
-        assert multibody.beyond(_read(folder), "ansys") == []
+    for folder, case in (
+        ("동역학_진자", None),
+        ("동역학_슬라이더크랭크", None),
+        ("동역학_비대칭회전체", None),
+        ("동역학_고정외팔", None),
+        ("동역학_구면진자", None),
+        ("동역학_원통구동둘", "돌리며 떨어뜨리기"),
+        ("동역학_회전각진자", None),
+        ("동역학_바디외력", None),
+        ("동역학_외부토크", None),
+    ):
+        assert multibody.beyond(_read(folder, case=case), "ansys") == [], folder
 
 
 # --- 받지 않는 것은 까닭과 함께 막는다 ---------------------------------------------------

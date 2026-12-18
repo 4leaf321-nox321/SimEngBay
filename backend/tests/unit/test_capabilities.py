@@ -407,7 +407,8 @@ CARRIES: dict[tuple[str, str], tuple[str, str | None]] = {
     ("joints", "revolute"): ("동역학_진자", None),
     ("joints", "translational"): ("동역학_슬라이더크랭크", None),
     ("joints", "fixed"): ("동역학_고정외팔", None),
-    ("joints", "cylindrical"): ("동역학_원통구동둘", "구동 둘"),
+    # 「구동 둘」 은 미끄럼 속도 구동이 있어 Mechanical 대조가 막는다 — 원통만 담은 케이스로.
+    ("joints", "cylindrical"): ("동역학_원통구동둘", "돌리며 떨어뜨리기"),
     ("joints", "spherical"): ("동역학_구면진자", None),
     ("drivers", "angular_velocity"): ("동역학_슬라이더크랭크", None),
     ("drivers", "angle"): ("동역학_회전각진자", None),
@@ -552,8 +553,7 @@ def test_다물체_장의_항목은_다물체_읽기와_같은_말을_한다(
 
 def test_다물체_장은_받는_목록의_정본을_그대로_싣는다() -> None:
     """솔버마다 받는 묶음이 다르다(M-4a, 사용자 결정 U2) — 정본은 `multibody.read.SOLVERS`.
-    받는 것이 없는 묶음(Mechanical 대조의 힘 요소 · 바디 외력)은 빈 목록이고 읽는 칸을 싣지
-    않는다."""
+    받는 것이 없는 묶음(Mechanical 대조의 힘 요소)은 빈 목록이고 읽는 칸을 싣지 않는다."""
     assert set(capabilities.MULTIBODY_SOLVERS) == set(multibody_read.SOLVERS)
     assert multibody_read.SOLVERS["exudyn"] == (multibody_read.GROUPS, multibody_read.INITIAL)
     assert multibody_read.SOLVERS["ansys"] == (multibody_read.ANSYS_GROUPS, ())
@@ -584,10 +584,18 @@ def test_다물체_장은_받는_목록의_정본을_그대로_싣는다() -> No
         "initial": ["type", "on", "vector", "unit"],
     }
     ansys = capabilities.analyses("ansys")[capabilities.MULTIBODY]
-    assert ansys["fields"] == common
-    assert (ansys["force_elements"], ansys["body_loads"], ansys["initial"]) == ([], [], [])
-    assert ansys["joints"] == ["revolute", "translational"]
-    assert ansys["drivers"] == ["angular_velocity"]
+    assert ansys["fields"] == {**common, "body_loads": list(multibody_read.BODY_LOAD_KEYS)}
+    assert (ansys["force_elements"], ansys["initial"]) == ([], [])
+    # M-4b — 조인트 다섯, 회전 구동 셋, 바디 외력 · 외부 토크. 미끄럼 구동은 아직이다.
+    assert ansys["joints"] == [
+        "fixed",
+        "revolute",
+        "translational",
+        "cylindrical",
+        "spherical",
+    ]
+    assert ansys["drivers"] == ["angle", "angular_velocity", "angular_acceleration"]
+    assert ansys["body_loads"] == ["force", "torque"]
     # 구조 해석의 장에는 기구 묶음이 칸째 없다(빈 목록은 「아무것도 받지 않음」 이다).
     for solver in capabilities.STRUCTURAL_SOLVERS:
         for recipe, table in capabilities.analyses(solver).items():
@@ -698,24 +706,15 @@ def _filled(value: Any) -> bool:
     return value not in (None, "", [], {})
 
 
-#: Mechanical 대조(1차)를 대상으로 골랐을 때 CompCore 가 거를 것 — (폴더, 케이스) → 찾은 것.
-#: M-4b 에서 대조를 넓히면 줄어든다. 처음 셋은 없다.
+#: Mechanical 대조를 대상으로 골랐을 때 CompCore 가 거를 것 — (폴더, 케이스) → 찾은 것.
+#: M-4b 뒤로는 미끄럼 구동 · 힘 요소 · 처음 속도만 남는다(나머지 픽스처는 없다).
 ANSYS_FINDINGS: dict[tuple[str, str], list[str]] = {
-    ("동역학_고정외팔", "매달기"): ["joints[0]: fixed"],
-    ("동역학_구면진자", "흔들기"): ["joints[0]: spherical"],
-    ("동역학_원통구동둘", "구동 둘"): ["joints[0]: cylindrical", "drivers[1]: velocity"],
-    ("동역학_원통구동둘", "돌리며 떨어뜨리기"): [
-        "joints[0]: cylindrical",
-        "drivers[0]: angular_acceleration",
-    ],
-    ("동역학_회전각진자", "들어 올리기"): ["drivers[0]: angle"],
+    ("동역학_원통구동둘", "구동 둘"): ["drivers[1]: velocity"],
     ("동역학_연직피스톤", "가속도"): ["drivers[0]: acceleration"],
     ("동역학_연직피스톤", "속도"): ["drivers[0]: velocity"],
     ("동역학_연직피스톤", "변위"): ["drivers[0]: displacement"],
     ("동역학_스프링예하중", "놓기"): ["force_elements[0]: spring_damper"],
     ("동역학_부싱", "돌리기"): ["force_elements[0]: bushing"],
-    ("동역학_바디외력", "밀기"): ["body_loads[0]: force"],
-    ("동역학_외부토크", "비틀기"): ["body_loads[0]: torque"],
     ("동역학_처음속도진자", "밀어 놓기"): ["initial[0]: velocity"],
 }
 
@@ -732,8 +731,9 @@ ANSYS_FINDINGS: dict[tuple[str, str], list[str]] = {
 def test_CompCore_가_다물체_장으로_픽스처를_막지_않는다(path: Path) -> None:
     """M-3 의 끝 기준(CompCore 의 다물체 DOE 막기가 풀린다) — 대상 솔버를 비운 케이스는
     표 하나라도 다물체를 받으면 되고(`check_untargeted`), 고른 케이스는 그 장으로 거른다.
-    Exudyn 장은 모든 픽스처를 지나고, Mechanical 대조(1차)의 장은 처음 셋만 지난다 —
-    나머지는 CompCore 가 「이 솔버가 아직 받지 않음」 으로 거른다(`ANSYS_FINDINGS`)."""
+    Exudyn 장은 모든 픽스처를 지나고, Mechanical 대조의 장은 미끄럼 구동 · 힘 요소 · 처음
+    속도가 든 케이스만 CompCore 가 「이 솔버가 아직 받지 않음」 으로 거른다
+    (`ANSYS_FINDINGS`)."""
     payload: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     assert all(not one["target"]["solver"] for one in payload["conditions"]["cases"])
     tables = {solver: capabilities.analyses(solver) for solver in capabilities.SOLVERS}

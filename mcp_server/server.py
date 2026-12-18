@@ -675,8 +675,9 @@ async def capabilities(ctx: Context, solver: str | None = None) -> Any:
     조인트 `joints` · 힘 요소 `force_elements` · 구동 `drivers` · 바디 하중 `body_loads` ·
     이력 `histories`(묶음마다 받는 종류, 읽는 칸은 `fields.<묶음>`)와 처음 속도 `initial`.
     구속 · 접촉은 비어 있다(기구가 대신한다). exudyn 은 계약 전부를, Mechanical 대조
-    (ansys)는 아직 회전 · 미끄럼 조인트와 각속도 구동만 받는다 — 그 밖을 쓴 케이스는
-    작업을 만들기 전에 막는다. 최종 판정은 작업을 만들 때다(`folder_preview`)."""
+    (ansys)는 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부 토크를 받는다. 미끄럼 구동 ·
+    힘 요소 · 처음 속도를 쓴 케이스는 작업을 만들기 전에 막는다. 최종 판정은 작업을 만들
+    때다(`folder_preview`)."""
     return await _get(
         ctx, "/api/simulations/capabilities", {"solver": solver} if solver else None
     )

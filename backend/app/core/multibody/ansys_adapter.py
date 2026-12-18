@@ -7,10 +7,12 @@
 - **모델링**(Ansys 워커 · PyMechanical 임베디드): 점 파일 → 덱(`build.make_deck` — Exudyn 과
   같은 `mechanism.json`) → 짓는 계획(`ansys_map.plan` — 중복 구속이면 풀 성분을 고르고, 못
   고르면 Mechanical 을 띄우기 전에 멈춘다) → 형상 · 바디 짝짓기(`bodies.match_bodies`) →
-  강체 · 조인트(좌표계는 늘 우리 축, `ReferenceCoordinateSystem`) · 각속도 구동(시간 표) ·
-  중력 · 해석 설정(걸음 = 덱 간격, 자동 간격 끔, 결과 N 점) · 명령 조각(HHT-α) →
-  `WriteInputFile` → 입력 파일 확인(`check_input`) · 고치기(`patch` — 점 파일의 질량 · 관성 ·
-  무게중심, POST26 내보내기) → `model.dat` · `ansys_map.json`.
+  강체 · 조인트(좌표계는 늘 우리 축, `ReferenceCoordinateSystem` — 고정은 모두 묶은
+  General) · 회전 구동(각 · 각속도 · 각가속도의 시간 표) · 바디 외력 · 외부 토크(Remote
+  Force · Moment, 전역 성분 표) · 중력 · 해석 설정(걸음 = 덱 간격, 자동 간격 끔, 결과 N 점) ·
+  명령 조각(HHT-α) → `WriteInputFile` → 입력 파일 확인(`check_input` — 조인트 종류 · 구동의
+  `dj` · 하중의 원격 점) · 고치기(`patch` — 점 파일의 질량 · 관성 · 무게중심, POST26
+  내보내기) → `model.dat` · `ansys_map.json`.
 - **솔브**: MAPDL 배치(`-smp -np 1`) → 로그로 HHT-α · 걸음 수 · 파트 질량 확인 → POST26 CSV →
   `histories.npz`(Exudyn 과 같은 꼴 · 같은 부호). 추출은 두 솔버가 같다(`extract`).
 
@@ -205,9 +207,10 @@ def _model(
     joints: dict[str, Any] = {}
     for joint in drawn.joints:
         joints[joint.name] = _joint(app, joint, by_name)
-    end = float(deck["time"]["end"])
-    for driver in deck["drivers"]:
-        _driver(analysis, driver, joints[driver["joint"]], end)
+    for driver in drawn.drivers:
+        _driver(analysis, driver, joints[driver.joint])
+    for load in drawn.loads:
+        _body_load(app, analysis, load, by_name[load.body])
     vector = (deck.get("gravity") or {}).get("vector")
     axis = ansys_map.gravity_axis(vector)
     if axis is not None:
@@ -301,25 +304,66 @@ def _frame(app: Any, plan: ansys_map.JointPlan) -> Any:
     return cs
 
 
-def _driver(analysis: Any, driver: dict[str, Any], joint: Any, end: float) -> None:
-    """각속도 구동 — 조인트의 Z 회전 속도를 시간 표로(덱의 배율 표 x 크기)."""
+def _driver(analysis: Any, plan: ansys_map.DriverPlan, joint: Any) -> None:
+    """회전 구동 — 조인트의 Z 회전(각 · 각속도 · 각가속도)을 시간 표로(덱의 배율 표 x
+    크기). 원통은 DOF 를 RotationZ 로 고른다 — 고르지 않으면 Mechanical 이 `dj` 줄을 쓰지
+    않는다(실측, 입력 파일 확인이 잡는다)."""
     enums = _global("Ansys").Mechanical.DataModel.Enums
     quantity = _global("Quantity")
-    table = ansys_map.driver_table(driver, end)
     try:
         load = analysis.AddJointLoad()
-        load.Name = driver["name"]
+        load.Name = plan.name
         load.Joint = joint
-        load.JointConditionType = enums.JointConditionType.RotationalVelocity
+        load.JointConditionType = getattr(enums.JointConditionType, plan.condition)
+        if plan.pick_dof:
+            load.DOF = enums.KinematicDOF.RotationZ
         load.Magnitude.Inputs[0].DiscreteValues = [
-            quantity(f"{time_s:.15g} [sec]") for time_s, _ in table
+            quantity(f"{time_s:.15g} [sec]") for time_s, _ in plan.table
         ]
         load.Magnitude.Output.DiscreteValues = [
-            quantity(f"{speed:.15g} [rad sec^-1]") for _, speed in table
+            quantity(f"{value:.15g} [{plan.unit}]") for _, value in plan.table
         ]
     except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
         raise _translated(
-            failure, "internal", f"구동 「{driver['name']}」 을 걸지 못했습니다"
+            failure, "internal", f"구동 「{plan.name}」 을 걸지 못했습니다"
+        ) from failure
+
+
+def _body_load(app: Any, analysis: Any, plan: ansys_map.LoadPlan, body: Any) -> None:
+    """바디 외력(Remote Force) · 외부 토크(Moment) — 파트 전체에 걸고 성분은 전역 표로.
+    Remote Force 는 거는 점을 좌표로 준다(원격 점이 강체의 질량 절점에 강체로 이어져 파트와
+    함께 움직인다). 따라 돌지 않게 `FollowerLoad` 를 끈다 — 성분으로 정의한 하중은 켜도 입력
+    파일이 같았다(실측: 원격 점 절점의 `f` 는 전역 방향 그대로다)."""
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    quantity = _global("Quantity")
+    selection_type = _global("Ansys").ACT.Interfaces.Common.SelectionTypeEnum
+    unit = ansys_map.LOAD_UNITS[plan.kind]
+    try:
+        load = analysis.AddRemoteForce() if plan.kind == "force" else analysis.AddMoment()
+        # 입력 파일에 「Remote Point Used by "SEB_L1"」 로 적힌다 — 한글 이름은 깨진다(실측).
+        load.Name = plan.tag
+        whole = app.ExtAPI.SelectionManager.CreateSelectionInfo(
+            selection_type.GeometryEntities
+        )
+        whole.Ids = [int(body.GetGeoBody().Id)]
+        load.Location = whole
+        load.DefineBy = enums.LoadDefineBy.Components
+        if plan.kind == "force":
+            load.FollowerLoad = False
+            for name, value in zip(
+                ("XCoordinate", "YCoordinate", "ZCoordinate"), plan.origin_mm, strict=True
+            ):
+                setattr(load, name, quantity(f"{value:.15g} [mm]"))
+        times = [quantity(f"{time_s:.15g} [sec]") for time_s in plan.times]
+        for axis, name in enumerate(("XComponent", "YComponent", "ZComponent")):
+            component = getattr(load, name)
+            component.Inputs[0].DiscreteValues = times
+            component.Output.DiscreteValues = [
+                quantity(f"{values[axis]:.15g} [{unit}]") for values in plan.values
+            ]
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"하중 「{plan.name}」 을 걸지 못했습니다"
         ) from failure
 
 

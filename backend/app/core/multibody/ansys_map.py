@@ -6,7 +6,7 @@ Mechanical 이 쓴 입력 파일(`model.dat`)을 고치고(질량 · 관성 · �
 MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력**(`histories.npz`)으로
 옮긴다. 그 뒤(`extract`)는 두 솔버가 같다.
 
-## 실측으로 정한 것(M-5a 탐색 · M-5b, 2026-12-18, 2025 R2 Student · Windows)
+## 실측으로 정한 것(M-5a 탐색 · M-5b · M-4b, 2026-12-18, 2025 R2 Student · Windows)
 
 - **질량 · 관성은 점 파일 값으로 덮는다.** Mechanical 은 강체를 MASS21 한 점으로 보내고 그 값을
   형상 x Engineering Data 밀도(기본 구조용 강)로 잰다 — 알루미늄 파트면 2.9 배 무겁다. 입력
@@ -27,6 +27,18 @@ MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력*
   가 잰 **action 쪽 조인트 점** 둘레 그대로다(실측: 바닥 미끄럼의 Z 모멘트가 0) — 계약의 점과
   같다(M-4a, CompCore 에 청한 Q1). Exudyn 쪽이 base 쪽 점에서 옮겨 온다
   (`exudyn_adapter._to_contract`).
+- **원통(KEYOPT(1) 11 · KEYOPT(4) 1)도 같다** — 반력은 base 틀 성분, 모멘트는 action 쪽 점
+  둘레라 미끄러진 거리와 상관없다(M-4b: 0.5 rad 돌며 1224 mm 떨어진 몸통의 평면 안 모멘트
+  1e-13 N·mm, base 쪽 점이면 37.5 N·mm). 구면(15)은 모멘트 SMISC 4..6 이 0 이다.
+- **고정은 모두 묶은 General(16)로 짓는다** — Mechanical 의 Fixed 조인트는 MPC184 가 아니다
+  (바닥이면 원격 점의 `d,…,all`, 파트끼리면 접촉 요소의 강체 고리, M-4b).
+- **회전 구동은 Joint Load 하나** — `dj,all,rotz|omgz|dmgz,%표%`(그 조인트 type 만 고른
+  `esel` 사이). 풀린 자유도가 둘인 원통은 DOF 를 RotationZ 로 골라야 줄이 적힌다 — 고르지
+  않으면 줄 없이 풀린다(`DriverPlan.pick_dof`, 입력 파일 확인 `_check_drives`).
+- **바디 외력 · 외부 토크는 Remote Force · Moment** — 질량 절점에 MPC 로 이은 원격 점(돌리지
+  않은 절점)에 전역 성분 `f`. 따라 돌지 않는다(M-4b 풀이: 바디외력의 가장 큰 각 180°, 기울인
+  외부 토크의 반력 모멘트가 -X 그대로). Follower Load 를 켜도 성분 정의에서는 입력 파일이
+  같았다.
 - **수치 감쇠는 HHT-α**(α_m = 0)를 Exudyn 과 같은 ρ∞ 로(`integration`). generalized-α
   (α_m ≠ 0)는 MAPDL 에서 진폭 감쇠가 α_f · Δt 에 비례해 커서(탐색 9장) α_f 가 가장 작은
   HHT-α 를 쓴다. 풀이 로그가 되읽은 값으로 확인한다(`integration_echo`).
@@ -47,7 +59,7 @@ import itertools
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -73,14 +85,52 @@ STANDARD_GRAVITY = 9.80665
 #: 덮어쓴 값과 Mechanical 이 형상에서 잰 값이 이보다(%) 다르면 결과에 적는다(ADR 0017 M-5).
 MASS_WARNING_PCT = 1.0
 #: 조인트 종류 → 원래 풀어 둔 성분(우리 조인트 좌표계, `checks.COMPONENTS`).
-NATURAL_FREE: dict[str, tuple[int, ...]] = {"revolute": (5,), "translational": (2,)}
+NATURAL_FREE: dict[str, tuple[int, ...]] = {
+    "fixed": (),
+    "revolute": (5,),
+    "translational": (2,),
+    "cylindrical": (2, 5),
+    "spherical": (3, 4, 5),
+}
+#: 덱의 조인트 종류 → Mechanical `JointType`(푼 성분이 없을 때). **고정은 모두 묶은
+#: General** 로 짓는다 — Mechanical 의 Fixed 는 MPC184 가 아니라(바닥이면 `d,…,all`, 파트끼리면
+#: 접촉 요소의 강체 고리, 실측 M-4b) 반력을 SMISC 로 읽을 요소가 없다.
+MECHANICAL_TYPES = {
+    "fixed": "General",
+    "revolute": "Revolute",
+    "translational": "Translational",
+    "cylindrical": "Cylindrical",
+    "spherical": "Spherical",
+}
 #: 한 조인트 안에서 풀어 볼 차례 — 모멘트(회전)를 힘(이동)보다 먼저.
 RELEASE_ORDER = (3, 4, 5, 0, 1, 2)
 #: 우리 성분 k ← SMISC 번호 `order[k]`(0 부터). 미끄럼은 Mechanical 좌표계가 (z, x, y) 다.
 IDENTITY_ORDER = (0, 1, 2, 3, 4, 5)
 SLIDE_ORDER = (1, 2, 0, 4, 5, 3)
 #: MPC184 의 KEYOPT(1) — 입력 파일에서 조인트 종류를 확인한다(실측).
-KEYOPT = {"Revolute": 6, "Translational": 10, "General": 16}
+KEYOPT = {
+    "Revolute": 6,
+    "Translational": 10,
+    "Cylindrical": 11,
+    "Spherical": 15,
+    "General": 16,
+}
+#: 회전축이 우리 Z 인 종류 — MPC184 의 KEYOPT(4) = 1(「Z Axis is revolute axis」, 실측)을
+#: 견준다(0 이면 X 축이 회전축이라 반력 성분이 딴 축으로 나온다).
+Z_AXIS_TYPES = ("Revolute", "Cylindrical")
+#: 회전 구동 → (Mechanical `JointConditionType`, 표 값의 단위, MAPDL `DJ` 이름표) — 실측
+#: (`dj,all,rotz|omgz|dmgz,%표%`, 그 조인트의 요소 종류만 골라 건다).
+DRIVE_CONDITIONS: dict[str, tuple[str, str, str]] = {
+    "angle": ("Rotation", "rad", "rotz"),
+    "angular_velocity": ("RotationalVelocity", "rad sec^-1", "omgz"),
+    "angular_acceleration": ("RotationalAcceleration", "rad sec^-2", "dmgz"),
+}
+#: 바디 하중 → MAPDL `F` 이름표(전역 성분 셋) · Mechanical 표 값의 단위(세션 mm · N).
+LOAD_LABELS: dict[str, tuple[str, str, str]] = {
+    "force": ("fx", "fy", "fz"),
+    "torque": ("mx", "my", "mz"),
+}
+LOAD_UNITS = {"force": "N", "torque": "N mm"}
 #: General 조인트의 회전 자유 → Mechanical `JointRotationDOFType` 이름.
 ROTATION_TYPES: dict[frozenset[int], str] = {
     frozenset(): "FixAll",
@@ -313,7 +363,8 @@ class JointPlan:
     base: str
     action: str
     mechanical: str
-    """Mechanical `JointType` 이름 — Revolute · Translational · General."""
+    """Mechanical `JointType` 이름 — Revolute · Translational · Cylindrical · Spherical ·
+    General(고정 · 푼 조인트)."""
     tag: str
     """`JointElementAPDLName` — 입력 파일에 「SEB_J1 = 요소 번호」 로 적힌다(실측)."""
     axes: tuple[Vec, Vec, Vec]
@@ -351,11 +402,54 @@ class BodyPlan:
 
 
 @dataclass(frozen=True)
+class DriverPlan:
+    """회전 구동 하나 — 조인트의 Z 회전에 거는 Mechanical Joint Load(시간 표)."""
+
+    index: int
+    name: str
+    joint: str
+    kind: str
+    condition: str
+    """Mechanical `JointConditionType` 이름 — Rotation · RotationalVelocity ·
+    RotationalAcceleration."""
+    unit: str
+    """표 값의 단위(Mechanical `Quantity` 꼴) — rad · rad sec^-1 · rad sec^-2."""
+    label: str
+    """입력 파일의 `dj,all,<이름표>,…` — rotz · omgz · dmgz."""
+    pick_dof: bool
+    """조인트에 풀린 자유도가 둘 이상(원통)이면 DOF 를 RotationZ 로 골라야 한다 — 고르지 않으면
+    Mechanical 이 `dj` 줄을 아예 쓰지 않는다(실측)."""
+    table: tuple[tuple[float, float], ...]
+    """(s, 값) — 덱의 배율 표 x 크기, 양 끝을 이었다(`driver_table`)."""
+
+
+@dataclass(frozen=True)
+class LoadPlan:
+    """바디 하중 하나 — 바디 외력은 Remote Force, 외부 토크는 Moment(전역 성분 표)."""
+
+    index: int
+    name: str
+    kind: str
+    body: str
+    tag: str
+    """Mechanical 하중 이름 — 입력 파일에 「Remote Point Used by "SEB_L1"」 로 적힌다."""
+    origin_mm: Vec
+    """거는 점(처음 자리) — Remote Force 의 자리. 토크는 자리와 상관없다(짝힘)."""
+    times: tuple[float, ...]
+    values: tuple[Vec, ...]
+    """시각마다 전역 성분 — 힘 N, 토크 N·mm(세션 단위)."""
+    labels: tuple[str, str, str]
+    """입력 파일의 `f,<절점>,<이름표>,…` — fx fy fz · mx my mz."""
+
+
+@dataclass(frozen=True)
 class Plan:
     bodies: tuple[BodyPlan, ...]
     joints: tuple[JointPlan, ...]
     released: dict[str, tuple[int, ...]]
     integration: Integration
+    drivers: tuple[DriverPlan, ...] = ()
+    loads: tuple[LoadPlan, ...] = ()
 
 
 def plan(deck: dict[str, Any]) -> Plan:
@@ -392,16 +486,10 @@ def plan(deck: dict[str, Any]) -> Plan:
         )
         released = free_of.get(joint["name"], ())
         free = set(NATURAL_FREE[joint["kind"]]) | set(released)
-        if released:
-            mechanical, frame, order = "General", axes, IDENTITY_ORDER
-        elif joint["kind"] == "translational":
-            mechanical, frame, order = (
-                "Translational",
-                (axes[2], axes[0], axes[1]),
-                SLIDE_ORDER,
-            )
-        else:
-            mechanical, frame, order = "Revolute", axes, IDENTITY_ORDER
+        mechanical = "General" if released else MECHANICAL_TYPES[joint["kind"]]
+        frame, order = axes, IDENTITY_ORDER
+        if mechanical == "Translational":
+            frame, order = (axes[2], axes[0], axes[1]), SLIDE_ORDER
         origin = tuple(float(one) * MM for one in joint["origin"])
         joints.append(
             JointPlan(
@@ -423,27 +511,82 @@ def plan(deck: dict[str, Any]) -> Plan:
                 csv=f"seb_j{index + 1}",
             )
         )
+    end = float(deck["time"]["end"])
+    kinds = {one["name"]: one["kind"] for one in deck["joints"]}
+    drivers = []
+    for index, driver in enumerate(deck["drivers"]):
+        condition, unit, label = DRIVE_CONDITIONS[str(driver["kind"])]
+        drivers.append(
+            DriverPlan(
+                index=index,
+                name=driver["name"],
+                joint=driver["joint"],
+                kind=str(driver["kind"]),
+                condition=condition,
+                unit=unit,
+                label=label,
+                pick_dof=len(NATURAL_FREE[kinds[driver["joint"]]]) > 1,
+                table=tuple(driver_table(driver, end)),
+            )
+        )
+    loads = []
+    for index, load in enumerate(deck.get("body_loads") or []):
+        stamps = load_table(load, end)
+        origin = tuple(float(one) * MM for one in load["origin"])
+        loads.append(
+            LoadPlan(
+                index=index,
+                name=load["name"],
+                kind=load["kind"],
+                body=load["body"],
+                tag=f"SEB_L{index + 1}",
+                origin_mm=(origin[0], origin[1], origin[2]),
+                times=tuple(time_s for time_s, _ in stamps),
+                values=tuple(vector for _, vector in stamps),
+                labels=LOAD_LABELS[load["kind"]],
+            )
+        )
     return Plan(
         bodies=tuple(bodies),
         joints=tuple(joints),
         released=free_of,
         integration=integration(),
+        drivers=tuple(drivers),
+        loads=tuple(loads),
     )
 
 
+def _padded(table: list[list[float]] | None, end: float) -> list[tuple[float, float]]:
+    """배율 표 → MAPDL 표의 (s, 배율). 0 s 앞 · 끝 시각 뒤는 그 배율 그대로라(`deck.factor`)
+    양 끝에 점을 더한다(MAPDL 이 표 밖을 늘이지 않게). 표가 비면 늘 1 이다."""
+    pairs = [(float(t), float(f)) for t, f in table or []]
+    if not pairs:
+        return [(0.0, 1.0), (end, 1.0)]
+    if pairs[0][0] > 0.0:
+        pairs.insert(0, (0.0, pairs[0][1]))
+    if pairs[-1][0] < end:
+        pairs.append((end, pairs[-1][1]))
+    return pairs
+
+
 def driver_table(driver: dict[str, Any], end: float) -> list[tuple[float, float]]:
-    """각속도 구동의 표(s, rad/s) — 덱의 배율 표 x 크기. 0 s 앞 · 끝 시각 뒤는 그 배율 그대로
-    (덱의 `drive` 가 내는 빠르기와 같다)라 MAPDL 표의 양 끝에 점을 더한다(표 밖을 늘이지
-    않게)."""
+    """회전 구동의 표(s, rad · rad/s · rad/s²) — 덱의 배율 표 x 크기. 회전각은 처음 자세에서
+    잰 각이고(읽기가 f(0) = 0 을 지킨다) 각속도 · 각가속도는 MAPDL 이 정지에서 적분한다 —
+    덱의 `drive` 와 같은 뜻이다(CompCore 에 청한 Q3)."""
     value = float(driver["value"])
-    table = [(float(t), float(f)) for t, f in driver.get("table") or []]
-    if not table:
-        return [(0.0, value), (end, value)]
-    if table[0][0] > 0.0:
-        table.insert(0, (0.0, table[0][1]))
-    if table[-1][0] < end:
-        table.append((end, table[-1][1]))
-    return [(t, value * f) for t, f in table]
+    return [(t, value * f) for t, f in _padded(driver.get("table"), end)]
+
+
+def load_table(load: dict[str, Any], end: float) -> list[tuple[float, Vec]]:
+    """바디 하중의 표(s, 전역 성분) — 덱의 벡터 x 배율, 세션 단위(힘 N, 토크 N·mm). 방향은
+    공간에 고정이다(계약 — 따라 돌지 않는 힘)."""
+    scale = MM if load["kind"] == "torque" else 1.0
+    vector = [float(one) * scale for one in load["vector"]]
+    out: list[tuple[float, Vec]] = []
+    for time_s, size in _padded(load.get("table"), end):
+        x, y, z = (one * size + 0.0 for one in vector)
+        out.append((time_s, (x, y, z)))
+    return out
 
 
 # --- 입력 파일 읽기 · 고치기 ------------------------------------------------------------
@@ -453,8 +596,16 @@ _RIGID = "send body as a rigid body"
 _JOINT_HEAD = re.compile(r'^/com,\*+\s*Create Joint "', re.I)
 _JOINT_TAG = re.compile(r"^\s*(?:\*set,\s*)?(seb_j\d+)\s*[=,]\s*([0-9.]+)", re.I)
 _KEYOPT1 = re.compile(r"^\s*keyo,\s*_jid,\s*1,\s*(\d+)", re.I)
+_KEYOPT4 = re.compile(r"^\s*keyo,\s*_jid,\s*4,\s*(\d+)", re.I)
+_JOINT_TYPE = re.compile(r"^\s*\*set,\s*_jid\s*,\s*(\d+)", re.I)
 _RDOF = re.compile(r"^\s*secjoint,\s*rdof\s*,([0-9 ,]+)", re.I)
 _ELEMENT = re.compile(r"^\s*en,\s*(\d+)\s*,", re.I)
+_REMOTE_HEAD = re.compile(r'^!\s*-+\s*Remote Point Used by\s+"([^"]*)"', re.I)
+_PILOT = re.compile(r"^\s*\*set,\s*_npilot\s*,\s*(\d+)", re.I)
+_ROTATED = re.compile(r"^\s*nrot,\s*(\d+)", re.I)
+_PICK_TYPE = re.compile(r"^\s*esel,\s*s,\s*type,\s*,\s*(\d+)\s*$", re.I)
+_DRIVE = re.compile(r"^\s*dj,\s*all,\s*([a-z]+)\s*,", re.I)
+_NODAL_LOAD = re.compile(r"^\s*f,\s*(\d+)\s*,\s*([a-z]+)\s*,", re.I)
 _FORMAT = re.compile(r"^\(\s*(\d+)i(\d+)\s*,\s*(\d+)e(\d+)\.(\d+)", re.I)
 END_MARK = "/wb,file,end"
 
@@ -505,6 +656,20 @@ class JointBlock:
     element: int
     keyopt: int | None
     rdof: tuple[int, ...] | None
+    type_id: int | None = None
+    """요소 종류 번호(`*set,_jid,<번호>`) — 구동의 `esel,s,type,,<번호>` 가 이것을 고른다."""
+    keyopt4: int | None = None
+
+
+@dataclass
+class RemoteBlock:
+    """하중이 쓰는 원격 점 — 파일럿 절점과 그것을 잇는 강체의 질량 절점(`en,<요소>,<질량>,
+    <파일럿>`)."""
+
+    pilot: int
+    mass_node: int | None
+    rotated: bool
+    """파일럿 절점을 돌렸나(`nrot`) — 돌렸으면 `f` 의 성분이 전역이 아니다."""
 
 
 @dataclass
@@ -516,6 +681,12 @@ class InputDeck:
     rigid: dict[str, RigidBlock]
     joints: dict[str, JointBlock]
     end_line: int
+    remote: dict[str, RemoteBlock] = field(default_factory=dict)
+    """하중 이름(「Remote Point Used by "…"」) → 원격 점."""
+    drives: list[tuple[int | None, str]] = field(default_factory=list)
+    """`dj,all,<이름표>` 마다 (그 앞 `esel,s,type,,<번호>` 의 번호, 이름표)."""
+    nodal: list[tuple[int, str]] = field(default_factory=list)
+    """`f,<절점>,<이름표>,…` 마다 (절점, 이름표)."""
 
 
 def read_input(raw: bytes) -> InputDeck:
@@ -527,6 +698,10 @@ def read_input(raw: bytes) -> InputDeck:
     rigid: dict[str, RigidBlock] = {}
     elements: dict[int, JointBlock] = {}
     tags: dict[str, int] = {}
+    remote: dict[str, RemoteBlock] = {}
+    drives: list[tuple[int | None, str]] = []
+    nodal: list[tuple[int, str]] = []
+    picked: int | None = None
     end_line = -1
     index = 0
     while index < len(lines):
@@ -542,9 +717,24 @@ def read_input(raw: bytes) -> InputDeck:
         if _JOINT_HEAD.match(text):
             index = _read_joint(lines, index, elements, tags)
             continue
+        used = _REMOTE_HEAD.match(text)
+        if used:
+            index = _read_remote(lines, index, used.group(1), remote)
+            continue
         tag = _JOINT_TAG.match(text)
         if tag:
             tags[tag.group(1).lower()] = int(float(tag.group(2)))
+        found = _PICK_TYPE.match(code)
+        if found:
+            picked = int(found.group(1))
+        elif code.startswith("esel,all"):
+            picked = None
+        found = _DRIVE.match(code)
+        if found:
+            drives.append((picked, found.group(1).lower()))
+        found = _NODAL_LOAD.match(code)
+        if found:
+            nodal.append((int(found.group(1)), found.group(2).lower()))
         if code.startswith(END_MARK):
             end_line = index
         index += 1
@@ -552,7 +742,16 @@ def read_input(raw: bytes) -> InputDeck:
         name: elements.get(number, JointBlock(element=number, keyopt=None, rdof=None))
         for name, number in tags.items()
     }
-    return InputDeck(lines=lines, nodes=nodes, rigid=rigid, joints=joints, end_line=end_line)
+    return InputDeck(
+        lines=lines,
+        nodes=nodes,
+        rigid=rigid,
+        joints=joints,
+        end_line=end_line,
+        remote=remote,
+        drives=drives,
+        nodal=nodal,
+    )
 
 
 def _read_nblock(lines: list[str], index: int, nodes: dict[int, NodeLine]) -> int:
@@ -631,6 +830,8 @@ def _read_joint(
     lines: list[str], index: int, elements: dict[int, JointBlock], tags: dict[str, int]
 ) -> int:
     keyopt: int | None = None
+    keyopt4: int | None = None
+    type_id: int | None = None
     rdof: tuple[int, ...] | None = None
     element: int | None = None
     at = index + 1
@@ -641,6 +842,12 @@ def _read_joint(
         found = _KEYOPT1.match(text)
         if found:
             keyopt = int(found.group(1))
+        found = _KEYOPT4.match(text)
+        if found:
+            keyopt4 = int(found.group(1))
+        found = _JOINT_TYPE.match(text)
+        if found:
+            type_id = int(found.group(1))
         found = _RDOF.match(text)
         if found:
             rdof = tuple(int(one) for one in found.group(1).replace(" ", "").split(",") if one)
@@ -652,7 +859,40 @@ def _read_joint(
             tags[found.group(1).lower()] = int(float(found.group(2)))
         at += 1
     if element is not None:
-        elements[element] = JointBlock(element=element, keyopt=keyopt, rdof=rdof)
+        elements[element] = JointBlock(
+            element=element, keyopt=keyopt, rdof=rdof, type_id=type_id, keyopt4=keyopt4
+        )
+    return at
+
+
+def _read_remote(
+    lines: list[str], index: int, name: str, remote: dict[str, RemoteBlock]
+) -> int:
+    """「Remote Point Used by "<이름>"」 덩이 — 파일럿 절점(`*set,_npilot,<번호>`), 그것을 잇는
+    질량 절점(`en,<요소>,<질량>,<파일럿>`), 돌렸나(`nrot,<파일럿>`)."""
+    pilot: int | None = None
+    mass_node: int | None = None
+    rotated = False
+    at = index + 1
+    while at < len(lines):
+        text = lines[at].rstrip("\r\n")
+        if text.lower().startswith("/com,***") or _REMOTE_HEAD.match(text):
+            break
+        code = _code(text)
+        found = _PILOT.match(code)
+        if found:
+            pilot = int(found.group(1))
+        elif code.startswith("en,"):
+            fields = [one.strip() for one in code.split(",")[1:]]
+            if pilot is not None and len(fields) >= 3 and fields[-1] == str(pilot):
+                mass_node = int(fields[-2]) if fields[-2] else None
+        else:
+            found = _ROTATED.match(code)
+            if found and pilot is not None and int(found.group(1)) == pilot:
+                rotated = True
+        at += 1
+    if pilot is not None:
+        remote[name] = RemoteBlock(pilot=pilot, mass_node=mass_node, rotated=rotated)
     return at
 
 
@@ -697,6 +937,13 @@ def check_input(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> None:
                 f"조인트 「{joint.name}」 가 묶은 자유도가 다릅니다(입력 파일"
                 f" {found_joint.rdof}, 지은 것 {joint.held_dofs})"
             )
+        if joint.mechanical in Z_AXIS_TYPES and found_joint.keyopt4 != 1:
+            problems.append(
+                f"조인트 「{joint.name}」 의 회전축이 Z 가 아닙니다(KEYOPT(4)"
+                f" {found_joint.keyopt4})"
+            )
+    problems += _check_drives(found, drawn)
+    problems += _check_loads(found, drawn)
     plan_time = deck["time"]
     codes = [_code(line) for line in found.lines]
     steps = [one for one in codes if one.startswith("deltim,")]
@@ -732,6 +979,59 @@ def check_input(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> None:
             "Mechanical 이 쓴 입력 파일이 지은 기구와 다릅니다: " + " · ".join(problems),
             details={"problems": problems},
         )
+
+
+def _check_drives(found: InputDeck, drawn: Plan) -> list[str]:
+    """구동마다 그 조인트의 요소 종류를 고른 `dj,all,<rotz|omgz|dmgz>` 줄이 하나씩 — 원통에
+    DOF 를 고르지 않으면 Mechanical 이 줄을 쓰지 않아 구동 없이 풀린다(실측)."""
+    problems: list[str] = []
+    tags = {joint.name: joint.tag for joint in drawn.joints}
+    for driver in drawn.drivers:
+        block = found.joints.get(tags[driver.joint])
+        wanted = (block.type_id if block else None, driver.label)
+        if wanted[0] is None or found.drives.count(wanted) != 1:
+            problems.append(
+                f"구동 「{driver.name}」 이 조인트 「{driver.joint}」 에 걸리지 않았습니다"
+                f"(dj,all,{driver.label} 이 요소 종류 {wanted[0]} 에 하나여야 합니다)"
+            )
+    if len(found.drives) != len(drawn.drivers):
+        problems.append(
+            f"구동(dj) 줄이 {len(found.drives)}개입니다(지은 구동 {len(drawn.drivers)}개)"
+        )
+    return problems
+
+
+def _check_loads(found: InputDeck, drawn: Plan) -> list[str]:
+    """바디 하중마다 원격 점 하나 — 그 파트의 질량 절점에 이어졌고, 돌리지 않았고(성분이
+    전역), 바디 외력이면 자리가 거는 점이고, `f` 줄이 성분 셋에 다 있다."""
+    problems: list[str] = []
+    bodies = {body.name: body.tag for body in drawn.bodies}
+    for load in drawn.loads:
+        block = found.remote.get(load.tag)
+        if block is None:
+            problems.append(f"하중 「{load.name}」({load.tag})의 원격 점이 없습니다")
+            continue
+        rigid = found.rigid.get(bodies[load.body])
+        if rigid is None or block.mass_node != rigid.node:
+            problems.append(
+                f"하중 「{load.name}」 이 파트 「{load.body}」 의 질량 절점에 이어지지"
+                f" 않았습니다(원격 점 {block.pilot} → {block.mass_node})"
+            )
+        if block.rotated:
+            problems.append(f"하중 「{load.name}」 의 원격 점이 돌려져 성분이 전역이 아닙니다")
+        node = found.nodes.get(block.pilot)
+        size = max(1.0, math.sqrt(sum(one * one for one in load.origin_mm)))
+        if load.kind == "force" and (
+            node is None or math.dist(node.xyz, load.origin_mm) > 1e-6 * size
+        ):
+            problems.append(
+                f"하중 「{load.name}」 의 거는 점이 다릅니다(입력 파일"
+                f" {node.xyz if node else None}, 지은 것 {load.origin_mm})"
+            )
+        missing = [one for one in load.labels if (block.pilot, one) not in found.nodal]
+        if missing:
+            problems.append(f"하중 「{load.name}」 의 성분 {', '.join(missing)} 이 없습니다")
+    return problems
 
 
 def patch(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> bytes:
@@ -1142,8 +1442,9 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
     - 조인트: 우리 성분 k = -SMISC[`order[k]`], 모멘트 N·mm → N·m. 모멘트는 MPC184 가 잰
       **action 쪽 점**(조인트 원점이 action 에 붙어 움직인 자리) 둘레 그대로다 — 계약의 점이다
       (M-4a, Q1). M-5 는 base 쪽 점으로 옮겼다(그때 Exudyn 이 그 점이었다).
-      구동이 걸린 회전 조인트는 Z 모멘트가 구동 토크다 — 구동 이력으로 옮기고 반력에서는
-      0 으로 둔다(Exudyn 과 같다).
+      구동이 걸린 회전 · 원통 조인트는 Z 모멘트가 구동 토크다 — 구동 이력으로 옮기고
+      반력에서는 0 으로 둔다(Exudyn 과 같다).
+    - 바디 하중(`load.<i>.vector`)은 건 값 그대로 — 전역에 고정한 벡터 x 배율(0 s 도 안다).
     - 바디 운동 이력의 자리(좌표계 원점 r): p = c + R r0, v = v_c + ω x r,
       a = a_c + α x r + ω x (ω x r)."""
     every = np.asarray(deck_io.times(deck), dtype=float)
@@ -1186,13 +1487,21 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
         ours = -smisc[:, list(record["order"])]
         force = np.vstack([unknown, ours[:, 0:3]])
         moment = np.vstack([unknown, ours[:, 3:6] / MM])
-        # Mechanical 대조는 회전 구동(각속도)만 받는다(`read.ANSYS_GROUPS`).
+        # Mechanical 대조는 회전 구동(회전각 · 각속도 · 각가속도)만 받는다(`read.ANSYS_GROUPS`)
+        # — 구동 토크는 그 조인트의 Z 모멘트다.
         for driver in deck_io.drivers_of(deck, joint):
             number = deck_io.driver_index(deck, driver["name"])
             out[f"driver.{number}.effort"] = moment[:, 2].copy()
             moment[:, 2] = 0.0
         out[f"joint.{index}.force"] = force
         out[f"joint.{index}.moment"] = moment
+    # 바디 하중은 우리가 건 그대로다(전역에 고정한 벡터 x 배율 — 일률 점검이 읽는다).
+    for index, load in enumerate(deck.get("body_loads") or []):
+        vector = np.asarray(load["vector"], dtype=float)
+        scale = load.get("table") or []
+        out[f"load.{index}.vector"] = np.array(
+            [vector * deck_io.factor(scale, float(one)) for one in every]
+        )
     bodies = {one["name"]: number for number, one in enumerate(deck["bodies"])}
     for number, history in enumerate(deck["histories"]):
         place = history.get("at") if history["kind"] == "body_motion" else None

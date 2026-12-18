@@ -1,7 +1,9 @@
-"""Mechanical 대조(ADR 0017 의 M-5)의 **대응을 Ansys 없이** 본다 — `multibody/ansys_map.py`.
+"""Mechanical 대조(ADR 0017 의 M-5 · M-4b)의 **대응을 Ansys 없이** 본다 —
+`multibody/ansys_map.py`.
 
 HHT-α 값 · 명령 조각, 좌표계(회전 변환 차례 · `LOCAL` 각) · 주축, 중복 구속을 풀 성분 고르기,
-짓는 계획(조인트 종류 · 미끄럼의 축 바꿈), Mechanical 이 쓴 입력 파일 읽기 · 확인 · 고치기,
+짓는 계획(조인트 종류 — 고정은 모두 묶은 General · 미끄럼의 축 바꿈, 회전 구동 셋, 바디
+하중), Mechanical 이 쓴 입력 파일 읽기 · 확인 · 고치기(구동의 `dj` · 하중의 원격 점),
 풀이 로그(HHT-α 되읽기 · 걸음 · 질량), POST26 CSV → 이력(부호 · 축 · 0 s 모름 · 모멘트는 MPC184
 가 잰 action 쪽 점 그대로 — M-4a, CompCore ADR 0014 의 12).
 
@@ -33,19 +35,30 @@ DOE = Path(__file__).resolve().parents[1] / "fixtures" / "doe"
 PENDULUM = "동역학_진자"
 CRANK = "동역학_슬라이더크랭크"
 ROTOR = "동역학_비대칭회전체"
+#: M-4b 의 대상 — 나머지 칸 열(README ④ ⑤ ⑥ ⑦ ⑪ ⑫).
+FIXED = "동역학_고정외팔"
+SPHERE = "동역학_구면진자"
+CYLINDER = "동역학_원통구동둘"
+DROP = "돌리며 떨어뜨리기"
+ANGLE = "동역학_회전각진자"
+PUSH = "동역학_바디외력"
+TWIST = "동역학_외부토크"
 
 
-def _view(folder: str, point: int = 1) -> dict[str, Any]:
+def _view(folder: str, point: int = 1, case: str | None = None) -> dict[str, Any]:
     raw = json.loads((DOE / folder / "points" / f"p{point:04d}.json").read_text("utf-8"))
     found, broken = cases.chains(raw)
-    assert not broken and len(found) == 1
-    viewed = cases.view(raw, found[0])
-    assert viewed is not None
-    return viewed
+    assert not broken and (case is not None or len(found) == 1)
+    for chain in found:
+        viewed = cases.view(raw, chain)
+        assert viewed is not None
+        if case is None or viewed["conditions"]["case"]["name"] == case:
+            return viewed
+    raise AssertionError(f"{folder} 에 케이스 「{case}」 가 없다")
 
 
-def _deck(folder: str, point: int = 1) -> dict[str, Any]:
-    return deck_io.build(read(_view(folder, point)), export_units="mm_n_tonne")
+def _deck(folder: str, point: int = 1, case: str | None = None) -> dict[str, Any]:
+    return deck_io.build(read(_view(folder, point, case)), export_units="mm_n_tonne")
 
 
 def _turn(axis: str, degrees: float) -> np.ndarray:
@@ -230,10 +243,124 @@ def test_구동_표는_덱의_배율_x_크기에_양_끝을_잇는다() -> None:
     )
 
 
+# --- M-4b: 고정 · 구면 · 원통, 회전각 · 각가속도, 바디 하중 ---------------------------------
+
+
+def test_고정은_모두_묶은_General_구면_원통은_Mechanical_종류_그대로_짓는다() -> None:
+    """Mechanical 의 Fixed 는 MPC184 가 아니다(바닥: `d,…,all`, 파트끼리: 접촉 요소의 강체
+    고리 — 실측) — 반력을 SMISC 로 읽으려고 여섯을 다 묶은 General 로 짓는다. 원통의 Z 는
+    회전 · 미끄럼 축 그대로(KEYOPT(4) = 1, 실측)라 축을 바꾸지 않는다."""
+    deck = _deck(FIXED)
+    fixed = ansys_map.plan(deck).joints[0]
+    assert (fixed.mechanical, fixed.released, fixed.order) == (
+        "General",
+        (),
+        ansys_map.IDENTITY_ORDER,
+    )
+    assert (fixed.free_translations, fixed.rotations, fixed.held_dofs) == (
+        (False, False, False),
+        "FixAll",
+        (1, 2, 3, 4, 5, 6),
+    )
+    # 조인트 좌표계는 덱 그대로 — x' = Y · y' = Z · z' = X.
+    assert fixed.axes == ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    sphere = ansys_map.plan(_deck(SPHERE)).joints[0]
+    assert (sphere.mechanical, sphere.order, sphere.driven) == (
+        "Spherical",
+        ansys_map.IDENTITY_ORDER,
+        False,
+    )
+    deck = _deck(CYLINDER, case=DROP)
+    cylinder = ansys_map.plan(deck).joints[0]
+    assert (cylinder.mechanical, cylinder.order, cylinder.driven) == (
+        "Cylindrical",
+        ansys_map.IDENTITY_ORDER,
+        True,
+    )
+    assert cylinder.axes == tuple(tuple(row) for row in deck["joints"][0]["axes"])
+    assert {name: ansys_map.KEYOPT[name] for name in ("Cylindrical", "Spherical")} == {
+        "Cylindrical": 11,
+        "Spherical": 15,
+    }
+
+
+def test_회전_구동은_종류마다_Joint_Load_와_dj_이름표가_있고_원통은_DOF_를_고른다() -> None:
+    """회전각 → Rotation(`rotz`, rad — 처음 자세에서 잰 각), 각속도 → RotationalVelocity
+    (`omgz`), 각가속도 → RotationalAcceleration(`dmgz`, rad/s²). 원통은 풀린 자유도가 둘이라
+    DOF(RotationZ)를 골라야 Mechanical 이 `dj` 를 쓴다(실측)."""
+    (angle,) = ansys_map.plan(_deck(ANGLE)).drivers
+    assert (angle.condition, angle.unit, angle.label, angle.pick_dof) == (
+        "Rotation",
+        "rad",
+        "rotz",
+        False,
+    )
+    assert np.allclose(angle.table, [(0.0, 0.0), (1.0, math.pi / 2), (1.5, math.pi / 2)])
+    (spin,) = ansys_map.plan(_deck(CYLINDER, case=DROP)).drivers
+    assert (spin.condition, spin.unit, spin.label, spin.pick_dof, spin.joint) == (
+        "RotationalAcceleration",
+        "rad sec^-2",
+        "dmgz",
+        True,
+        "원통",
+    )
+    assert np.allclose(spin.table, [(0.0, 4.0), (0.5, 4.0)])
+    motor = ansys_map.plan(_deck(CRANK)).drivers[0]
+    assert (motor.condition, motor.label, motor.pick_dof) == (
+        "RotationalVelocity",
+        "omgz",
+        False,
+    )
+
+
+def test_바디_하중은_전역_성분_표로_힘은_N_토크는_N_mm_로_건다() -> None:
+    """거는 점 = 좌표계 원점(mm), 방향은 처음 자세로 공간에 고정(덱의 전역 벡터 x 배율)."""
+    deck = _deck(PUSH)
+    (push,) = ansys_map.plan(deck).loads
+    assert (push.kind, push.tag, push.labels) == ("force", "SEB_L1", ("fx", "fy", "fz"))
+    assert push.origin_mm == pytest.approx((180.0, 0.0, 5.0))
+    assert push.times == (0.0, 1.5)
+    assert np.allclose(push.values, [(0.0, 2.0, 0.0), (0.0, 2.0, 0.0)])
+    (twist,) = ansys_map.plan(_deck(TWIST)).loads
+    assert (twist.kind, twist.labels) == ("torque", ("mx", "my", "mz"))
+    # 2 N·mm(점 파일) = 0.002 N·m(덱) → 세션 단위 N·mm.
+    assert np.allclose(twist.values, [(0.0, 0.0, 2.0), (0.0, 0.0, 2.0)])
+    ramp = {**deck["body_loads"][0], "table": [[0.0, 0.0], [0.5, 1.0]]}
+    rows = ansys_map.load_table(ramp, 1.5)
+    assert [time_s for time_s, _ in rows] == [0.0, 0.5, 1.5]
+    assert np.allclose([vector for _, vector in rows], [(0, 0, 0), (0, 2, 0), (0, 2, 0)])
+
+
+def test_고리_속_고정은_덱_차례로_앞_조인트를_푼다() -> None:
+    """중복 구속 규칙(`releases`)은 종류를 가리지 않는다 — 진자에 피벗과 같은 자리의 고정을
+    더하면 중복 5 를 덱 차례로 피벗에서 다 푼다(General, 묶는 자유도 없음). 고정이 앞이면
+    고정의 다섯을 풀어 Z 회전만 묶는다."""
+    deck = _deck(PENDULUM)
+    weld = {**deck["joints"][0], "name": "용접", "kind": "fixed"}
+    deck["joints"].append(weld)
+    assert mechanism_checks.freedom(deck)["redundant"] == 5
+    assert ansys_map.releases(deck) == {"피벗": (0, 1, 2, 3, 4)}
+    pivot, welded = ansys_map.plan(deck).joints
+    assert (pivot.mechanical, pivot.held_dofs, pivot.rotations) == ("General", (), "FreeAll")
+    assert pivot.free_translations == (True, True, True)
+    assert (welded.mechanical, welded.held_dofs) == ("General", (1, 2, 3, 4, 5, 6))
+    deck["joints"].reverse()
+    assert ansys_map.releases(deck) == {"용접": (0, 1, 2, 3, 4)}
+    welded, pivot = ansys_map.plan(deck).joints
+    assert (welded.mechanical, welded.held_dofs, welded.rotations) == (
+        "General",
+        (6,),
+        "FreeXFreeY",
+    )
+    assert pivot.mechanical == "Revolute"
+
+
 # --- Mechanical 이 쓴 입력 파일 -------------------------------------------------------------
 
 #: Mechanical 의 기본 재료(구조용 강)로 잰 질량은 점 파일(알루미늄)의 약 2.9 배다(실측).
 STEEL = 2.9
+#: 흉내 낸 입력 파일에서 바디 하중의 원격 점(파일럿) 절점 번호의 시작.
+PILOT = 50
 
 
 def _written(
@@ -246,10 +373,13 @@ def _written(
     deltim: str | None = None,
     without: tuple[str, ...] = (),
     replace: dict[str, str] | None = None,
+    masses: dict[str, int] | None = None,
 ) -> bytes:
     """Mechanical 2025 R2 가 쓰는 입력 파일을 줄여 흉내 낸다 — 줄의 꼴은 실측 그대로(CRLF,
     한글 조인트 이름은 cp949). 강체 덩이는 Mechanical 이 형상 x 구조용 강 밀도로 잰 값이다
-    — 질량은 `STEEL` 배, 관성 반지름 · 주축은 같고 무게중심은 `shift_mm` 만큼 X 로 어긋난다."""
+    — 질량은 `STEEL` 배, 관성 반지름 · 주축은 같고 무게중심은 `shift_mm` 만큼 X 로 어긋난다.
+    구동은 그 조인트의 요소 종류를 골라 `dj,all,<이름표>`, 바디 하중은 질량 절점에 이은 원격
+    점(파일럿 절점 `PILOT` + 차례)의 `f` 다(M-4b 실측)."""
     count = len(drawn.bodies)
     lines = [
         "/batch",
@@ -263,7 +393,18 @@ def _written(
     for body in drawn.bodies:
         x, y, z = body.center_mm
         lines.append(f"{body.index + 1:9d}" + "".join(f"{one:20.9E}" for one in (x, y, z)))
-    lines += ["-1", "/wb,elem,start            !  set before creation of elements"]
+    lines.append("-1")
+    if drawn.loads:
+        lines += [
+            "/com,*********** Nodes for all Remote Points ***********",
+            f"nblock,3,,{len(drawn.loads)}",
+            "(1i9,3e20.9e3)",
+        ]
+        for load in drawn.loads:
+            spot = load.origin_mm if load.kind == "force" else (0.0, 0.0, 0.0)
+            lines.append(f"{PILOT + load.index:9d}" + "".join(f"{one:20.9E}" for one in spot))
+        lines.append("-1")
+    lines.append("/wb,elem,start            !  set before creation of elements")
     for body in drawn.bodies:
         number = body.index + 1
         mass = body.mass_t * STEEL
@@ -287,6 +428,17 @@ def _written(
         ]
     lines.append("/wb,elem,end               !  done creating elements")
     lines.append("/wb,load,start             !  starting to send loads")
+    nodes = {body.name: body.index + 1 for body in drawn.bodies}
+    for load in drawn.loads:
+        pilot = PILOT + load.index
+        lines += [
+            f'/com,*********** Create Remote Point "Internal Remote Point {load.index}" ****',
+            f'! -------- Remote Point Used by "{load.tag}" --------',
+            f"*set,_npilot,{pilot}",
+            f"_npilot{70 + load.index}=_npilot",
+            f"type,{count + 1}",
+            f"en,{200 + load.index},{(masses or {}).get(load.tag, nodes[load.body])},{pilot}",
+        ]
     for joint in drawn.joints:
         element = count + joint.index + 1
         keyopt = (keyopts or {}).get(joint.tag, ansys_map.KEYOPT[joint.mechanical])
@@ -298,9 +450,12 @@ def _written(
             "et,_jid,184",
             f"keyo,_jid,1,{keyopt}           ! {joint.mechanical} Joint",
         ]
+        if joint.mechanical in ansys_map.Z_AXIS_TYPES:
+            lines.append("keyo,_jid,4,1           ! Z Axis is revolute axis")
         if joint.mechanical == "General":
             held = (rdofs or {}).get(joint.tag, ",".join(str(one) for one in joint.held_dofs))
-            lines.append(f"secjoint,rdof,{held}")
+            if held:
+                lines.append(f"secjoint,rdof,{held}")
         lines += [
             "secjoint,,13,13",
             f"en,{element},,{100 + element}        ! body to ground joint",
@@ -323,6 +478,18 @@ def _written(
         " for moderate speed application",
         "/com,******************* SOLVE FOR LS 1 OF 1 ****************",
     ]
+    for load in drawn.loads:
+        for label in load.labels:
+            lines.append(f"f,{PILOT + load.index},{label},%_loadvari{load.index}{label}%")
+    elements = {joint.name: count + joint.index + 1 for joint in drawn.joints}
+    for driver in drawn.drivers:
+        lines += [
+            "/nopr",
+            "/gopr",
+            f"esel,s,type,,{elements[driver.joint]}",
+            f"dj,all,{driver.label},%_loadvari{70 + driver.index}%",
+            "esel,all",
+        ]
     if gravity:
         lines.append("acel," + ",".join(f"{-one * 1000 + 0.0:.6g}" for one in gravity))
     lines += [
@@ -363,7 +530,9 @@ def test_입력_파일에서_강체_덩이와_조인트_요소를_찾는다() ->
     assert block.local_head == "local,11,0"
     assert found.nodes[1].xyz == pytest.approx(drawn.bodies[0].center_mm)
     assert (found.nodes[1].int_width, found.nodes[1].float_width) == (9, 20)
-    assert found.joints == {"seb_j1": ansys_map.JointBlock(element=2, keyopt=6, rdof=None)}
+    assert found.joints == {
+        "seb_j1": ansys_map.JointBlock(element=2, keyopt=6, rdof=None, type_id=2, keyopt4=1)
+    }
     assert found.lines[found.end_line].startswith("/wb,file,end")
     ansys_map.check_input(found, drawn, deck)
 
@@ -453,6 +622,89 @@ def test_General_조인트는_묶은_자유도까지_견준다() -> None:
     with pytest.raises(StageFailure) as caught:
         ansys_map.check_input(wrong, drawn, deck)
     assert "조인트 「크랭크 핀」 가 묶은 자유도가 다릅니다" in caught.value.message
+
+
+def test_구동의_dj_와_하중의_원격_점을_입력_파일에서_찾는다() -> None:
+    """구동은 그 조인트의 요소 종류(`*set,_jid,<번호>`)를 고른 `dj,all,<이름표>`, 하중은
+    「Remote Point Used by "SEB_L1"」 덩이의 파일럿 절점 · 질량 절점과 그 절점의 `f` 다."""
+    deck = _deck(CYLINDER, case=DROP)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn))
+    assert found.joints["seb_j1"].type_id == 2
+    assert found.joints["seb_j1"].keyopt4 == 1
+    assert found.drives == [(2, "dmgz")]
+    ansys_map.check_input(found, drawn, deck)
+    for folder in (PUSH, TWIST):
+        deck = _deck(folder)
+        drawn = ansys_map.plan(deck)
+        found = ansys_map.read_input(_written(deck, drawn))
+        assert found.remote == {
+            "SEB_L1": ansys_map.RemoteBlock(pilot=PILOT, mass_node=1, rotated=False)
+        }
+        labels = drawn.loads[0].labels
+        assert [one for one in found.nodal if one[0] == PILOT] == [
+            (PILOT, label) for label in labels
+        ]
+        ansys_map.check_input(found, drawn, deck)
+
+
+@pytest.mark.parametrize(
+    ("folder", "case", "change", "said"),
+    [
+        # 원통에 DOF 를 고르지 않으면 Mechanical 이 `dj` 줄을 쓰지 않는다(실측).
+        (
+            CYLINDER,
+            DROP,
+            {"without": ("dj,all",)},
+            "구동 「돌림」 이 조인트 「원통」 에 걸리지 않았습니다",
+        ),
+        (CYLINDER, DROP, {"replace": {"dj,all,dmgz": "dj,all,omgz"}}, "dj,all,dmgz 이"),
+        (
+            CYLINDER,
+            DROP,
+            {"without": ("keyo,_jid,4",)},
+            "회전축이 Z 가 아닙니다(KEYOPT(4) None)",
+        ),
+        (ANGLE, None, {"replace": {"esel,s,type,,2": "esel,s,type,,7"}}, "요소 종류 2 에"),
+        (
+            PUSH,
+            None,
+            {"without": ("! -------- Remote Point Used by",)},
+            "하중 「끝 힘」(SEB_L1)의 원격 점이 없습니다",
+        ),
+        (
+            PUSH,
+            None,
+            {"masses": {"SEB_L1": 7}},
+            "질량 절점에 이어지지 않았습니다(원격 점 50 → 7)",
+        ),
+        (
+            PUSH,
+            None,
+            {"replace": {"en,200,1,50": "en,200,1,50\r\ncsys,12\r\nnrot,50"}},
+            "성분이 전역이 아닙니다",
+        ),
+        (
+            PUSH,
+            None,
+            {"replace": {"1.800000000E+02": "1.700000000E+02"}},
+            "하중 「끝 힘」 의 거는 점이 다릅니다",
+        ),
+        (PUSH, None, {"without": ("f,50,fz",)}, "하중 「끝 힘」 의 성분 fz 이 없습니다"),
+        (TWIST, None, {"without": ("f,50,mz",)}, "하중 「비틀기」 의 성분 mz 이 없습니다"),
+    ],
+)
+def test_구동이나_하중이_지은_것과_다르게_적히면_풀기_전에_멈춘다(
+    folder: str, case: str | None, change: dict[str, Any], said: str
+) -> None:
+    deck = _deck(folder, case=case)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn, **change))
+    with pytest.raises(StageFailure) as caught:
+        ansys_map.check_input(found, drawn, deck)
+    assert caught.value.code == "internal"
+    assert said in caught.value.message
+    assert "—" not in caught.value.message
 
 
 def test_형상에서_잰_값이_1퍼센트_넘게_다르면_경고한다() -> None:
@@ -731,6 +983,62 @@ def test_크랭크의_CSV_는_미끄럼의_축을_되돌리고_모멘트는_acti
     # 푼 크랭크 핀(General): 차례 그대로.
     assert np.allclose(arrays["joint.1.force"][1:], [-1.0, -2.0, -3.0])
     assert np.allclose(arrays["body.2.position"][1:, 0], 0.16 + slide)
+
+
+def _still_csvs(folder: Path, saved: dict[str, Any], t: np.ndarray, smisc: np.ndarray) -> None:
+    """바디는 제자리, 조인트마다 같은 SMISC."""
+    for number in range(len(saved["bodies"])):
+        for suffix in "uva":
+            _csv(folder / f"seb_b{number + 1}{suffix}.csv", t, np.zeros((t.size, 6)))
+    for joint in saved["joints"]:
+        _csv(folder / f"{joint['csv']}.csv", t, smisc)
+
+
+def test_원통의_각가속도_구동_토크는_Z_모멘트이고_반력은_차례_그대로다(tmp_path: Path) -> None:
+    """원통은 Mechanical 좌표계가 우리 축 그대로(KEYOPT(4) = 1 — Z 가 회전 · 미끄럼 축)라
+    차례를 바꾸지 않는다. 구동이 정한 Z 모멘트는 구동 토크로 옮기고 반력에서는 0 이다."""
+    deck = _deck(CYLINDER, case=DROP)
+    _, saved = _saved(deck)
+    t = np.asarray(deck_io.times(deck))[1:]
+    smisc = np.column_stack([np.full_like(t, float(k)) for k in (1, 2, 3, 4000, 5000, 6000)])
+    _still_csvs(tmp_path, saved, t, smisc)
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert np.allclose(arrays["joint.0.force"][1:], [-1.0, -2.0, -3.0])
+    assert np.allclose(arrays["joint.0.moment"][1:], [-4.0, -5.0, 0.0])
+    assert np.allclose(arrays["driver.0.effort"][1:], -6.0)
+    assert np.isnan(arrays["driver.0.effort"][0])
+
+
+def test_바디_하중은_건_벡터_그대로_이력에_싣는다(tmp_path: Path) -> None:
+    """일률 점검이 읽는 `load.<i>.vector` — 전역에 고정한 벡터 x 배율, 0 s 도 안다(우리가 건
+    값이다)."""
+    deck = _deck(PUSH)
+    deck["body_loads"][0]["table"] = [[0.0, 0.0], [0.5, 1.0]]
+    _, saved = _saved(deck)
+    every = np.asarray(deck_io.times(deck))
+    _still_csvs(tmp_path, saved, every[1:], np.zeros((every.size - 1, 6)))
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    hand = np.outer(np.minimum(every / 0.5, 1.0), [0.0, 2.0, 0.0])
+    assert np.allclose(arrays["load.0.vector"], hand, atol=1e-15)
+    # 추출 · 일률 점검이 그대로 읽는다(제자리 이력이라 일률은 0 이다).
+    meta = {"solver": "ansys", **mechanism_checks.freedom(deck), "released": {}}
+    result = mechanism_extract.build_result(deck, arrays, meta)
+    json.dumps(result, allow_nan=False)
+
+
+def test_움직이지_않는_기구는_셈_찌꺼기_속도로_일률을_재지_않는다(tmp_path: Path) -> None:
+    """고정 외팔을 Mechanical 로 풀면 속도가 1e-31 m/s 언저리의 셈 찌꺼기라 일률 균형이
+    「100 % 어긋남」 으로 나왔다(M-4b 실측). 바디가 모두 처음 자리 · 자세(구속 잔차 문턱
+    안)에 있으면 재지 않는다(`checks._still`) — 문턱을 넘게 움직이면 잰다."""
+    deck = _deck(FIXED)
+    _, saved = _saved(deck)
+    every = np.asarray(deck_io.times(deck))
+    _still_csvs(tmp_path, saved, every[1:], np.zeros((every.size - 1, 6)))
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    arrays["body.0.velocity"][1:] = 1e-31 * np.sin(np.arange(1, every.size))[:, None]
+    assert mechanism_checks.power_balance(deck, arrays) is None
+    arrays["body.0.position"][every.size // 2 :, 0] += 2 * mechanism_checks.RESIDUAL_POSITION_M
+    assert mechanism_checks.power_balance(deck, arrays) is not None
 
 
 def test_CSV_의_시각이나_열이_어긋나면_멈춘다(tmp_path: Path) -> None:

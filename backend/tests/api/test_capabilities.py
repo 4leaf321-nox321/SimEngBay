@@ -47,7 +47,9 @@ def test_솔버마다_한_장을_낸다(client: TestClient, member: Signed) -> N
     assert next(one for one in tables if one["solver"] == "calculix")["version"] is None
     # 다물체(ADR 0017 M-3)는 Exudyn 의 장에 하나 — 기구 묶음은 그 장에만 있고, 구조 해석의
     # 장에는 `null` 로도 나가지 않는다(CompCore 는 묶음이 없으면 거르지 않는다). M-4a 부터
-    # Exudyn 은 계약 전부, Mechanical 대조(`ansys` 의 다물체)는 1차 그대로다(사용자 결정 U2).
+    # Exudyn 은 계약 전부, Mechanical 대조(`ansys` 의 다물체)는 M-4b 부터 조인트 다섯 · 회전
+    # 구동 셋 · 바디 외력 · 외부 토크다(미끄럼 구동 · 힘 요소 · 처음 속도는 아직, 사용자
+    # 결정 U2).
     exudyn = next(one for one in tables if one["solver"] == "exudyn")
     assert list(exudyn["analyses"]) == ["multibody"]
     multibody = exudyn["analyses"]["multibody"]
@@ -71,10 +73,12 @@ def test_솔버마다_한_장을_낸다(client: TestClient, member: Signed) -> N
     assert multibody["initial"] == ["velocity"]
     assert multibody["histories"] == ["joint_reaction", "driver_effort", "body_motion"]
     compared = ansys["analyses"]["multibody"]
-    assert compared["joints"] == ["revolute", "translational"]
-    assert compared["drivers"] == ["angular_velocity"]
-    assert compared["force_elements"] == [] and compared["body_loads"] == []
-    assert compared["initial"] == []
+    assert compared["joints"] == multibody["joints"]
+    assert compared["drivers"] == ["angle", "angular_velocity", "angular_acceleration"]
+    assert compared["body_loads"] == multibody["body_loads"]
+    assert compared["force_elements"] == [] and compared["initial"] == []
+    assert "force_elements" not in compared["fields"]
+    assert compared["fields"]["body_loads"] == multibody["fields"]["body_loads"]
     assert compared["histories"] == multibody["histories"]
     for one in tables:
         for recipe in capabilities.RECIPES:

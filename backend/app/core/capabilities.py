@@ -32,9 +32,9 @@ Ansys 빌드(`mechanical.build`), 물성(`materials`). 해석마다 갈리는 �
 「아무것도 받지 않음」 으로 읽는다(묶음이 없으면 거르지 않는다, CompCore 와 정함).
 
 M-4a 부터 **솔버마다 받는 묶음이 다르다**(`multibody.read.SOLVERS`) — Exudyn 은 계약의 종류
-전부와 처음 속도, Mechanical 대조는 1차(M-5)의 것(회전 · 미끄럼 조인트, 각속도 구동, 힘
-요소 · 바디 외력 · 처음 조건 없음)이다(사용자 결정 U2). 그 밖의 종류는 작업을 만들기 전에
-까닭과 함께 막는다(`read.beyond`).
+전부와 처음 속도, Mechanical 대조는 M-4b 부터 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부
+토크다(미끄럼 구동 · 힘 요소 · 처음 조건 없음, 사용자 결정 U2). 그 밖의 종류는 작업을 만들기
+전에 까닭과 함께 막는다(`read.beyond`).
 """
 
 from __future__ import annotations
@@ -129,9 +129,9 @@ def _multibody(groups: dict[str, tuple[str, ...]], initial: tuple[str, ...]) -> 
 
     - 구속 · 접촉은 받지 않는다(파트는 조인트로 잇는다 — `read.STRUCTURAL_REFUSED`), 하중은
       표준 중력만, 처음 조건은 처음 속도(Exudyn)거나 없다(Mechanical 대조).
-    - 기구 다섯 묶음은 받는 종류만 싣는다 — 받는 것이 없는 묶음(Mechanical 대조의 힘 요소 ·
-      바디 외력)은 빈 목록(「아무것도 받지 않음」)이고, 그 묶음의 읽는 칸(`fields.<묶음>`)은
-      싣지 않는다. 처음 조건의 읽는 칸(`fields.initial`)도 받는 것이 있을 때만 싣는다.
+    - 기구 다섯 묶음은 받는 종류만 싣는다 — 받는 것이 없는 묶음(Mechanical 대조의 힘
+      요소)은 빈 목록(「아무것도 받지 않음」)이고, 그 묶음의 읽는 칸(`fields.<묶음>`)은 싣지
+      않는다. 처음 조건의 읽는 칸(`fields.initial`)도 받는 것이 있을 때만 싣는다.
     - 재료는 거르지 않는다 — 강체는 재료 모델을 읽지 않는다(질량 · 관성은 CompCore 가 밀도로
       셈해 점 파일 `bodies[]` 에 싣는다). 그래서 모델 전부를 싣는다(CompCore 도 다물체의
       재료는 보지 않는다).

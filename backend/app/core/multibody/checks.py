@@ -204,9 +204,10 @@ def supplied(deck: dict[str, Any], arrays: dict[str, Any]) -> list[np.ndarray]:
 
 def power_balance(deck: dict[str, Any], arrays: dict[str, Any]) -> float | None:
     """일률 어긋남(%) — max |dKE/dt - 들어온 일률| / 그 크기의 최대. 아무것도 움직이지
-    않으면(일률이 다 0) `None`."""
+    않으면(일률이 다 0, 또는 처음 자리에서 구속 잔차 문턱만큼도 움직이지 않았으면 — `_still`)
+    `None`."""
     time = np.asarray(arrays["time"], dtype=float)
-    if time.size < 3:
+    if time.size < 3 or _still(deck, arrays):
         return None
     energy = kinetic_energy(deck, arrays)
     parts = supplied(deck, arrays)
@@ -235,6 +236,20 @@ def power_balance(deck: dict[str, Any], arrays: dict[str, Any]) -> float | None:
         return None
     mismatch = np.abs(change - total[inner])[keep]
     return float(np.max(mismatch) / scale * 100.0)
+
+
+def _still(deck: dict[str, Any], arrays: dict[str, Any]) -> bool:
+    """바디가 모두 처음 자리 · 자세에서 구속 잔차 문턱(`RESIDUAL_POSITION_M` ·
+    `RESIDUAL_ANGLE_RAD`)보다 덜 움직였나 — 그러면 일률은 셈 찌꺼기끼리의 비다. Mechanical
+    대조의 고정 외팔(M-4b 실측)은 속도가 1e-31 m/s 언저리라 「100 % 어긋남」 이 나왔다."""
+    for index in range(len(deck["bodies"])):
+        place = np.asarray(arrays[f"body.{index}.position"], dtype=float)
+        turn = np.asarray(arrays[f"body.{index}.rotation"], dtype=float)
+        if float(np.max(np.abs(place - place[0]))) >= RESIDUAL_POSITION_M:
+            return False
+        if float(np.max(np.abs(turn - turn[0]))) >= RESIDUAL_ANGLE_RAD:
+            return False
+    return True
 
 
 def pose(

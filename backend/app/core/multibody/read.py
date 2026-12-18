@@ -11,15 +11,15 @@ CompCore 는 다물체를 판 2 의 케이스 하나로 보낸다(CompCore ADR 0
 종류마다의 갈래만 는다. 함께 쓰는 것은 판 검사(`contract`) · 케이스 보기(`cases`) · 단위계
 선언(`units`) · 파트 이름 규칙(앞뒤 공백도 이름 — 받은 글자 그대로 견준다)이다.
 
-## 무엇을 받나 — 계약 전부(M-4a), Mechanical 대조는 1차 목록(사용자 결정 2026-12-18)
+## 무엇을 받나 — 계약 전부(M-4a), Mechanical 대조는 그 일부(사용자 결정 2026-12-18)
 
 조인트 다섯(고정 · 회전 · 미끄럼 · 원통 · 구면), 구동 여섯(회전각 · 각속도 · 각가속도 ·
 변위 · 속도 · 가속도), 힘 요소 둘(스프링-댐퍼 · 부싱), 바디 외력 · 외부 토크, 처음 속도, 표준
 중력, 이력 셋(조인트 반력 · 구동 힘·토크 · 바디 운동). 읽기는 솔버를 모른다 — 솔버마다 받는
-종류는
-`SOLVERS` 이고, Mechanical 대조(`ansys`)는 아직 1차 목록(회전 · 미끄럼 조인트, 각속도 구동)만
-받는다(M-4b). 그 밖의 종류를 Mechanical 대조로 걸면 `beyond` 가 까닭을 말하고 작업을 만들기
-전에 막는다(`services.conditions_gap`). 능력표(M-3)도 이 상수에서 끌어간다.
+종류는 `SOLVERS` 이고, Mechanical 대조(`ansys`)는 조인트 다섯, 회전 구동 셋, 바디 외력 ·
+외부 토크를 받는다(M-4b). 미끄럼 구동 · 힘 요소 · 처음 속도를 Mechanical 대조로 걸면
+`beyond` 가 까닭을 말하고 작업을 만들기 전에 막는다(`services.conditions_gap`). 능력표(M-3)도
+이 상수에서 끌어간다.
 
 모르는 종류 · 모르는 칸은 막는다 — 칸이 차 있는데 우리가 읽지 않으면 그것은 받지 않은
 조건이다. 빈 값(`None` · 빈 글자 · 빈 목록)은 「안 적음」 이다(CompCore 는 모든 칸을 기본값으로
@@ -118,13 +118,14 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "body_loads": BODY_LOADS,
     "histories": HISTORIES,
 }
-#: Mechanical 대조(`ansys`)가 받는 종류 — 1차(M-5)의 세 픽스처가 쓰는 것 그대로다. 나머지는
-#: M-4b 에서 대조를 넓히며 더한다(사용자 결정 U2, 2026-12-18).
+#: Mechanical 대조(`ansys`)가 받는 종류 — 조인트 다섯, 회전 구동 셋(원통의 회전 쪽 포함),
+#: 바디 외력 · 외부 토크(M-4b, 사용자 결정 U2 2026-12-18). 미끄럼 구동 · 힘 요소 · 처음 속도는
+#: 아직 막는다(다음 단계 — ADR 0017 의 M-4b).
 ANSYS_GROUPS: dict[str, tuple[str, ...]] = {
-    "joints": ("revolute", "translational"),
+    "joints": CONTRACT_JOINTS,
     "force_elements": (),
-    "drivers": ("angular_velocity",),
-    "body_loads": (),
+    "drivers": ROTATION_DRIVERS,
+    "body_loads": CONTRACT_BODY_LOADS,
     "histories": HISTORIES,
 }
 ANSYS_INITIAL: tuple[str, ...] = ()

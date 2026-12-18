@@ -196,8 +196,10 @@ def test_미리보기는_나머지_칸을_기구_줄로_보인다(client: TestCl
 def test_Mechanical_대조가_받지_않는_종류는_만들기_전에_막는다(
     client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """사용자 결정 U2 — Mechanical 대조는 1차(M-5)의 종류만. 작업 만들기는 까닭으로 막고,
-    DOE 가져오기는 그 사슬만 까닭과 함께 건너뛴다. Exudyn 으로는 걸린다."""
+    """사용자 결정 U2 — Mechanical 대조가 받지 않는 종류(M-4b 뒤로 미끄럼 구동 · 힘 요소 ·
+    처음 속도)는 작업 만들기에서 까닭으로 막고, DOE 가져오기는 **그 사슬만** 까닭과 함께
+    건너뛴다 — 원통구동둘의 「구동 둘」(미끄럼 속도 구동)은 건너뛰고 「돌리며
+    떨어뜨리기」(원통 + 각가속도)는 Mechanical 대조로 만든다. Exudyn 으로는 다 걸린다."""
     topology = (SPRING / "points" / "p0001.json").read_bytes()
     refused = _create(
         client, member, {"recipe": "multibody", "solver": "ansys", "case": "놓기"}, topology
@@ -226,15 +228,16 @@ def test_Mechanical_대조가_받지_않는_종류는_만들기_전에_막는다
     )
     assert imported.status_code == 201, imported.text
     body = imported.json()
-    assert body["created"] == []
     skipped = {one["case"]: one["skip_reason"] for one in body["skipped"]}
-    assert set(skipped) == {"구동 둘", "돌리며 떨어뜨리기"}
-    assert skipped["구동 둘"] == (
-        "Mechanical 대조로는 걸 수 없는 조건이 있습니다: 조인트 「원통」 — 원통 조인트은(는)"
-        " Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오. · 구동"
-        " 「올림」 — 속도 구동은(는) Mechanical 대조가 아직 받지 않습니다. 솔버"
-        " \u2018exudyn\u2019 으로 푸십시오."
-    )
+    assert skipped == {
+        "구동 둘": (
+            "Mechanical 대조로는 걸 수 없는 조건이 있습니다: 구동 「올림」 — 속도 구동은(는)"
+            " Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오."
+        )
+    }
+    (made_id,) = body["created"]
+    job = client.get(f"/api/simulations/{made_id}", headers=member.headers).json()
+    assert job["spec"]["solver"] == "ansys"
     # 같은 폴더를 Exudyn 으로 가져오면 케이스마다 작업 하나씩 끝까지 돈다.
     folder = _fresh(CYLINDER, tmp_path / "exudyn", monkeypatch)
     assert _imported_solvers(client, member, folder, {"recipe": "multibody"}) == [

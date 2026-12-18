@@ -27,9 +27,9 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 **다물체 동역학(`multibody`)은 `exudyn`(오픈소스 다물체 해석기)으로 푼다.** 메시 · 물성 · 구속이 없고,
 파트의 질량 · 관성, 조인트, 힘 요소, 구동, 중력 · 외력, 처음 속도, 남길 이력은 모두 CAD 의 점 파일이 정한다.
 CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다. `ansys` 는 같은 기구를 Ansys Mechanical(과도 구조 해석 ·
-강체 · 조인트)로 풀어 대조한다 — 라이선스 PC 에서 한 점에 몇 분, 한 번에 하나다. **Mechanical 대조는 아직
-회전 · 미끄럼 조인트와 각속도 구동만 받는다** — 그 밖의 종류(원통 · 구면 · 고정 조인트, 다른 구동, 힘 요소 ·
-바디 하중 · 처음 속도)를 쓴 케이스는 작업을 만들기 전에 막으니 `exudyn` 으로 푼다. 솔버마다 받는 것은
+강체 · 조인트)로 풀어 대조한다 — 라이선스 PC 에서 한 점에 몇 분, 한 번에 하나다. **Mechanical 대조는 조인트
+다섯, 회전 구동 셋(원통의 회전 쪽도), 바디 외력 · 외부 토크를 받는다.** 아직 받지 않는 종류(미끄럼 구동,
+힘 요소, 처음 속도)를 쓴 케이스는 작업을 만들기 전에 막으니 `exudyn` 으로 푼다. 솔버마다 받는 것은
 `capabilities(solver=…)` 의 `multibody` 장이 말한다.
 
 ## CompCore 와 어떻게 이어지나
@@ -210,11 +210,11 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 
 | 묶음 | 받는 것 | Mechanical 대조(`ansys`) |
 | --- | --- | --- |
-| 조인트 `joints` | 고정 `fixed` · 회전 `revolute` · 미끄럼 `translational` · 원통 `cylindrical` · 구면 `spherical` | 회전 · 미끄럼만 |
-| 구동 `drivers` | 회전(회전 · 원통 조인트): 회전각 `angle` · 각속도 `angular_velocity` · 각가속도 `angular_acceleration`, 미끄럼(미끄럼 · 원통 조인트): 변위 `displacement` · 속도 `velocity` · 가속도 `acceleration`(시간별 배율 표도) | 각속도만 |
+| 조인트 `joints` | 고정 `fixed` · 회전 `revolute` · 미끄럼 `translational` · 원통 `cylindrical` · 구면 `spherical` | 같다 |
+| 구동 `drivers` | 회전(회전 · 원통 조인트): 회전각 `angle` · 각속도 `angular_velocity` · 각가속도 `angular_acceleration`, 미끄럼(미끄럼 · 원통 조인트): 변위 `displacement` · 속도 `velocity` · 가속도 `acceleration`(시간별 배율 표도) | 회전 셋만(미끄럼 구동은 아직) |
 | 하중 `loads` | 표준 중력 `standard_earth_gravity` | 같다 |
 | 힘 요소 `force_elements` | 스프링-댐퍼 `spring_damper` · 부싱 `bushing` | 없음 |
-| 바디 하중 `body_loads` | 바디 외력 `force` · 외부 토크 `torque`(전역 고정 방향, 시간별 배율 표도) | 없음 |
+| 바디 하중 `body_loads` | 바디 외력 `force` · 외부 토크 `torque`(전역 고정 방향, 시간별 배율 표도) | 같다 |
 | 처음 속도 `initial` | 속도 `velocity`(파트 그룹 또는 「전체」) | 없음 |
 | 이력 `histories` | 조인트 반력 `joint_reaction` · 구동 힘·토크 `driver_effort` · 바디 운동 `body_motion` | 같다 |
 

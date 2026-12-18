@@ -2,8 +2,10 @@
 못 고른다**.
 
 이 서버 쪽 지문은 CalculiX 를 집는 워커가 기동 때 재서 신호에 싣는다(`toolcheck.report`).
-STE 쪽은 앱 정보의 메타(요청서 A-2 — 길은 짐작, `ste.ENDPOINTS["app"]`)에서, 없으면 마지막으로
-끝난 STE 잡이 알려 준 것에서. 앱 정보는 하루 한 번 묻는다. 어느 한쪽을 모르면 막지 않는다.
+STE 쪽은 앱 정보(`GET /api/apps/calculix`)의 메타에서, 없으면 마지막으로 끝난 STE 잡이 알려 준
+것에서. 앱 정보는 하루 한 번 묻는다. 어느 한쪽을 모르면 막지 않는다. **실제 STE(5ec328e)는
+앱 정보에도 잡 행에도 지문을 싣지 않는다** — 늘 「모른다」 다. 여기서는 그런 칸이 오는 판을
+흉내 낸다(`FakeSte.app_extra`).
 """
 
 from __future__ import annotations
@@ -101,7 +103,7 @@ def test_같은_빌드면_고를_수_있고_그렇다고_적는다(
     client: TestClient, db: Session, member: Signed, fake: FakeSte
 ) -> None:
     _worker(db)
-    fake.app_info = {"meta": {"ccx_sha256": MINE}}
+    fake.app_extra = {"meta": {"ccx_sha256": MINE}}
     found = _ste(client, member)
     assert found["available"] is True
     assert "같습니다(6adaabf5bf03…)" in found["note"]
@@ -112,7 +114,7 @@ def test_다른_빌드면_STE_를_못_고르고_까닭을_보인다(
     client: TestClient, db: Session, member: Signed, fake: FakeSte
 ) -> None:
     _worker(db)
-    fake.app_info = {"ccx_sha256": OTHER}  # 맨 위에 실어도 읽는다
+    fake.app_extra = {"ccx_sha256": OTHER}  # 맨 위에 실어도 읽는다
     found = _ste(client, member)
     assert found["available"] is False
     assert "다른 빌드입니다" in found["reason"] and "A-1" in found["reason"]
@@ -134,7 +136,7 @@ def test_다른_빌드면_STE_로_옮겨_다시_걸지_못한다(
     row.status = "failed"
     row.spec = {**row.spec, "solver": "calculix"}
     db.commit()
-    fake.app_info = {"metadata": {"ccx_sha256": OTHER}}
+    fake.app_extra = {"metadata": {"ccx_sha256": OTHER}}
 
     moved = client.post(
         f"/api/simulations/{row.id}/retry", json={"solve_on": "ste"}, headers=member.headers
@@ -147,7 +149,7 @@ def test_앱_정보에_없으면_마지막_STE_잡의_지문으로_견준다(
     client: TestClient, db: Session, member: Signed, fake: FakeSte
 ) -> None:
     _worker(db)
-    assert fake.app_info is None
+    assert fake.app_extra == {}, "실제 STE 의 앱 정보 — 지문 칸이 없다"
     unknown = _ste(client, member)
     assert unknown["available"] is True and "아직 모릅니다" in unknown["note"]
 
@@ -176,7 +178,7 @@ def test_이_서버_쪽을_모르면_막지_않는다(
     client: TestClient, db: Session, member: Signed, fake: FakeSte
 ) -> None:
     _worker(db, sha=None)
-    fake.app_info = {"meta": {"ccx_sha256": OTHER}}
+    fake.app_extra = {"meta": {"ccx_sha256": OTHER}}
     found = _ste(client, member)
     assert found["available"] is True
     assert "이 서버 워커 쪽을 모릅니다" in found["note"]
@@ -190,13 +192,22 @@ def test_앱_정보는_하루_한_번_묻는다(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _worker(db)
-    fake.app_info = {"meta": {"ccx_sha256": MINE}}
+    fake.app_extra = {"meta": {"ccx_sha256": MINE}}
+    calls: list[str] = []
+    real = ste.app_fingerprint
+
+    def counted(config: ste.SteConfig, email: str, name: str = "") -> str | None:
+        calls.append(email)
+        return real(config, email, name)
+
+    monkeypatch.setattr(ste, "app_fingerprint", counted)
 
     def asked() -> int:
-        return sum(1 for _, path, _ in fake.requests if "/api/apps/" in path)
+        """지문으로 앱 정보를 물은 횟수 — 고를 수 있나(`probe`)도 앱을 묻지만 그것은 따로다."""
+        return len(calls)
 
     assert _ste(client, member)["available"] is True
-    fake.app_info = {"meta": {"ccx_sha256": OTHER}}  # STE 앱이 바뀌었다
+    fake.app_extra = {"meta": {"ccx_sha256": OTHER}}  # STE 앱이 바뀌었다
     services._probes.clear()
     assert _ste(client, member)["available"] is True, "하루 동안은 앞의 답"
     assert asked() == 1

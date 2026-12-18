@@ -204,8 +204,11 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   재시도 · 모드 찾기는 로컬과 같은 `solve()` 코드가 하고 `SteCcx` 는 결과 파일을 같은 이름으로 내려놓기만 한다.
   **건 사람 명의로만** 낸다(`requested_by` → `--requester-email`, 비밀은 환경으로) — 못 받으면 `ste_auth` 로 끝내고
   **로컬로 물러서지 않는다.** 토큰은 `/dev/shm` 의 사람별 파일로 워커끼리 나눠 쓴다(STE 가 같은 사람 · client 의 직전
-  토큰을 지운다). STE 계약 중 제출 · 상태 · 취소 경로는 짐작이다 — `ENDPOINTS` · `_submit_form` · `_state` 와 가짜
-  STE(`tests/fake_ste.py`)를 함께 고친다.
+  토큰을 지운다). **STE 계약은 STE 소스로 맞췄다**(SmartTwinExplorer 5ec328e · KooSolverContainer a6a1536,
+  2026-12-19 — `ste.py` 머리글): 인자는 `ncpu` 하나(모르는 키는 STE 가 조용히 버린다 — 메모리는 청할 수 없어
+  `STE_MEM_GB_MAX` 는 가정이다, 시간 한도는 앱에 고정된 8시간), 취소는 `DELETE /api/jobs/{id}`(끝난 잡에 부르면
+  CANCELLED 로 덮어써서 먼저 묻는다), ccx 로그는 `ccx.log`, 끝 모양 → 판정은 `SteCcx._outcome`. 계약을 고치면
+  `ENDPOINTS` · `_submit_form` · `_outcome` 과 가짜 STE(`tests/fake_ste.py` — 소스의 모양 그대로)를 함께 고친다.
 - **풀 곳은 사람이 고르고, 못 고르면 까닭을 그대로 보인다**(요청서 E-2, 2026-11-25) — `solve-places` 는 그 사람
   명의로 STE 를 물어 본 답이다(거절이면 STE 의 문장). STE 가 안 돼 실패하면 몰래 이 서버로 풀지 않는다 — 사람이
   「이 서버에서 다시 풀기」(`retry` 의 `solve_on`)를 누른다. 풀 곳을 바꾸면 작업 폴더의 `spec.json` 도 같이 바꾼다
@@ -218,7 +221,9 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   작업(메시부터 결과까지)을 세어 찬 STE 작업만 건너뛰고 다른 작업은 집는다. 셈과 집기를 `pg_advisory_xact_lock` 으로
   한 줄로 세운다(SKIP LOCKED 만으로는 워커 둘이 같은 빈자리를 본다). 대기 화면에 까닭(`QueueOut.held`).
 - **ccx 지문이 다르면 STE 를 못 고른다**(E-5) — 이 서버 쪽은 CalculiX 워커가 기동 때 잰 `tools.ccx_sha256`, STE
-  쪽은 앱 정보 메타(`ENDPOINTS["app"]`, 짐작 — 하루 한 번)나 마지막 STE 잡의 지문. 한쪽을 모르면 막지 않는다.
+  쪽은 앱 정보 메타(`ENDPOINTS["app"]` — 하루 한 번)나 마지막 STE 잡의 지문. 한쪽을 모르면 막지 않는다. **실제 STE
+  는 지문을 어디에도 싣지 않는다** — 늘 모름이라 막지 않고(정책은 사용자 결정 거리), 잡마다 STE 의 ccx 판 글자
+  (`ccx_version`)만 남긴다.
   고르기 · 작업 만들기 · DOE 가져오기 · 「STE 로 다시」 가 같은 검사(SIMULATIONS-0044)다. 잡마다 `ccx_matches_local`.
 - **E-7 회귀는 `scripts/ste_regression.py`** — 픽스처의 덱을 한 번 만들어 둘로 뜨고 솔브 · 추출만 이 서버와 STE 로
   따로 푼다. `--fake` 는 틀 점검(늘 같아야 한다), 진짜 STE 는 `--email`(그 사람 명의).
@@ -434,7 +439,7 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   그 자리를 그대로 쓴다(StandardPlatform 의 `mcp_server/` 가 본보기).
 - **해석 조정값은 서버 화면에서 고친다 — 재시작 없이, 결과를 바꾸는 값은 작업을 만들 때 고정**
   (`app/modules/server/runtime.py` 의 `KNOBS`, `runtime_settings` 표, 2026-11-25). 읽는 순서는 서버 설정 →
-  환경 · `.env` → 기본값. 결과를 바꾸는 값(`frozen` — 본딩 · 선형 솔버 · 허용오차 · 스레드 · STE 메모리 상한)은
+  환경 · `.env` → 기본값. 결과를 바꾸는 값(`frozen` — 본딩 · 선형 솔버 · 허용오차 · 스레드 · STE 잡 메모리 가정)은
   `create` 가 작업의 `run_settings` 에 적는다: 다시 돌리기는 같은 행이라 그대로, 메시 점검 · 모드 바꿔 다시
   돌리기는 원래 작업의 것, DOE 가져오기는 한 번 잰 것을 모든 점에. STE 연결(주소 · 앱 · 폴링)은 단계 시작 때
   지금 값. 기계마다 다른 자리(`CCX_BIN` · `GMSH_BIN` · `OPENSOLVER_LD_PATH`)와 STE 비밀은 화면에 두지 않는다

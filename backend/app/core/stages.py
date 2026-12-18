@@ -43,9 +43,15 @@ FailureCode = Literal[
     # STE(Slurm 클러스터)에서 풀도록 건 작업 — 요청서 2026-11-24 E-1 · E-3(`calculix/ste.py`).
     # **어느 것이든 로컬로 물러서지 않는다.**
     "ste_auth",  # 건 사람 명의의 STE 토큰을 못 받았다(설정 없음 · 건 사람 없음 · STE 거절)
-    "ste_unavailable",  # STE 가 응답이 없거나 5xx 다
-    "ste_rejected",  # STE 가 업로드 · 제출을 4xx 로 거절했다
-    "ste_transfer",  # STE 가 받은 덱의 sha256 이 보낸 것과 다르다 — 전송 중 손상(잡을 안 냈다)
+    # STE 가 응답이 없거나 5xx 다 — 잡의 끝(종료 코드)을 STE 가 못 적었거나 STE 쪽에서 멈춘
+    # 것도(노드 장애 · 단계 기록을 못 읽음) 여기다.
+    "ste_unavailable",
+    # STE 가 업로드 · 제출 · 취소를 4xx 로 거절했다(앱 없음 · 인자 범위 포함) — STE 의 실행
+    # 환경이 잡을 못 돌린 것(입력 받기 · 솔루션 · SIF, 종료 코드 2 · 3)도 여기다(덱 탓이 아님).
+    "ste_rejected",
+    # 덱 · 결과가 STE 와 오가며 달라졌다 — 받은 덱의 sha256 이 보낸 것과 다르다(잡을 안 냈다) ·
+    # 결과 파일이 STE 목록의 크기와 다르거나 덜 끝났다 · STE 가 푼 덱이 보낸 덱이 아니다.
+    "ste_transfer",
     "internal",  # 코어의 버그 — 트레이스백이 로그에 있다
 ]
 

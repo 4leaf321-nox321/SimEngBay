@@ -178,10 +178,13 @@ def test_같은_덱을_로컬과_STE_로_풀면_같다(
         assert ours[2] == pytest.approx(100.0, rel=1e-6), "바닥 반력이 하중과 같다"
     [record] = ste.read_ledger(there)
     assert record["ste_state"] == "COMPLETED"
-    # 실제 STE 는 ccx 지문을 상태에 싣지 않는다(근거 없음 — 가짜도 기본으로 안 싣는다) · 앱이
-    # `ccx.out` 첫 줄에 찍지도 않는다 — 그러면 모른다로 두고 견주지 않는다(E-5).
+    # 실제 STE 는 ccx 지문을 싣지 않는다(STE 소스로 확인) — 모른다로 두고 견주지 않는다(E-5).
+    # 대신 STE 의 ccx 판 글자를 남긴다.
     assert record["ccx_sha256"] is None and "ccx_matches_local" not in record
-    assert record["equation_solver_threads"] == (1 if step == "modal" else record["threads"])
+    assert str(record["ccx_version"]).startswith("CalculiX ccx ")
+    # 인자는 ncpu 하나 — 고유치 덱은 한 스레드(여러 스레드의 SPOOLES 가 고유치를 흔든다).
+    assert record["ncpu"] == (1 if step == "modal" else 2)
+    assert record["ste_params"] == {"ncpu": record["ncpu"]} == job.params
     for path in there.iterdir():
         if path.is_file():
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -252,6 +255,7 @@ def test_취소하면_자식을_멈추고_STE_잡도_다음_폴링_안에_CANCEL
             )
         [job] = fake.jobs.values()
         assert job.state == "RUNNING", "자식이 죽어도 STE 잡은 계속 돈다 — 그래서 닫는다"
+        assert not any(method == "DELETE" for method, _, _ in fake.requests)
         [opened] = ste.open_jobs(work)
         assert opened["ste_job_id"] == job.id
 
@@ -261,6 +265,8 @@ def test_취소하면_자식을_멈추고_STE_잡도_다음_폴링_안에_CANCEL
         began = time.monotonic()
         [closed] = ste.close_open(config, work, email=ME)
         assert closed["ste_state"] == "CANCELLED" and job.state == "CANCELLED"
+        assert job.exit_code == 143, "scancel 된 잡의 끝(STE 폴러)"
+        assert ("DELETE", f"/api/jobs/{job.id}", ME) in fake.requests
         assert time.monotonic() - began < config.poll_seconds, "다음 폴링 안에"
         assert fake.mints == [(ME, CLIENT)], "자식이 받은 토큰을 그대로 — 새로 받지 않는다"
     finally:

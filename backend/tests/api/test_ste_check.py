@@ -1,5 +1,6 @@
-"""서버 화면의 STE 「연결 점검」(`GET /server/ste-check`) — **사람 토큰 없이** 닿나 · 위임
-비밀이 맞나를 본다(STE 의 `GET /api/health` · `POST /api/auth/sso/verify`).
+"""서버 화면의 STE 「연결 점검」(`GET /server/ste-check`) — **사람 토큰 없이** 닿나 · 이 서버가
+쓰는 창구가 있나 · 위임 비밀이 맞나 · client 이름을 쓸 수 있나를 본다(STE 의 `GET /api/health`
+· `GET /openapi.json` · `POST /api/auth/sso/verify`).
 
 전에는 비밀이 맞는지를 누군가 STE 로 작업을 걸어 `ste_auth` 로 실패해야 알았다. verify 는
 사람 · 토큰을 안 건드리므로 관리자가 언제 눌러도 누구의 STE 토큰도 바뀌지 않는다.
@@ -45,9 +46,12 @@ def test_닿고_비밀이_맞으면_그렇다고_하고_누구의_토큰도_안_
     assert found["reachable"] is True
     assert found["secret"] == "ok"
     assert found["base_url"] == "http://ste.test/ste" and found["client"] == CLIENT
+    assert found["contract"] == "ok" and "잡 취소" in str(found["contract_note"])
+    assert found["client_note"] is None
     assert fake.mints == [] and fake.accounts == {}, "사람 · 토큰을 안 건드린다"
     assert [path for _, path, _ in fake.requests] == [
         "/ste/api/health",
+        "/ste/openapi.json",
         "/ste/api/auth/sso/verify",
     ]
     assert "ste-secret" not in str(found), "비밀을 화면에 싣지 않는다"
@@ -85,7 +89,48 @@ def test_비밀이_없으면_닿나만_보고_missing(
     found = _check(client, admin)
     assert found["reachable"] is True
     assert found["secret"] == "missing"
-    assert [path for _, path, _ in fake.requests] == ["/ste/api/health"]
+    assert [path for _, path, _ in fake.requests] == ["/ste/api/health", "/ste/openapi.json"]
+
+
+def test_취소_길이_없는_판이면_창구가_빠졌다고_한다(
+    client: TestClient, admin: Signed, fake: FakeSte
+) -> None:
+    assert fake.openapi is not None
+    fake.openapi["paths"]["/api/jobs/{job_id}"].pop("delete")
+    fake.openapi["paths"].pop("/api/apps/{app_id}")
+    found = _check(client, admin)
+    assert found["contract"] == "missing"
+    note = str(found["contract_note"])
+    assert "잡 취소(DELETE /api/jobs/{id})" in note and "앱 정보" in note
+    assert "결과 목록" not in note
+    assert found["secret"] == "ok", "비밀은 따로 본다"
+
+
+def test_API_목록을_못_읽으면_모른다고_한다(
+    client: TestClient, admin: Signed, fake: FakeSte
+) -> None:
+    fake.openapi = None
+    found = _check(client, admin)
+    assert found["contract"] == "unknown" and "404" in str(found["contract_note"])
+    assert found["reachable"] is True
+
+
+@pytest.mark.parametrize(
+    ("name", "words"), [("hwax-portal", "다른 통로"), ("Sim Eng", "소문자")]
+)
+def test_client_이름을_STE_에_쓸_수_없으면_그렇다고_한다(
+    client: TestClient,
+    admin: Signed,
+    fake: FakeSte,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    words: str,
+) -> None:
+    monkeypatch.setattr(get_settings(), "ste_sso_client", name)
+    found = _check(client, admin)
+    assert words in str(found["client_note"])
+    assert ste.CLIENT_ENV in str(found["client_note"])
+    assert fake.mints == []
 
 
 def test_주소가_없으면_묻지_않는다(
@@ -94,6 +139,7 @@ def test_주소가_없으면_묻지_않는다(
     monkeypatch.setattr(get_settings(), "ste_base_url", "")
     found = _check(client, admin)
     assert found["reachable"] is None and found["base_url"] == ""
+    assert found["contract"] == "unknown" and found["client_note"] is None
     assert fake.requests == []
 
 

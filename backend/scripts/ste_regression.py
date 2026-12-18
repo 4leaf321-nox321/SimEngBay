@@ -16,7 +16,8 @@
 
 진짜 STE 로 돌리려면 `.env`(또는 환경)에 `STE_BASE_URL` · `STE_SSO_SECRET` 이 있어야 하고, 잡은
 `--email` 의 사람 명의로 낸다(그 사람이 STE 권한을 가져야 한다 — 요청서 P-2). `--fake` 는 가짜
-STE 를 이 프로세스에 띄워 이 기계의 ccx 로 푼다 — 틀이 맞는지 보는 용도(늘 같아야 한다).
+STE 를 이 프로세스에 띄워 이 기계의 ccx 로 푼다 — 틀이 맞는지 보는 용도(늘 같아야 한다 — 그래서
+두 쪽을 한 스레드로 맞춘다, `_use_fake`).
 
 보고는 `--out`(기본 임시 폴더)의 `report.json` 과 표준 출력의 표. 종료 코드: 모두 같으면 0,
 하나라도 다르면 1.
@@ -40,7 +41,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.config import get_settings
-from app.core.calculix import ste, tables
+from app.core.calculix import ste, tables, tools
 from app.core.doe.folder import DoePoint, read_folder
 from app.core.run import run_stage
 from app.core.spec import parse_spec
@@ -62,6 +63,7 @@ STE_ENV = (
     ste.APP_ENV,
     ste.POLL_ENV,
     ste.TOKEN_DIR_ENV,
+    tools.THREADS_ENV,
 )
 
 
@@ -292,6 +294,13 @@ def _use_fake(root: Path) -> tuple[Any, str]:
             ste.CLIENT_ENV: CLIENT,
             ste.POLL_ENV: "0.2",
             ste.TOKEN_DIR_ENV: str(root / "tokens"),
+            # **두 쪽을 한 스레드로** — STE 의 calculix 앱은 ncpu 하나를 조립 · 방정식 풀이
+            # 모두에 줘서 고유치 덱은 STE 에서 조립까지 한 스레드다(`ste.SteCcx.run`). 이
+            # 서버가 조립을 두 스레드로 하면 강체 모드(0 Hz 근처)의 잡음이 갈려 틀 점검이 틀
+            # 탓이 아닌 것으로 빨갛게 된다(조건_원통_SI 첫 모드 0.0027 ↔ 0.0022 Hz,
+            # 2026-12-19). 진짜 STE 와 견줄 때는 이 서버의 설정 그대로 둔다 — 그 차이도 E-7
+            # 이 볼 것이다.
+            tools.THREADS_ENV: "1",
         }
     )
     return server, url

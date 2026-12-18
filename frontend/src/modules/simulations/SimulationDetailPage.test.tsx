@@ -351,7 +351,20 @@ describe('해석 작업 화면', () => {
         ? {
             ...one,
             status: 'failed',
-            ste_jobs: [{ ste_job_id: 'j0007', ste_state: 'FAILED', queued_s: 42, run_s: 3, mem_gb: 4 }],
+            ste_jobs: [
+              {
+                ste_job_id: 'j0007',
+                ste_state: 'FAILED',
+                exit_code: 1,
+                queued_s: 42,
+                run_s: 3,
+                ncpu: 4,
+                ste_params: { ncpu: 4 },
+                ccx_version: 'CalculiX ccx 2.23',
+                ste_note: 'ccx 가 끝까지 가지 못했다(종료 코드 1) — ccx.log 를 볼 것',
+                mem_gb: 4,
+              },
+            ],
           }
         : one,
     )
@@ -360,7 +373,11 @@ describe('해석 작업 화면', () => {
     vi.mocked(simulationApi.retry).mockResolvedValue(job('queued'))
     show()
     expect(await screen.findByText(/STE 클러스터 ·/)).toBeInTheDocument()
-    expect(screen.getByText(/STE 잡 j0007 · FAILED · 대기 42초 · 실행 3초 · 메모리 4 GB/)).toBeInTheDocument()
+    const line = screen.getByText(
+      'STE 잡 j0007 · FAILED · 종료 코드 1 · 대기 42초 · 실행 3초 · 스레드 4 · CalculiX ccx 2.23 · ' +
+        'STE: ccx 가 끝까지 가지 못했다(종료 코드 1) — ccx.log 를 볼 것',
+    )
+    expect(line.textContent).not.toMatch(/메모리/)
     await userEvent.click(screen.getByRole('button', { name: /이 서버에서 다시 풀기/ }))
     await waitFor(() => expect(simulationApi.retry).toHaveBeenCalledWith('sim', 'local'))
   })
@@ -374,15 +391,23 @@ describe('해석 작업 화면', () => {
             ...one,
             status: 'canceled',
             ste_jobs: [
-              { ste_job_id: 'j0008', ste_state: 'CANCELLED', canceled_by: 'server', mem_gb: 2 },
+              { ste_job_id: 'j0008', ste_state: 'CANCELLED', canceled_by: 'server', ncpu: 2 },
               { ste_job_id: 'j0009', ste_state: 'CANCEL_REQUESTED', canceled_by: 'server' },
               {
                 ste_job_id: '301e2c766da6',
                 ste_state: 'CANCEL_REQUESTED',
                 canceled_by: 'server',
-                cancel_error: 'STE 가 취소(POST /api/jobs/301e2c766da6/cancel)에 404 로 답했습니다',
+                cancel_error:
+                  'STE 가 취소(DELETE /api/jobs/301e2c766da6)에 405 로 답했습니다(Method Not Allowed) — ' +
+                  '이 서버의 취소 경로가 STE 와 맞지 않습니다',
               },
               { ste_job_id: 'j0010', ste_state: 'COMPLETED', canceled_by: 'server', discarded: true },
+              {
+                ste_job_id: 'j0013',
+                ste_state: 'COMPLETED',
+                exit_code: 0,
+                result_problem: 'model.frd 의 끝 표시(9999)가 없습니다',
+              },
               { ste_job_id: 'j0011', ste_state: 'COMPLETED', ccx_matches_local: false },
               { ste_job_id: 'j0012', ste_state: 'COMPLETED', ccx_matches_local: true },
             ],
@@ -397,8 +422,14 @@ describe('해석 작업 화면', () => {
     expect(screen.getByText(/STE 잡 j0010 · COMPLETED · 이 서버가 취소함 · 결과 버림/)).toBeInTheDocument()
     // 취소하지 못한 잡은 까닭과 함께 — STE 에서 계속 돌 수 있다.
     expect(
-      screen.getByText(/STE 잡 301e2c766da6 · 취소를 청함\(멈춘 것은 못 봄\) · 이 서버가 취소함 · ⚠ 취소하지 못함: STE 가 취소\(POST/),
+      screen.getByText(
+        /STE 잡 301e2c766da6 · 취소를 청함\(멈춘 것은 못 봄\) · 이 서버가 취소함 · ⚠ 취소하지 못함: STE 가 취소\(DELETE/,
+      ),
     ).toBeInTheDocument()
+    expect(
+      screen.getByText(/STE 잡 j0013 · COMPLETED · 대기 — · 실행 — · ⚠ 결과를 온전히 못 받음: model\.frd/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/STE 잡 j0008 · CANCELLED · 이 서버가 취소함 · 대기 — · 실행 — · 스레드 2/)).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0011 · COMPLETED · ⚠ ccx 지문이 이 서버와 다름/)).toBeInTheDocument()
     expect(screen.getByText(/STE 잡 j0012 · COMPLETED · 대기/)).toBeInTheDocument()
   })

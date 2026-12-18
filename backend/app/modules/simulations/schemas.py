@@ -20,9 +20,12 @@ class StageOut(BaseModel):
     error_message: str | None = None
     ste_jobs: list[dict[str, Any]] = Field(default_factory=list)
     """STE 에서 푼 솔브 단계가 낸 잡(`calculix/ste.py` 의 장부) — `ste_job_id` · `ste_state` ·
-    `queued_s` · `run_s` · `max_rss_mb` · `mem_gb` · `ccx_sha256`. 재시도 · 모드 찾기면
-    여럿이다. 이 서버가 닫으려다 못 닫은 잡은 `cancel_error`(까닭 — 취소 창구가 없음 · 못
-    닿음 · 설정 없음)를 싣는다 — 그 잡은 STE 에서 계속 돌 수 있다."""
+    `exit_code` · `reason_code` · `failed_stage` · `ste_note`(STE 가 적은 까닭) · `queued_s` ·
+    `run_s` · `ncpu`(청한 스레드) · `ste_params`(STE 가 실제로 쓴 인자) · `ccx_version`(STE 의
+    ccx 판 글자) · `result_problem` · `max_rss_mb` · `ccx_sha256`(STE 가 주면). 재시도 · 모드
+    찾기면 여럿이다. 이 서버가 닫으려다 못 닫은 잡은 `cancel_error`(까닭 — STE 가 취소를
+    거절 · 못 닿음 · 설정 없음)를 싣는다 — 그 잡은 STE 에서 계속 돌 수 있다. 옛 작업의 잡에는
+    `mem_gb`(청한 줄 알았던 메모리)가 남아 있을 수 있다."""
 
 
 class ArtifactOut(BaseModel):
@@ -835,18 +838,26 @@ class WorkersOut(BaseModel):
 
 
 class SteQueueOut(BaseModel):
-    """STE 대기열 요약 — STE 가 준 것만 찬다. `nodes_total` 은 STE 의 `cluster_info` 에서
-    확인된 칸, 나머지는 요청서 S-3 이 바라는 이름이다(없으면 비운다 — 모름)."""
+    """STE 대기열 요약 — STE 가 준 것만 찬다(못 읽은 칸은 비운다 — 모름). 노드 · 코어는 STE
+    의 `GET /api/cluster`(`slurm.cluster_info()`), 내 잡 수는 `GET /api/jobs?mine=1` 의
+    `counts` 에서 온다(STE 소스로 확인, 2026-12-19). 클러스터 전체의 대기 · 실행 잡 수와
+    파티션은 STE 가 주지 않는다."""
 
     nodes_total: int | None = None
-    partition: str | None = None
+    nodes_idle: int | None = None
+    """놀고 있는(응답하는 idle) 노드 수."""
     cpus_total: int | None = None
     cpus_allocated: int | None = None
+    """STE 의 `cpus_alloc`."""
     cpus_idle: int | None = None
-    jobs_pending: int | None = None
-    jobs_running: int | None = None
-    mine_running: int | None = None
+    """`cpus_total - cpus_allocated` — 이 서버가 셈한다."""
+    max_ncpu: int | None = None
+    """한 잡이 청할 수 있는 스레드 상한(가장 큰 노드의 CPU 수) — calculix 앱의 `ncpu` 상한."""
+    slurm_version: str | None = None
     mine_pending: int | None = None
+    """이 사람의 STE 잡 중 대기 — STE 웹 · 다른 도구로 낸 것까지."""
+    mine_running: int | None = None
+    """이 사람의 STE 잡 중 실행 · 취소 중."""
 
 
 class SolvePlaceOut(BaseModel):

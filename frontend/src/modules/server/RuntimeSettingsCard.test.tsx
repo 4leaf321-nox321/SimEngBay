@@ -90,7 +90,7 @@ describe('서버 화면 · 해석 설정', () => {
     await waitFor(() => expect(del).toHaveBeenCalledWith('/server/settings/ste_poll_seconds'))
   })
 
-  it('STE 묶음의 연결 점검은 클릭할 때만 묻고, 닿나 · 위임 비밀을 보인다', async () => {
+  it('STE 묶음의 연결 점검은 클릭할 때만 묻고, 닿나 · 창구 · 위임 비밀 · client 를 보인다', async () => {
     await show([POLL])
     await screen.findByText('STE 상태를 묻는 간격')
     expect(get).toHaveBeenCalledTimes(1)
@@ -102,11 +102,16 @@ describe('서버 화면 · 해석 설정', () => {
       reach_note: 'STE 에 닿습니다(상태 확인 HTTP 200).',
       secret: 'wrong',
       secret_note: 'STE 가 이 서버의 위임 비밀이 틀렸다고 합니다(401)',
+      contract: 'missing',
+      contract_note: 'STE 의 API 목록에 잡 취소(DELETE /api/jobs/{id}) 이 없습니다',
+      client_note: "STE client 이름 'web' 은 다른 통로(STE 웹 · 게이트웨이 · 포털)의 이름입니다",
     }
     get.mockResolvedValueOnce(found)
     fireEvent.click(screen.getByRole('button', { name: '연결 점검' }))
     await waitFor(() => expect(get).toHaveBeenLastCalledWith('/server/ste-check'))
     expect(await screen.findByText('STE 에 닿습니다(상태 확인 HTTP 200).')).toBeInTheDocument()
     expect(screen.getByText(/틀림 — STE 가 이 서버의 위임 비밀이 틀렸다고 합니다/)).toBeInTheDocument()
+    expect(screen.getByText(/빠진 것이 있음 — STE 의 API 목록에 잡 취소\(DELETE/)).toBeInTheDocument()
+    expect(screen.getByText(/다른 통로\(STE 웹 · 게이트웨이 · 포털\)의 이름입니다/)).toBeInTheDocument()
   })
 })

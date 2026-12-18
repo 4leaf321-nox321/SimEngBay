@@ -46,7 +46,7 @@ SPEC = {
 
 
 def _done(folder: Path, params: object) -> Outcome:
-    return Outcome("COMPLETED", 0)
+    return Outcome()
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +91,7 @@ def _submit_as(email: str, workdir: Path) -> str:
     upload = session.accepted(session.call("POST", ste.ENDPOINTS["uploads"], what="u"), "u")
     path = ste.ENDPOINTS["upload_file"].format(upload=upload["id"], name="model.inp")
     session.accepted(session.call("PUT", path, what="p", content=b"*NODE\n"), "p")
-    form = ste._submit_form("calculix", upload["id"], {"deck": "model"})
+    form = ste._submit_form("calculix", upload["id"], {"ncpu": 2})
     made = session.call("POST", ste.ENDPOINTS["jobs"], what="j", data=form)
     job = str(session.accepted(made, "j")["id"])
     session.call("GET", ste.ENDPOINTS["job"].format(job=job), what="s")  # → RUNNING
@@ -196,11 +196,12 @@ def test_STE_설정이_지워졌으면_못_멈춘_까닭을_남긴다(
     assert "STE 설정이 없어" in solving["ste_jobs"][0]["cancel_error"]
 
 
-def test_취소_창구가_없으면_까닭을_단계와_감사에_크게_남긴다(
+def test_STE_가_취소를_거절하면_까닭을_단계와_감사에_크게_남긴다(
     client: TestClient, db: Session, member: Signed, fake: FakeSte
 ) -> None:
-    """취소 경로는 짐작이다 — STE 가 404 · 405 면 60초를 기다리지 않고 곧바로 「취소하지 못함」
-    으로 적는다. 그 잡은 STE 에서 끝까지 돈다(사람이 STE 화면에서 멈춰야 한다)."""
+    """STE 가 취소(`DELETE /api/jobs/{id}`)를 404 · 405 로 답하면 60초를 기다리지 않고 곧바로
+    「취소하지 못함」 으로 적는다. 그 잡은 STE 에서 끝까지 돈다(사람이 STE 화면에서 멈춰야
+    한다)."""
     simulation = _queue(client, db, member)
     fake.cancel_status = 405
     solver = _Stopped(StageCanceled("solving 단계에서 취소했습니다."))
@@ -214,7 +215,8 @@ def test_취소_창구가_없으면_까닭을_단계와_감사에_크게_남긴�
     solving = next(one for one in after.stages if one["name"] == "solving")
     [job] = solving["ste_jobs"]
     assert job["ste_state"] == ste.CANCEL_REQUESTED
-    assert "취소 창구가 없거나" in job["cancel_error"] and "405" in job["cancel_error"]
+    assert "취소 경로가 STE 와 맞지 않습니다" in job["cancel_error"]
+    assert "405" in job["cancel_error"]
     assert "취소하지 못해 멈춘 것을 못 봤습니다" in solving["detail"]
     [audit] = _audits(db, simulation, services.STE_CANCEL)
     assert "405" in (audit.changes or {})["cancel_error"]
@@ -238,7 +240,7 @@ def test_끝까지_푼_STE_작업은_아무것도_취소하지_않는다(
 
     services.execute(db, simulation, worker_id="me:1", executor=_Finished())
 
-    assert not any(path.endswith("/cancel") for _, path, _ in fake.requests)
+    assert not any(method == "DELETE" for method, _, _ in fake.requests)
     assert _audits(db, simulation, services.STE_CANCEL) == []
 
 

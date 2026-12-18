@@ -172,8 +172,9 @@ class RuntimeSettingIn(BaseModel):
 
 
 class SteCheckOut(BaseModel):
-    """서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 위임 비밀이
-    맞나(`POST /api/auth/sso/verify`)를 본다. 둘 다 STE 의 사람 · 토큰을 안 건드린다."""
+    """서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 이 서버가
+    쓰는 창구가 있나(`GET /openapi.json`) · 위임 비밀이 맞나(`POST /api/auth/sso/verify`) ·
+    client 이름을 쓸 수 있나를 본다. 모두 STE 의 사람 · 토큰을 안 건드린다."""
 
     base_url: str
     """지금 쓰는 STE 주소(서버 설정 → `.env`). 비면 묻지 않는다."""
@@ -188,6 +189,14 @@ class SteCheckOut(BaseModel):
     """위임 비밀 — `ok` 맞음 · `wrong` 틀림(401) · `off` STE 위임 꺼짐(404) · `unknown` 못
     물음 · `missing` 이 서버의 `.env` 에 비밀이 없음."""
     secret_note: str
+    contract: Literal["ok", "missing", "unknown"] = "unknown"
+    """STE 의 공개 API 목록(`/openapi.json`)에 이 서버가 쓰는 창구(잡 취소 `DELETE` · 앱 정보 ·
+    결과 목록)가 있나 — `ok` 다 있음 · `missing` 빠진 것이 있음(옛 판 · 다른 서버) ·
+    `unknown` 못 읽음."""
+    contract_note: str = ""
+    client_note: str | None = None
+    """client 이름을 STE 에 쓸 수 없는 까닭(STE 의 이름 규칙 · 다른 통로의 이름). 쓸 수 있으면
+    비운다."""
 
 
 class PlatformProfileOut(BaseModel):

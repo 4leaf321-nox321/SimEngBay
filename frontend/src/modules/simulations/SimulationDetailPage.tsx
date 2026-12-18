@@ -350,14 +350,17 @@ const STE_STATE_WORDS: Record<string, string> = {
   CANCEL_REQUESTED: '취소를 청함(멈춘 것은 못 봄)',
 }
 
-/** STE 잡 한 줄 — 번호 · 끝난 상태 · 대기 · 실행 · 청한 메모리(요청서 E-1 의 단계 기록). 이
- * 서버가 취소했으면 그렇다고, 이미 끝나 있어 결과를 버렸으면 그렇다고 붙인다(E-4). **취소하지
- * 못했으면 그 까닭을** — 그 잡은 STE 에서 계속 돌 수 있다(`cancel_error`, 취소 창구 없음 등).
- * ccx 지문이 이 서버와 다르면 그것도(E-5). */
+/** STE 잡 한 줄 — 번호 · 끝난 상태 · 종료 코드 · 대기 · 실행 · 스레드(STE 가 실제로 쓴 ncpu) ·
+ * STE 의 ccx 판 · STE 가 적은 까닭(요청서 E-1 의 단계 기록). 이 서버가 취소했으면 그렇다고, 이미
+ * 끝나 있어 결과를 버렸으면 그렇다고 붙인다(E-4). **취소하지 못했으면 그 까닭을** — 그 잡은
+ * STE 에서 계속 돌 수 있다(`cancel_error`, STE 가 취소를 거절 등). ccx 지문이 이 서버와
+ * 다르면 그것도(E-5). STE 는 잡 메모리를 청할 수 없어 메모리 칸은 없다(옛 잡의 `mem_gb` 는
+ * STE 가 버린 값이라 보이지 않는다). */
 function steJobLine(job: Record<string, unknown>): string {
   const seconds = (value: unknown) => (typeof value === 'number' ? `${Math.round(value)}초` : '—')
   const state = String(job.ste_state ?? '제출함')
   const parts = [`STE 잡 ${String(job.ste_job_id ?? '?')}`, STE_STATE_WORDS[state] ?? state]
+  if (state !== 'COMPLETED' && typeof job.exit_code === 'number') parts.push(`종료 코드 ${job.exit_code}`)
   if (job.canceled_by === 'server') parts.push('이 서버가 취소함')
   if (job.discarded === true) parts.push('결과 버림')
   if (typeof job.cancel_error === 'string' && job.cancel_error)
@@ -365,8 +368,14 @@ function steJobLine(job: Record<string, unknown>): string {
   // 고르기 전 점검을 지나도 STE 앱이 그사이 바뀔 수 있다(E-5) — 결과 끝자리가 갈릴 수 있다.
   if (job.ccx_matches_local === false) parts.push('⚠ ccx 지문이 이 서버와 다름')
   parts.push(`대기 ${seconds(job.queued_s)} · 실행 ${seconds(job.run_s)}`)
-  if (typeof job.mem_gb === 'number') parts.push(`메모리 ${job.mem_gb} GB`)
+  const used = job.ste_params as Record<string, unknown> | undefined
+  const ncpu = typeof used?.ncpu === 'number' ? used.ncpu : job.ncpu
+  if (typeof ncpu === 'number') parts.push(`스레드 ${ncpu}`)
   if (typeof job.max_rss_mb === 'number') parts.push(`최대 ${Math.round(job.max_rss_mb)} MB`)
+  if (typeof job.ccx_version === 'string' && job.ccx_version) parts.push(job.ccx_version)
+  if (typeof job.result_problem === 'string' && job.result_problem)
+    parts.push(`⚠ 결과를 온전히 못 받음: ${job.result_problem}`)
+  if (typeof job.ste_note === 'string' && job.ste_note) parts.push(`STE: ${job.ste_note}`)
   return parts.join(' · ')
 }
 

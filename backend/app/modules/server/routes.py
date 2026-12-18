@@ -306,7 +306,8 @@ def ste_check(
     _: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> SteCheckOut:
     """**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로
-    닿나(`GET /api/health`) · 비밀이 맞나(`POST /api/auth/sso/verify`)를 본다. 사람 토큰을
+    닿나(`GET /api/health`) · 이 서버가 쓰는 창구가 있나(`GET /openapi.json`) · 비밀이
+    맞나(`POST /api/auth/sso/verify`) · client 이름을 STE 에 쓸 수 있나를 본다. 사람 토큰을
     받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`)."""
     settings = get_settings()
     base = runtime.effective(db)["ste_base_url"].value.strip().rstrip("/")
@@ -327,6 +328,9 @@ def ste_check(
                 if not secret
                 else "주소가 없어 확인하지 못했습니다."
             ),
+            contract="unknown",
+            contract_note="주소가 없어 확인하지 못했습니다.",
+            client_note=ste.client_problem(client),
         )
     found = ste.check_connection(
         ste.SteConfig(base_url=base, secret=secret, client=client, ca_bundle=ca_bundle)
@@ -343,6 +347,9 @@ def ste_check(
             if not secret
             else found.secret_note
         ),
+        contract=found.contract,
+        contract_note=found.contract_note,
+        client_note=found.client_note,
     )
 
 

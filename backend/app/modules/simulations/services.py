@@ -4303,9 +4303,9 @@ def ste_ready(db: Session) -> bool:
 
 
 def ste_config(db: Session) -> ste.SteConfig | None:
-    """API 쪽에서 STE 를 부를 설정 — 서버 설정(주소 · 앱 · 폴링 · 메모리 상한) + `.env`(비밀 ·
-    client · 토큰 폴더 · CA 파일). 자식은 같은 값을 환경으로 받는다(`stage_env` · `ste_env`).
-    주소나 비밀이 비면 `None`."""
+    """API 쪽에서 STE 를 부를 설정 — 서버 설정(주소 · 앱 · 폴링 · 잡 메모리 가정) +
+    `.env`(비밀 · client · 토큰 폴더 · CA 파일). 자식은 같은 값을 환경으로 받는다
+    (`stage_env` · `ste_env`). 주소나 비밀이 비면 `None`."""
     settings = get_settings()
     now = runtime.effective(db)
     base = now["ste_base_url"].value.strip().rstrip("/")
@@ -4334,10 +4334,12 @@ _probes: dict[tuple[str, str, str], tuple[float, ste.Probe]] = {}
 
 
 def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
-    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 닿나(`/api/health`)와 그
-    사람 명의의 토큰이 사나(`/api/auth/me`)로 판정하고 대기열(`/api/cluster`)은 덤으로 묻는다
+    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 닿나(`/api/health`) · 그
+    사람 명의의 토큰이 사나(`/api/auth/me`) · CalculiX 앱이 있고 쓸 수 있나(`/api/apps/{앱}`)로
+    판정하고, 대기열(`/api/cluster`)과 그 사람의 잡 수(`/api/jobs?mine=1`)는 덤으로 묻는다
     (`ste.probe` — 대기열이 5xx 여도 고를 수 있다). 설정이 없거나 · 닿지 않거나 · STE 가 그
-    사람을 거절하면(그 문장을 그대로) 까닭을 단다. 30초 동안은 같은 답을 쓴다."""
+    사람을 거절하거나 · 앱이 없으면(STE 의 문장을 그대로) 까닭을 단다. 30초 동안은 같은 답을
+    쓴다."""
     local = SolvePlaceOut(
         place="local",
         label=SOLVE_PLACE_LABELS["local"],
@@ -4367,13 +4369,8 @@ def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
         _probes[key] = (time.monotonic(), found)
     queue: SteQueueOut | None = None
     if found.queue:
-        mine = found.queue.get("mine") or {}
         try:
-            queue = SteQueueOut(
-                **{key: value for key, value in found.queue.items() if key != "mine"},
-                mine_running=mine.get("running"),
-                mine_pending=mine.get("pending"),
-            )
+            queue = SteQueueOut(**found.queue)
         except ValidationError:
             queue = None
     available, reason = found.available, found.reason
@@ -4808,8 +4805,8 @@ def _closed_detail(closed: list[dict[str, Any]]) -> str:
             f"STE 잡 {' · '.join(unsure)} 은 취소를 청했지만 멈춘 것을 못 봤습니다 — STE "
             "화면에서 확인하세요"
         )
-    # **못 닫은 잡은 까닭과 함께**(취소 창구가 없음 · 못 닿음 · 설정 없음) — 그 잡은 STE 에서
-    # 계속 돌 수 있다.
+    # **못 닫은 잡은 까닭과 함께**(STE 가 취소를 거절 · 못 닿음 · 설정 없음) — 그 잡은 STE
+    # 에서 계속 돌 수 있다.
     parts.extend(
         f"STE 잡 {one['ste_job_id']} 은 취소하지 못해 멈춘 것을 못 봤습니다: "
         f"{str(one['cancel_error']).rstrip('.')}"

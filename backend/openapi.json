@@ -21524,7 +21524,7 @@
           "server"
         ],
         "summary": "Ste Check",
-        "description": "**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로\n닿나(`GET /api/health`) · 비밀이 맞나(`POST /api/auth/sso/verify`)를 본다. 사람 토큰을\n받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`).",
+        "description": "**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로\n닿나(`GET /api/health`) · 이 서버가 쓰는 창구가 있나(`GET /openapi.json`) · 비밀이\n맞나(`POST /api/auth/sso/verify`) · client 이름을 STE 에 쓸 수 있나를 본다. 사람 토큰을\n받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`).",
         "operationId": "ste_check_api_server_ste_check_get",
         "responses": {
           "200": {
@@ -64370,6 +64370,32 @@
           "secret_note": {
             "type": "string",
             "title": "Secret Note"
+          },
+          "contract": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "missing",
+              "unknown"
+            ],
+            "title": "Contract",
+            "default": "unknown"
+          },
+          "contract_note": {
+            "type": "string",
+            "title": "Contract Note",
+            "default": ""
+          },
+          "client_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Note"
           }
         },
         "type": "object",
@@ -64383,7 +64409,7 @@
           "secret_note"
         ],
         "title": "SteCheckOut",
-        "description": "서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 위임 비밀이\n맞나(`POST /api/auth/sso/verify`)를 본다. 둘 다 STE 의 사람 · 토큰을 안 건드린다."
+        "description": "서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 이 서버가\n쓰는 창구가 있나(`GET /openapi.json`) · 위임 비밀이 맞나(`POST /api/auth/sso/verify`) ·\nclient 이름을 쓸 수 있나를 본다. 모두 STE 의 사람 · 토큰을 안 건드린다."
       },
       "SteQueueOut": {
         "properties": {
@@ -64398,16 +64424,16 @@
             ],
             "title": "Nodes Total"
           },
-          "partition": {
+          "nodes_idle": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Partition"
+            "title": "Nodes Idle"
           },
           "cpus_total": {
             "anyOf": [
@@ -64442,7 +64468,7 @@
             ],
             "title": "Cpus Idle"
           },
-          "jobs_pending": {
+          "max_ncpu": {
             "anyOf": [
               {
                 "type": "integer"
@@ -64451,29 +64477,18 @@
                 "type": "null"
               }
             ],
-            "title": "Jobs Pending"
+            "title": "Max Ncpu"
           },
-          "jobs_running": {
+          "slurm_version": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Jobs Running"
-          },
-          "mine_running": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mine Running"
+            "title": "Slurm Version"
           },
           "mine_pending": {
             "anyOf": [
@@ -64485,11 +64500,22 @@
               }
             ],
             "title": "Mine Pending"
+          },
+          "mine_running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mine Running"
           }
         },
         "type": "object",
         "title": "SteQueueOut",
-        "description": "STE 대기열 요약 — STE 가 준 것만 찬다. `nodes_total` 은 STE 의 `cluster_info` 에서\n확인된 칸, 나머지는 요청서 S-3 이 바라는 이름이다(없으면 비운다 — 모름)."
+        "description": "STE 대기열 요약 — STE 가 준 것만 찬다(못 읽은 칸은 비운다 — 모름). 노드 · 코어는 STE\n의 `GET /api/cluster`(`slurm.cluster_info()`), 내 잡 수는 `GET /api/jobs?mine=1` 의\n`counts` 에서 온다(STE 소스로 확인, 2026-12-19). 클러스터 전체의 대기 · 실행 잡 수와\n파티션은 STE 가 주지 않는다."
       },
       "StudyAnalysisOut": {
         "properties": {

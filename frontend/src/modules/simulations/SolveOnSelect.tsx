@@ -2,8 +2,9 @@
  * 풀 곳 — 「이 서버 / STE 클러스터」(요청서 E-2). 작업을 거는 창이 쓴다(새 작업 · DOE 가져오기).
  *
  * **STE 를 못 고르면 까닭을 그대로 보인다** — 서버가 그 사람 명의로 물어 본 답이다(설정 없음 ·
- * STE 가 그 사람을 거절함 · 응답 없음, `GET /simulations/solve-places`). 고를 수 있으면 대기열
- * 요약(남은 코어 · 내 대기 잡)을 옆에 둔다 — 92% 할당이면 기다릴 수 있다는 것을 미리 안다.
+ * STE 가 그 사람을 거절함 · 응답 없음 · STE 에 CalculiX 앱이 없음, `GET /simulations/solve-places`).
+ * 고를 수 있으면 대기열 요약(남은 코어 · 내 대기 잡)을 옆에 둔다 — 92% 할당이면 기다릴 수 있다는
+ * 것을 미리 안다.
  *
  * STE 는 **CalculiX 의 솔브만** 보낸다 — Ansys 면 고를 수 없다. DOE 는 실행 한 번에 풀 곳 하나다
  * (점마다 다르면 설계점 비교가 흔들린다) — 이 칸이 모든 점의 스펙에 같이 실린다.
@@ -29,14 +30,15 @@ function queueLine(place: SolvePlace): string | null {
   const queue = place.queue
   if (!queue) return null
   const parts: string[] = []
-  // STE 가 준다고 확인된 칸은 노드 수뿐이다 — 나머지는 오면 보인다.
+  // STE 의 `GET /api/cluster`(노드 · 코어)와 내 잡 수(`GET /api/jobs?mine=1`) — 못 읽은 칸은
+  // 비어 오고, 지어내지 않는다. 클러스터 전체의 대기 잡 수는 STE 가 주지 않는다.
   if (queue.nodes_total != null) parts.push(`노드 ${queue.nodes_total.toLocaleString()}대`)
+  if (queue.nodes_idle != null) parts.push(`빈 노드 ${queue.nodes_idle.toLocaleString()}`)
   if (queue.cpus_idle != null)
     parts.push(
       `남은 코어 ${queue.cpus_idle.toLocaleString()}` +
         (queue.cpus_total != null ? ` / ${queue.cpus_total.toLocaleString()}` : ''),
     )
-  if (queue.jobs_pending != null) parts.push(`대기 잡 ${queue.jobs_pending}`)
   if (queue.mine_pending != null || queue.mine_running != null)
     parts.push(`내 잡 대기 ${queue.mine_pending ?? 0} · 실행 ${queue.mine_running ?? 0}`)
   return parts.length ? parts.join(' · ') : null

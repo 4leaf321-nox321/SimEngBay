@@ -1773,6 +1773,42 @@ def euler_xyz(frame: Frame) -> tuple[float, float, float]:
     return tuple(round(math.degrees(one), 9) for one in (roll, pitch, yaw))  # type: ignore[return-value]
 
 
+def axes_from_angles(
+    angles: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    """고정축 X → Y → Z 회전각(도, `euler_xyz`) → 축 셋(전역 성분) — R = Rz·Ry·Rx 의 열.
+    `euler_xyz` 의 거꾸로다(축이 직교 단위 벡터면 원래 축이 나온다)."""
+    roll, pitch, yaw = (math.radians(one) for one in angles)
+    ca, sa = math.cos(roll), math.sin(roll)
+    cb, sb = math.cos(pitch), math.sin(pitch)
+    cc, sc = math.cos(yaw), math.sin(yaw)
+    x_axis = (cc * cb, sc * cb, -sb)
+    y_axis = (cc * sb * sa - sc * ca, sc * sb * sa + cc * ca, cb * sa)
+    z_axis = (cc * sb * ca + sc * sa, sc * sb * ca - cc * sa, cb * ca)
+    return x_axis, y_axis, z_axis
+
+
+def mechanical_rotations(frame: Frame) -> list[tuple[str, float]]:
+    """좌표계를 Mechanical 에 세울 회전 변환 — (축 이름, 도)를 **넣는 차례대로**. 0 인 회전은
+    뺀다.
+
+    **Mechanical 의 회전 변환은 움직이는 축으로 쌓인다** — 다음 회전은 앞 회전이 돌려 놓은
+    축을 돈다(실측 2026-12-18, 2025 R2 — 다물체 Mechanical 대조를 탐색하며 찾았고,
+    `tests/ansys/test_pipeline.py` 의 `test_여러_번_돌린_좌표계가_원래_축으로_선다` 가 진짜
+    Mechanical 로 본다). 그래서 고정축 X → Y → Z 각
+    (`euler_xyz`)은 **Z → Y → X 차례로** 넣어야 R = Rz·Ry·Rx 가 된다. X → Y → Z 차례로 넣으면
+    R = Rx·Ry·Rz 라 회전이 둘 이상인 좌표계는 다른 축으로 선다 — v0.41.1 까지 그렇게 넣어
+    볼트 예압 · 좌표계 성분 구속이 딴 방향으로 걸렸다(예: Z 가 전역 +X 인 [90°, 0, 90°] 는 Z 가
+    전역 -Y 로 섰다).
+    """
+    roll, pitch, yaw = euler_xyz(frame)
+    return [
+        (axis, angle)
+        for axis, angle in (("Z", yaw), ("Y", pitch), ("X", roll))
+        if abs(angle) > 1e-9
+    ]
+
+
 #: 각속도 단위 → rad/s. CompCore 는 rad/s 로 보낸다 — 나머지는 사람이 적은 조건을 위해.
 ANGULAR_UNITS = {"rad/s": 1.0, "rpm": 2 * math.pi / 60, "deg/s": math.pi / 180}
 #: 볼트 예압의 단위 — 힘이면 N 으로, 길이(조임량)면 mm 로 가는 곱수. `unit` 이 둘을 가른다

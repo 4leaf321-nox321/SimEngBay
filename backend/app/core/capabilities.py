@@ -31,10 +31,10 @@ Ansys 빌드(`mechanical.build`), 물성(`materials`). 해석마다 갈리는 �
 `histories`)은 **다물체 장에만** 있다 — 구조 해석의 장에 빈 목록으로 실으면 CompCore 는
 「아무것도 받지 않음」 으로 읽는다(묶음이 없으면 거르지 않는다, CompCore 와 정함).
 
-M-4a 부터 **솔버마다 받는 묶음이 다르다**(`multibody.read.SOLVERS`) — Exudyn 은 계약의 종류
-전부와 처음 속도, Mechanical 대조는 M-4b 부터 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부
-토크다(미끄럼 구동 · 힘 요소 · 처음 조건 없음, 사용자 결정 U2). 그 밖의 종류는 작업을 만들기
-전에 까닭과 함께 막는다(`read.beyond`).
+M-4a 부터 **솔버마다 받는 묶음이 따로다**(`multibody.read.SOLVERS`) — Exudyn 은 계약의 종류
+전부와 처음 속도, Mechanical 대조는 M-4b 에 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부
+토크(사용자 결정 U2), M-4c 에 미끄럼 구동 · 스프링-댐퍼 · 부싱 · 처음 속도까지 넓혀 지금은
+둘이 같다. 솔버가 받지 않는 종류는 작업을 만들기 전에 까닭과 함께 막는다(`read.beyond`).
 """
 
 from __future__ import annotations

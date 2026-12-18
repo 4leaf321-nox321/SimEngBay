@@ -27,6 +27,7 @@ from app.core.multibody import deck as deck_io
 from app.core.multibody import extract as mechanism_extract
 from app.core.multibody import exudyn_adapter
 from app.core.multibody import histories as history_io
+from app.core.multibody import read as multibody_read
 from app.core.multibody.read import read
 from app.core.spec import (
     NOT_YET,
@@ -266,12 +267,26 @@ def test_부싱의_큰_상대_회전과_스프링이_너무_줄면_알린다() -
     ],
 )
 def test_Mechanical_대조의_모델링은_받지_않는_종류를_까닭으로_멈춘다(
-    tmp_path: Path, folder: str, case: str | None, kinds: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folder: str,
+    case: str | None,
+    kinds: list[str],
 ) -> None:
-    """작업 만들기 · DOE 가져오기가 먼저 막는다 — 덱 짓기는 뒤 받침이다(가짜 실행기도 같다)."""
+    """작업 만들기 · DOE 가져오기가 먼저 막는다 — 덱 짓기는 뒤 받침이다(가짜 실행기도 같다).
+    M-4c 부터 Mechanical 대조는 계약 전부를 받아 덱을 짓고(아래), 받는 표가 좁으면(M-4b 까지의
+    회전 구동 셋 · 힘 요소 없음 · 처음 속도 없음으로 좁혀 본다) 까닭으로 멈춘다."""
     (tmp_path / mechanism_build.TOPOLOGY_NAME).write_text(
         json.dumps(_view(folder, case=case), ensure_ascii=False), encoding="utf-8"
     )
+    assert mechanism_build.make_deck(tmp_path, solver="ansys")["format"] == deck_io.FORMAT
+    (tmp_path / deck_io.DECK_NAME).unlink()
+    narrow = {
+        **multibody_read.ANSYS_GROUPS,
+        "drivers": multibody_read.ROTATION_DRIVERS,
+        "force_elements": (),
+    }
+    monkeypatch.setitem(multibody_read.SOLVERS, "ansys", (narrow, ()))
     with pytest.raises(StageFailure) as caught:
         mechanism_build.make_deck(tmp_path, solver="ansys")
     assert caught.value.code == "mechanism_invalid"
@@ -309,6 +324,36 @@ def test_조인트가_풀이_중_떨어지면_mechanism_invalid_로_멈춘다(tm
     assert "조인트 「피벗」" in caught.value.message
     assert "1 mm" in caught.value.message
     assert not (tmp_path / mechanism_extract.RESULT_NAME).exists()
+
+
+@pytest.mark.parametrize("kind", ["fixed", "translational"])
+def test_여섯_자리로_잘린_좌표계_축이어도_붙어_있는_조인트는_떨어졌다고_하지_않는다(
+    kind: str,
+) -> None:
+    """점 파일의 좌표계 축은 여섯 자리다 — 부싱 픽스처의 30° 틀이 (0.866025, 0.5, 0) 이라 정규
+    직교에서 7e-7 어긋난다. 두 틀의 상대 회전을 arccos((tr R - 1)/2) 로 재면 그 어긋남이
+    √(2 · 7e-7) = 0.00118 rad 로 커져, 붙어 있는 고정 · 미끄럼이 0 s 부터 문턱(1e-6 rad)을
+    넘었다(M-4c 의 파트끼리 조인트에서 찾음). 잔차는 틀을 가장 가까운 회전으로 고쳐 잰다."""
+    view = _view("동역학_부싱")
+    conditions = view["conditions"]
+    (element,) = conditions["force_elements"]
+    conditions["force_elements"] = []
+    conditions["joints"].append(
+        {
+            "name": "잇기",
+            "type": kind,
+            "base": element["base"],
+            "action": element["action"],
+            "cs": element["cs"],
+        }
+    )
+    deck = deck_io.build(read(view), export_units="mm_n_tonne")
+    axes = np.asarray(deck["joints"][1]["axes"], dtype=float)
+    assert float(np.max(np.abs(axes @ axes.T - np.eye(3)))) > 1e-7  # 잘린 축 그대로 싣는다
+    arrays = {key: np.asarray(value)[:1] for key, value in history_io.still(deck).items()}
+    found = mechanism_checks.residual(deck, arrays)
+    assert found["joints"]["잇기"][1] < mechanism_checks.RESIDUAL_ANGLE_RAD / 10
+    assert mechanism_checks.too_loose(found) is None
 
 
 def test_Exudyn_의_객체_번호를_우리_이름으로_바꾼다() -> None:

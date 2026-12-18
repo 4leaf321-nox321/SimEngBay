@@ -8,8 +8,8 @@
 
 다물체 동역학의 장(ADR 0017 M-3 · M-4a)은 픽스처(`동역학_*` — 받는 종류마다 그 종류를 담은
 공식 픽스처가 있다)를 다물체 조건 읽기(`multibody.read`)와 Mechanical 대조의 막기
-(`multibody.beyond`)에 넣고 견준다 — 장은 솔버마다 다르다(Exudyn 은 계약 전부, Mechanical
-대조는 1차). CompCore 가 이 장으로 픽스처를 거를 때 막히지 않는지도 그쪽 거르기 규칙
+(`multibody.beyond`)에 넣고 견준다 — 장은 솔버마다 따로다(M-4c 부터는 Exudyn · Mechanical
+대조 둘 다 계약 전부). CompCore 가 이 장으로 픽스처를 거를 때 막히지 않는지도 그쪽 거르기 규칙
 (`conditions/capabilities.py` 의 `findings` · `check_untargeted`)을 흉내 내 본다.
 """
 
@@ -552,11 +552,15 @@ def test_다물체_장의_항목은_다물체_읽기와_같은_말을_한다(
 
 
 def test_다물체_장은_받는_목록의_정본을_그대로_싣는다() -> None:
-    """솔버마다 받는 묶음이 다르다(M-4a, 사용자 결정 U2) — 정본은 `multibody.read.SOLVERS`.
-    받는 것이 없는 묶음(Mechanical 대조의 힘 요소)은 빈 목록이고 읽는 칸을 싣지 않는다."""
+    """솔버마다 받는 묶음이 따로다(M-4a, 사용자 결정 U2) — 정본은 `multibody.read.SOLVERS`.
+    받는 것이 없는 묶음은 빈 목록이고 읽는 칸을 싣지 않는다(M-4b 까지의 Mechanical 대조의 힘
+    요소 · 처음 속도 — M-4c 부터는 그런 묶음이 없다)."""
     assert set(capabilities.MULTIBODY_SOLVERS) == set(multibody_read.SOLVERS)
     assert multibody_read.SOLVERS["exudyn"] == (multibody_read.GROUPS, multibody_read.INITIAL)
-    assert multibody_read.SOLVERS["ansys"] == (multibody_read.ANSYS_GROUPS, ())
+    assert multibody_read.SOLVERS["ansys"] == (
+        multibody_read.ANSYS_GROUPS,
+        multibody_read.ANSYS_INITIAL,
+    )
     for solver, groups in capabilities.MULTIBODY_SOLVERS.items():
         table = capabilities.analyses(solver)[capabilities.MULTIBODY]
         expected, initial = multibody_read.SOLVERS[solver]
@@ -583,19 +587,24 @@ def test_다물체_장은_받는_목록의_정본을_그대로_싣는다() -> No
         "body_loads": list(multibody_read.BODY_LOAD_KEYS),
         "initial": ["type", "on", "vector", "unit"],
     }
+    # M-4c — Mechanical 대조도 계약 전부(미끄럼 구동 · 스프링-댐퍼 · 부싱 · 처음 속도까지)라
+    # 두 장이 같다.
     ansys = capabilities.analyses("ansys")[capabilities.MULTIBODY]
-    assert ansys["fields"] == {**common, "body_loads": list(multibody_read.BODY_LOAD_KEYS)}
-    assert (ansys["force_elements"], ansys["initial"]) == ([], [])
-    # M-4b — 조인트 다섯, 회전 구동 셋, 바디 외력 · 외부 토크. 미끄럼 구동은 아직이다.
-    assert ansys["joints"] == [
-        "fixed",
-        "revolute",
-        "translational",
-        "cylindrical",
-        "spherical",
+    assert ansys == capabilities.analyses("exudyn")[capabilities.MULTIBODY]
+    assert ansys["drivers"] == [
+        "angle",
+        "angular_velocity",
+        "angular_acceleration",
+        "displacement",
+        "velocity",
+        "acceleration",
     ]
-    assert ansys["drivers"] == ["angle", "angular_velocity", "angular_acceleration"]
-    assert ansys["body_loads"] == ["force", "torque"]
+    assert ansys["force_elements"] == ["spring_damper", "bushing"]
+    assert ansys["initial"] == ["velocity"]
+    # 받는 것이 없는 묶음은 빈 목록, 읽는 칸 없음(지금 그런 장은 없어 직접 지어 본다).
+    narrow = capabilities._multibody({**multibody_read.GROUPS, "force_elements": ()}, ())
+    assert (narrow["force_elements"], narrow["initial"]) == ([], [])
+    assert not {"force_elements", "initial"} & set(narrow["fields"])
     # 구조 해석의 장에는 기구 묶음이 칸째 없다(빈 목록은 「아무것도 받지 않음」 이다).
     for solver in capabilities.STRUCTURAL_SOLVERS:
         for recipe, table in capabilities.analyses(solver).items():
@@ -707,16 +716,8 @@ def _filled(value: Any) -> bool:
 
 
 #: Mechanical 대조를 대상으로 골랐을 때 CompCore 가 거를 것 — (폴더, 케이스) → 찾은 것.
-#: M-4b 뒤로는 미끄럼 구동 · 힘 요소 · 처음 속도만 남는다(나머지 픽스처는 없다).
-ANSYS_FINDINGS: dict[tuple[str, str], list[str]] = {
-    ("동역학_원통구동둘", "구동 둘"): ["drivers[1]: velocity"],
-    ("동역학_연직피스톤", "가속도"): ["drivers[0]: acceleration"],
-    ("동역학_연직피스톤", "속도"): ["drivers[0]: velocity"],
-    ("동역학_연직피스톤", "변위"): ["drivers[0]: displacement"],
-    ("동역학_스프링예하중", "놓기"): ["force_elements[0]: spring_damper"],
-    ("동역학_부싱", "돌리기"): ["force_elements[0]: bushing"],
-    ("동역학_처음속도진자", "밀어 놓기"): ["initial[0]: velocity"],
-}
+#: M-4c 뒤로는 없다(미끄럼 구동 · 힘 요소 · 처음 속도까지 받는다).
+ANSYS_FINDINGS: dict[tuple[str, str], list[str]] = {}
 
 
 @pytest.mark.parametrize(
@@ -731,9 +732,8 @@ ANSYS_FINDINGS: dict[tuple[str, str], list[str]] = {
 def test_CompCore_가_다물체_장으로_픽스처를_막지_않는다(path: Path) -> None:
     """M-3 의 끝 기준(CompCore 의 다물체 DOE 막기가 풀린다) — 대상 솔버를 비운 케이스는
     표 하나라도 다물체를 받으면 되고(`check_untargeted`), 고른 케이스는 그 장으로 거른다.
-    Exudyn 장은 모든 픽스처를 지나고, Mechanical 대조의 장은 미끄럼 구동 · 힘 요소 · 처음
-    속도가 든 케이스만 CompCore 가 「이 솔버가 아직 받지 않음」 으로 거른다
-    (`ANSYS_FINDINGS`)."""
+    Exudyn 장은 모든 픽스처를 지나고, Mechanical 대조의 장도 M-4c 부터 모든 픽스처를
+    지난다(거를 것 `ANSYS_FINDINGS` 가 비었다)."""
     payload: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     assert all(not one["target"]["solver"] for one in payload["conditions"]["cases"])
     tables = {solver: capabilities.analyses(solver) for solver in capabilities.SOLVERS}

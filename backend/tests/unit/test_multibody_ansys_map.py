@@ -43,6 +43,12 @@ DROP = "돌리며 떨어뜨리기"
 ANGLE = "동역학_회전각진자"
 PUSH = "동역학_바디외력"
 TWIST = "동역학_외부토크"
+#: M-4c 의 대상 — 미끄럼 구동 셋 · 구동 둘 · 스프링 · 부싱 · 처음 속도(README ⑥ ⑧ ⑨ ⑩ ⑬).
+PISTON = "동역학_연직피스톤"
+TWO = "구동 둘"
+SPRING = "동역학_스프링예하중"
+BUSHING = "동역학_부싱"
+INITIAL = "동역학_처음속도진자"
 
 
 def _view(folder: str, point: int = 1, case: str | None = None) -> dict[str, Any]:
@@ -289,28 +295,67 @@ def test_회전_구동은_종류마다_Joint_Load_와_dj_이름표가_있고_원
     (`omgz`), 각가속도 → RotationalAcceleration(`dmgz`, rad/s²). 원통은 풀린 자유도가 둘이라
     DOF(RotationZ)를 골라야 Mechanical 이 `dj` 를 쓴다(실측)."""
     (angle,) = ansys_map.plan(_deck(ANGLE)).drivers
-    assert (angle.condition, angle.unit, angle.label, angle.pick_dof) == (
+    assert (angle.condition, angle.unit, angle.label, angle.dof) == (
         "Rotation",
         "rad",
         "rotz",
-        False,
+        None,
     )
     assert np.allclose(angle.table, [(0.0, 0.0), (1.0, math.pi / 2), (1.5, math.pi / 2)])
     (spin,) = ansys_map.plan(_deck(CYLINDER, case=DROP)).drivers
-    assert (spin.condition, spin.unit, spin.label, spin.pick_dof, spin.joint) == (
+    assert (spin.condition, spin.unit, spin.label, spin.dof, spin.joint) == (
         "RotationalAcceleration",
         "rad sec^-2",
         "dmgz",
-        True,
+        "RotationZ",
         "원통",
     )
     assert np.allclose(spin.table, [(0.0, 4.0), (0.5, 4.0)])
     motor = ansys_map.plan(_deck(CRANK)).drivers[0]
-    assert (motor.condition, motor.label, motor.pick_dof) == (
+    assert (motor.condition, motor.label, motor.dof) == (
         "RotationalVelocity",
         "omgz",
-        False,
+        None,
     )
+
+
+@pytest.mark.parametrize(
+    ("case", "condition", "unit", "label", "table"),
+    [
+        ("변위", "Displacement", "mm", "ux", [(0.0, 0.0), (1.0, 100.0), (1.5, 100.0)]),
+        ("속도", "Velocity", "mm sec^-1", "velx", [(0.0, 0.0), (0.5, 500.0), (1.0, 500.0)]),
+        ("가속도", "Acceleration", "mm sec^-2", "accx", [(0.0, 2000.0), (0.5, 2000.0)]),
+    ],
+)
+def test_미끄럼_구동은_Mechanical_의_X_로_mm_단위_표를_건다(
+    case: str, condition: str, unit: str, label: str, table: list[tuple[float, float]]
+) -> None:
+    """M-4c — 미끄럼 조인트는 Mechanical 의 X 로 미끄러지므로(`SLIDE_ORDER`) 구동도 X 다
+    (`dj,all,ux|velx|accx`, 실측). 표는 세션 단위(mm · mm/s · mm/s²)이고 속도 · 가속도 구동은
+    정지에서 적분한다(Q3)."""
+    (push,) = ansys_map.plan(_deck(PISTON, case=case)).drivers
+    assert (push.condition, push.unit, push.label, push.dof, push.joint) == (
+        condition,
+        unit,
+        label,
+        None,
+        "미끄럼",
+    )
+    assert np.allclose(push.table, table)
+
+
+def test_원통의_구동_둘은_DOF_를_하나씩_골라_dmg_와_vel_을_따로_건다() -> None:
+    """원통은 풀린 자유도가 둘이라 구동마다 DOF 를 고른다 — 회전은 RotationZ(`omgz`), 미끄럼은
+    ZDisplacement(`velz`). 원통의 Z 가 회전 · 미끄럼 축 그대로다(KEYOPT(4) = 1, 실측)."""
+    spin, lift = ansys_map.plan(_deck(CYLINDER, case=TWO)).drivers
+    assert (spin.label, spin.dof, lift.label, lift.dof) == (
+        "omgz",
+        "RotationZ",
+        "velz",
+        "ZDisplacement",
+    )
+    assert np.allclose(spin.table, [(0.0, 0.0), (0.4, 6.0), (1.0, 6.0)])
+    assert np.allclose(lift.table, [(0.0, 0.0), (0.4, 200.0), (1.0, 200.0)])
 
 
 def test_바디_하중은_전역_성분_표로_힘은_N_토크는_N_mm_로_건다() -> None:
@@ -361,6 +406,86 @@ def test_고리_속_고정은_덱_차례로_앞_조인트를_푼다() -> None:
 STEEL = 2.9
 #: 흉내 낸 입력 파일에서 바디 하중의 원격 점(파일럿) 절점 번호의 시작.
 PILOT = 50
+#: 흉내 낸 입력 파일에서 스프링 끝 절점 번호의 시작 — 힘 요소 i 의 Reference 끝은
+#: `SPRING_NODE + 2i`, Mobile 끝은 그 다음.
+SPRING_NODE = 60
+
+
+def _spring_lines(
+    drawn: ansys_map.Plan, spring: ansys_map.SpringPlan, element: int, nodes: dict[str, int]
+) -> tuple[list[str], list[str]]:
+    """스프링 하나 — (원격 점 덩이, 「Create Spring Connection」 덩이). 실측 꼴(M-4c): 바닥이
+    아닌 끝마다 질량 절점에 이은 원격 점, 바닥 끝은 덩이 첫머리의 `d,<절점>,all`, 요소는
+    `en,<요소>,<Reference 끝>,<Mobile 끝>`, 예하중은 `rmod`(6 ILEN · 7 IFORCE)."""
+    remote: list[str] = []
+    ends = (SPRING_NODE + 2 * spring.index, SPRING_NODE + 2 * spring.index + 1)
+    for side, (part, node) in enumerate(
+        zip((spring.reference, spring.mobile), ends, strict=True)
+    ):
+        if deck_io.is_ground(part):
+            continue
+        remote += [
+            f'/com,*********** Create Remote Point "Internal Remote Point {node}" ****',
+            f'! -------- Remote Point Used by "{spring.tag.upper()}" --------',
+            f"*set,_npilot,{node}",
+            f"_npilot{90 + node}=_npilot",
+            f"type,{len(drawn.bodies) + 1}",
+            f"en,{300 + 2 * spring.index + side},{nodes[part]},{node}",
+        ]
+    block = [f'/com,*********** Create Spring Connection "{spring.tag.upper()}" ***********']
+    if deck_io.is_ground(spring.reference):
+        block += [
+            "!",
+            "! Setup Spring Connection For Reference Set which is Grounded",
+            f"d,{ends[0]},all",
+        ]
+    block += [
+        f"/com,            Real Constant Set For Above Spring Connection Is {element}",
+        f"*set,_sid,{element}",
+        "et,_sid,14            ! Combin14, Spring-Damper Element",
+        "mat,_sid",
+        "real,_sid",
+        "type,_sid",
+        "keyo,_sid,3,0           ! longitudinal  spring/damper",
+        f"r,_sid,{spring.stiffness:.15g},{spring.damping:.15g}",
+    ]
+    if spring.free_length_mm is not None:
+        block.append(f"rmod,_sid,6,{spring.free_length_mm:.15g}     ! ILENGTH")
+    if spring.load_n is not None:
+        block.append(f"rmod,_sid,7,{spring.load_n:.15g}     ! IFORCE")
+    block += [f"en,{element},{ends[0]},{ends[1]}", f"{spring.tag.upper()} = {element}"]
+    return remote, block
+
+
+def _bushing_lines(bushing: ansys_map.BushingPlan, element: int) -> list[str]:
+    """부싱 하나 — Mechanical Bushing 조인트의 덩이(실측 꼴 M-4c): MPC184 General(KEYOPT(1)
+    16), 자유도를 다 푼 `secjoint,rdof`, TB,JOIN 의 STIFF · DAMP 스물하나(아래 세모)."""
+    lines = [
+        f'/com,*********** Create Joint "{bushing.name}" ***********',
+        f"/com,            Real Constant Set For Above Joint Is {element}",
+        "! Joint Element Type Declaration and Definition using MPC184",
+        f"*set,_jid,{element}",
+        "et,_jid,184",
+        "keyo,_jid,1,16          ! General Joint",
+        "sectype,_jid, joint, gene, _wbjoint",
+        "secjoint,,15,15",
+        "secjoint,rdof           ! Free all DOFs",
+    ]
+    for label, values in (("STIFF", bushing.stiffness), ("DAMP", bushing.damping)):
+        lines.append(f"TB,JOIN,_jid,,,{label}")
+        lines += [
+            f"TBDATA,{k + 1},{one:.15g}" for k, one in enumerate(ansys_map._diagonal(values))
+        ]
+    lines += [
+        "mat,_jid",
+        "real,_jid",
+        "type,_jid",
+        "secnum,_jid",
+        f"en,{element},{400 + 2 * bushing.index},{401 + 2 * bushing.index}"
+        "      ! body to body joint",
+        f"{bushing.tag.upper()} = {element}",
+    ]
+    return lines
 
 
 def _written(
@@ -379,7 +504,9 @@ def _written(
     한글 조인트 이름은 cp949). 강체 덩이는 Mechanical 이 형상 x 구조용 강 밀도로 잰 값이다
     — 질량은 `STEEL` 배, 관성 반지름 · 주축은 같고 무게중심은 `shift_mm` 만큼 X 로 어긋난다.
     구동은 그 조인트의 요소 종류를 골라 `dj,all,<이름표>`, 바디 하중은 질량 절점에 이은 원격
-    점(파일럿 절점 `PILOT` + 차례)의 `f` 다(M-4b 실측)."""
+    점(파일럿 절점 `PILOT` + 차례)의 `f` 다(M-4b 실측). 스프링은 COMBIN14 덩이와 끝마다의
+    원격 점(`_spring_lines`), 부싱은 TB,JOIN 을 단 General 조인트 덩이(`_bushing_lines`)다
+    (M-4c 실측). 처음 속도(`ic`)는 Mechanical 이 쓰지 않는다 — 고치기가 넣는다."""
     count = len(drawn.bodies)
     lines = [
         "/batch",
@@ -394,15 +521,19 @@ def _written(
         x, y, z = body.center_mm
         lines.append(f"{body.index + 1:9d}" + "".join(f"{one:20.9E}" for one in (x, y, z)))
     lines.append("-1")
-    if drawn.loads:
+    if drawn.loads or drawn.springs:
         lines += [
             "/com,*********** Nodes for all Remote Points ***********",
-            f"nblock,3,,{len(drawn.loads)}",
+            f"nblock,3,,{len(drawn.loads) + 2 * len(drawn.springs)}",
             "(1i9,3e20.9e3)",
         ]
         for load in drawn.loads:
             spot = load.origin_mm if load.kind == "force" else (0.0, 0.0, 0.0)
             lines.append(f"{PILOT + load.index:9d}" + "".join(f"{one:20.9E}" for one in spot))
+        for spring in drawn.springs:
+            for side, spot in enumerate((spring.reference_mm, spring.mobile_mm)):
+                node = SPRING_NODE + 2 * spring.index + side
+                lines.append(f"{node:9d}" + "".join(f"{one:20.9E}" for one in spot))
         lines.append("-1")
     lines.append("/wb,elem,start            !  set before creation of elements")
     for body in drawn.bodies:
@@ -439,6 +570,16 @@ def _written(
             f"type,{count + 1}",
             f"en,{200 + load.index},{(masses or {}).get(load.tag, nodes[load.body])},{pilot}",
         ]
+    # 힘 요소는 조인트 뒤 번호(덱의 `force_elements` 차례) — 스프링의 원격 점은 덩이 앞이다.
+    pairs = [(one.tag, one.index) for one in drawn.springs] + [
+        (one.tag, one.index) for one in drawn.bushings
+    ]
+    elements_of = {tag: count + len(drawn.joints) + index + 1 for tag, index in pairs}
+    springs: list[str] = []
+    for spring in drawn.springs:
+        remote, block = _spring_lines(drawn, spring, elements_of[spring.tag], nodes)
+        lines += remote
+        springs += block
     for joint in drawn.joints:
         element = count + joint.index + 1
         keyopt = (keyopts or {}).get(joint.tag, ansys_map.KEYOPT[joint.mechanical])
@@ -461,6 +602,10 @@ def _written(
             f"en,{element},,{100 + element}        ! body to ground joint",
             f"{joint.tag.upper()} = {element}",
         ]
+    for bushing in drawn.bushings:
+        lines += _bushing_lines(bushing, elements_of[bushing.tag])
+    if springs:
+        lines += [*springs, "", "/COM,*** Create a component for all grounded springs ***"]
     plan = deck["time"]
     count_out = int(plan["output_count"])
     end = float(plan["end"])
@@ -639,7 +784,7 @@ def test_구동의_dj_와_하중의_원격_점을_입력_파일에서_찾는다(
         drawn = ansys_map.plan(deck)
         found = ansys_map.read_input(_written(deck, drawn))
         assert found.remote == {
-            "SEB_L1": ansys_map.RemoteBlock(pilot=PILOT, mass_node=1, rotated=False)
+            "SEB_L1": [ansys_map.RemoteBlock(pilot=PILOT, mass_node=1, rotated=False)]
         }
         labels = drawn.loads[0].labels
         assert [one for one in found.nodal if one[0] == PILOT] == [
@@ -1060,3 +1205,464 @@ def test_회전_벡터는_2π_를_넘어도_회전_행렬이다() -> None:
     turns = ansys_map.rodrigues(angles[:, None] * np.array([0.0, 0.0, 1.0]))
     for angle, turn in zip(angles, turns, strict=True):
         assert np.allclose(turn, _turn("Z", math.degrees(angle)), atol=1e-12)
+
+
+# --- M-4c: 미끄럼 구동 · 스프링 · 부싱 · 처음 속도 -----------------------------------------
+
+
+def test_스프링은_예하중을_자유_길이에_싣고_바닥_끝을_Reference_로_둔다() -> None:
+    """계약의 힘(당김 +) k(L - L0) + c dL/dt - P(Q6)를 COMBIN14 의 k(L - ILEN) 으로 —
+    ILEN = L0 + P/k(⑨: 40 + 2/0.4 = 45 mm, 실측으로 정적 길이 45 mm). 강성이 없으면
+    예하중은 늘 같은 힘이라 IFORCE(당김 + — 실측: IFORCE -2 N 이 블록을 밀어냈다)로, 둘 다
+    없으면 예하중이 없다. action 이 바닥이면 두 끝을 바꿔 바닥을 Reference 로 둔다."""
+    deck = _deck(SPRING)
+    (spring,) = ansys_map.plan(deck).springs
+    assert (spring.reference, spring.mobile, spring.tag, spring.csv) == (
+        "ground",
+        "블록",
+        "seb_f1",
+        "seb_f1",
+    )
+    assert spring.reference_mm == (0.0, 0.0, 0.0)
+    assert spring.mobile_mm == pytest.approx((40.0, 0.0, 0.0))
+    # 세션 단위 — 400 N/m → 0.4 N/mm, 5 N·s/m → 0.005 N·s/mm.
+    assert (spring.stiffness, spring.damping) == pytest.approx((0.4, 0.005))
+    assert (spring.preload, spring.load_n) == ("Length", None)
+    assert spring.free_length_mm == pytest.approx(45.0)
+    element = deck["force_elements"][0]
+    loose = ansys_map.spring_plan(0, {**element, "stiffness": 0.0}, "seb_f1")
+    assert (loose.preload, loose.free_length_mm, loose.load_n) == ("Load", None, -2.0)
+    assert ansys_map.SPRING_LOAD_SIGN == -1.0
+    bare = ansys_map.spring_plan(0, {**element, "stiffness": 0.0, "preload": 0.0}, "seb_f1")
+    assert (bare.preload, bare.free_length_mm, bare.load_n) == ("None", None, None)
+    turned = ansys_map.spring_plan(
+        0,
+        {
+            **element,
+            "base": element["action"],
+            "action": element["base"],
+            "base_point": element["action_point"],
+            "action_point": element["base_point"],
+        },
+        "seb_f1",
+    )
+    assert (turned.reference, turned.mobile) == ("ground", "블록")
+    assert (turned.reference_mm, turned.mobile_mm) == (spring.reference_mm, spring.mobile_mm)
+
+
+def test_부싱은_부싱_틀과_대각_강성_감쇠를_세션_단위로_짓는다() -> None:
+    """⑩ — 틀(30° 돌린 부싱 좌표계)은 Reference(base) 쪽, 강성 N/m → N/mm · N·m/rad →
+    N·mm/rad, 감쇠도 같은 배율. 회전 칸은 워크시트에 도 단위로 넣는다(`PER_DEGREE`, 실측 —
+    입력 파일 확인은 rad 값을 견준다)."""
+    deck = _deck(BUSHING)
+    drawn = ansys_map.plan(deck)
+    (bushing,) = drawn.bushings
+    assert (bushing.base, bushing.action, bushing.tag, bushing.index) == (
+        "팔",
+        "추",
+        "seb_f1",
+        0,
+    )
+    assert bushing.axes == tuple(tuple(row) for row in deck["force_elements"][0]["axes"])
+    assert bushing.origin_mm == pytest.approx((86.60254, 50.0, 16.0))
+    assert bushing.stiffness == pytest.approx((4.0, 1.0, 4.0, 2000.0, 2000.0, 2000.0))
+    assert bushing.damping == pytest.approx((0.022, 0.011, 0.022, 4.0, 4.0, 4.0))
+    assert drawn.springs == ()
+    # 2000 N·mm/rad 을 도 단위 칸에 넣으면 Mechanical 이 114591.559 N·mm/rad 로 썼다(실측) —
+    # 그래서 rad 값 x π/180 을 넣는다.
+    assert math.isclose(2000.0 / ansys_map.PER_DEGREE, 114591.559026165, rel_tol=1e-12)
+
+
+def test_처음_속도는_최소_운동_에너지로_투영해_계획에_싣는다() -> None:
+    """⑬ — 「전체」 +X 500 mm/s 를 피벗 둘레 회전으로 투영한다(Exudyn 의
+    `projectInitialVelocities` 와 같은 뜻): ω* = 3.92445 rad/s, 무게중심 357.696 mm/s(README).
+    투영의 셈 찌꺼기(1e-14)는 0 으로 편다 — `ic` 줄이 판마다 같다."""
+    deck = _deck(INITIAL)
+    drawn = ansys_map.plan(deck)
+    assert drawn.projected is True
+    (body,) = drawn.bodies
+    assert body.velocity_mm_s[0] == pytest.approx(357.696, abs=1e-3)
+    assert body.velocity_mm_s[1:] == (0.0, 0.0)
+    assert body.spin_rad_s[:2] == (0.0, 0.0)
+    assert body.spin_rad_s[2] == pytest.approx(3.92445, abs=1e-5)
+    # 투영한 속도는 조인트가 묶는 성분을 지킨다(평형 행렬의 전치 x 속도 = 0).
+    matrix, _ = mechanism_checks.equilibrium(deck)
+    (speed, spin), *_ = ansys_map.project_velocities(deck)
+    assert np.allclose(matrix.T @ np.concatenate([speed, spin]), 0.0, atol=1e-12)
+    # 투영하지 않으면(시험의 음성 대조만) 준 값 그대로 넣는다 — Exudyn 과 같다.
+    deck["initial"]["project"] = False
+    plain = ansys_map.plan(deck)
+    assert plain.projected is False
+    assert plain.bodies[0].velocity_mm_s == pytest.approx((500.0, 0.0, 0.0))
+    assert plain.bodies[0].spin_rad_s == (0.0, 0.0, 0.0)
+    # 처음 속도 줄이 없는 기구는 정지에서 출발한다.
+    still = ansys_map.plan(_deck(PENDULUM))
+    assert (still.projected, still.bodies[0].velocity_mm_s) == (False, (0.0, 0.0, 0.0))
+
+
+def test_스프링_부싱을_입력_파일에서_찾고_지은_대로인지_본다() -> None:
+    """스프링은 「Create Spring Connection」 덩이(COMBIN14 · `rmod` ·
+    `en,<요소>,<I>,<J>` · 바닥 끝의 `d,…,all`)와 끝의 원격 점, 부싱은 TB,JOIN 을 단 General
+    조인트(실측 꼴 M-4c)."""
+    deck = _deck(SPRING)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn))
+    count = len(drawn.bodies) + len(drawn.joints) + 1
+    assert found.springs == {
+        "seb_f1": ansys_map.SpringBlock(
+            element=count,
+            type_id=count,
+            element_type=14,
+            keyopt3=0,
+            real=(0.4, 0.005),
+            changed={6: 45.0},
+            nodes=(SPRING_NODE, SPRING_NODE + 1),
+            grounded=(SPRING_NODE,),
+        )
+    }
+    assert "seb_f1" not in found.joints  # 스프링 요소는 조인트가 아니다
+    assert found.remote["SEB_F1"] == [
+        ansys_map.RemoteBlock(pilot=SPRING_NODE + 1, mass_node=1, rotated=False)
+    ]
+    ansys_map.check_input(found, drawn, deck)
+    deck = _deck(BUSHING)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn))
+    block = found.joints["seb_f1"]
+    assert (block.keyopt, block.rdof) == (16, None)
+    assert block.stiffness is not None and block.damping is not None
+    assert (block.stiffness[0], block.stiffness[6], block.stiffness[15]) == (4.0, 1.0, 2000.0)
+    assert block.damping[20] == 4.0
+    assert found.drives == [(3, "omgz")]
+    ansys_map.check_input(found, drawn, deck)
+
+
+@pytest.mark.parametrize(
+    ("folder", "case", "change", "said"),
+    [
+        (
+            SPRING,
+            None,
+            {"without": ("SEB_F1 =",)},
+            "스프링 「누름 스프링」(seb_f1)의 요소가 없습니다",
+        ),
+        (
+            SPRING,
+            None,
+            {"replace": {"keyo,_sid,3,0": "keyo,_sid,3,1"}},
+            "가 세로 COMBIN14 가 아닙니다(요소 14, KEYOPT(3) 1)",
+        ),
+        (
+            SPRING,
+            None,
+            {"replace": {"r,_sid,0.4,": "r,_sid,0.5,"}},
+            "의 강성 · 감쇠가 다릅니다",
+        ),
+        # 예하중의 부호를 거꾸로 넣으면 정적 길이가 35 mm 다(Exudyn 의 음성 대조).
+        (
+            SPRING,
+            None,
+            {"replace": {"rmod,_sid,6,45": "rmod,_sid,6,35"}},
+            "의 예하중이 다릅니다",
+        ),
+        (
+            SPRING,
+            None,
+            {"replace": {"rmod,_sid,6,45     ! ILENGTH": "rmod,_sid,7,-2     ! IFORCE"}},
+            "의 예하중이 다릅니다",
+        ),
+        (
+            SPRING,
+            None,
+            {"without": ("d,60,all",)},
+            "의 바닥 쪽 끝(절점 60)이 묶이지 않았습니다",
+        ),
+        (
+            SPRING,
+            None,
+            {"replace": {"4.000000000E+01": "4.500000000E+01"}},
+            "의 끝 자리가 다릅니다(절점 61",
+        ),
+        (
+            SPRING,
+            None,
+            {"replace": {"en,301,1,61": "en,301,7,61"}},
+            "의 끝(절점 61)이 파트 「블록」 의 질량 절점에 이어지지 않았습니다",
+        ),
+        (
+            BUSHING,
+            None,
+            {"replace": {"secjoint,rdof           ! Free all DOFs": "secjoint,rdof,1,2"}},
+            "부싱 「고무」 가 다 푼 General 이 아닙니다",
+        ),
+        # 회전 칸을 rad 로 바꾸지 않고 도 단위 값 그대로 쓴 것.
+        (
+            BUSHING,
+            None,
+            {"replace": {"TBDATA,16,2000\r\n": "TBDATA,16,34.9065850398866\r\n"}},
+            "부싱 「고무」 의 강성(TB,JOIN)이 다릅니다",
+        ),
+        (
+            BUSHING,
+            None,
+            {"replace": {"TB,JOIN,_jid,,,DAMP": "! no damping"}},
+            "부싱 「고무」 의 감쇠(TB,JOIN)이 다릅니다",
+        ),
+        # 원통의 미끄럼 쪽에 DOF(ZDisplacement)를 고르지 않으면 `dj` 줄이 없다.
+        (
+            CYLINDER,
+            TWO,
+            {"without": ("dj,all,velz",)},
+            "구동 「올림」 이 조인트 「원통」 에 걸리지 않았습니다(dj,all,velz 이",
+        ),
+        (
+            PISTON,
+            "속도",
+            {"replace": {"dj,all,velx": "dj,all,velz"}},
+            "구동 「구동」 이 조인트 「미끄럼」 에 걸리지 않았습니다(dj,all,velx 이",
+        ),
+    ],
+)
+def test_힘_요소나_미끄럼_구동이_지은_것과_다르게_적히면_풀기_전에_멈춘다(
+    folder: str, case: str | None, change: dict[str, Any], said: str
+) -> None:
+    deck = _deck(folder, case=case)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn, **change))
+    with pytest.raises(StageFailure) as caught:
+        ansys_map.check_input(found, drawn, deck)
+    assert caught.value.code == "internal"
+    assert said in caught.value.message
+    assert "—" not in caught.value.message
+
+
+def test_처음_속도는_하중_덩이_첫머리에_절점_좌표계_ic_로_넣는다() -> None:
+    """투영한 처음 속도를 MASS21 질량 절점의 `ic`(UX..UZ mm/s · ROTX..ROTZ rad/s, 절점 좌표계
+    = 주축 — 전역 값을 Rᵀ 로 돌린다)로 `/wb,load,start` 바로 뒤(PREP7)에 넣는다. 다시 읽어
+    견주면 같고, 값이 다르면 풀기 전에 멈춘다."""
+    deck = _deck(INITIAL)
+    drawn = ansys_map.plan(deck)
+    found = ansys_map.read_input(_written(deck, drawn))
+    assert found.initial == []
+    patched = ansys_map.patch(found, drawn, deck)
+    again = ansys_map.read_input(patched)
+    body = drawn.bodies[0]
+    turn = np.asarray(body.rotation).reshape(3, 3)
+    speed = turn.T @ np.asarray(body.velocity_mm_s)
+    spin = turn.T @ np.asarray(body.spin_rad_s)
+    written = {label: value for _, label, value in again.initial}
+    labels = ("ux", "uy", "uz", "rotx", "roty", "rotz")
+    wanted = dict(zip(labels, [*speed, *spin], strict=True))
+    assert written == pytest.approx(wanted, rel=1e-12, abs=1e-12)
+    text = patched.decode("latin-1").splitlines()
+    head = text.index(next(one for one in text if one.startswith("/wb,load,start")))
+    assert text[head + 1].startswith("! SimEngBay multibody: initial velocities")
+    assert all(one.startswith("ic,1,") for one in text[head + 2 : head + 8])
+    ansys_map.check_input(again, drawn, deck)
+    wrong = patched.replace(b"ic,1,rotz,,3.92445", b"ic,1,rotz,,3.9")
+    with pytest.raises(StageFailure, match="처음 속도\\(ic\\)가 지은 것과 다릅니다"):
+        ansys_map.check_input(ansys_map.read_input(wrong), drawn, deck)
+    # 정지에서 출발하는 기구에는 넣지 않는다.
+    deck = _deck(PENDULUM)
+    drawn = ansys_map.plan(deck)
+    plain = ansys_map.patch(ansys_map.read_input(_written(deck, drawn)), drawn, deck)
+    assert b"\nic," not in plain and b"initial velocities" not in plain
+
+
+def test_스프링_부싱의_POST26_묶음과_대응_파일() -> None:
+    """스프링은 COMBIN14 의 `SPRING_ITEMS`, 부싱은 탄성 힘 SMISC 43..48 — 대응 파일이 그
+    요소 번호 · CSV 이름 · 덱 차례를 싣는다."""
+    for folder, items in (
+        (SPRING, [f"{item},{number}" for item, number in ansys_map.SPRING_ITEMS]),
+        (BUSHING, [f"smisc,{43 + k}" for k in range(6)]),
+    ):
+        deck = _deck(folder)
+        drawn = ansys_map.plan(deck)
+        found = ansys_map.read_input(_written(deck, drawn))
+        tail = ansys_map.post26(drawn, found)
+        element = len(drawn.bodies) + len(drawn.joints) + 1
+        assert [
+            one.split(",", 4)[4].rsplit(",", 1)[0]
+            for one in tail.splitlines()
+            if one.startswith("esol,") and one.split(",")[2] == str(element)
+        ] == items
+        assert "*cfopen,seb_f1,csv" in tail
+        record = ansys_map.map_record(
+            drawn, found, freedom=mechanism_checks.freedom(deck), mass_rows=[], warnings=[]
+        )
+        kind = "springs" if folder == SPRING else "bushings"
+        assert record[kind] == [
+            {
+                "name": deck["force_elements"][0]["name"],
+                "index": 0,
+                "tag": "seb_f1",
+                "element": element,
+                "csv": "seb_f1",
+            }
+        ]
+    record = ansys_map.map_record(
+        ansys_map.plan(_deck(INITIAL)),
+        ansys_map.read_input(_written(_deck(INITIAL), ansys_map.plan(_deck(INITIAL)))),
+        freedom=mechanism_checks.freedom(_deck(INITIAL)),
+        mass_rows=[],
+        warnings=[],
+    )
+    assert record["projected"] is True
+    assert record["bodies"][0]["spin_rad_s"][2] == pytest.approx(3.92445, abs=1e-5)
+
+
+def test_미끄럼_구동_힘은_z_축_힘이고_반력의_그_성분은_0_이다(tmp_path: Path) -> None:
+    """구동 힘 = 구동이 action 에 거는 z' 힘(Q8, 내보내기 계의 힘 단위) — 미끄럼 조인트는
+    Mechanical X 라 -SMISC 1, 원통은 -SMISC 3(실측: 연직피스톤 셋 · 구동 둘이 손셈 0.1 % 안).
+    반력의 그 성분은 0 으로 둔다(Exudyn 과 같다)."""
+    smisc_values = (1.0, 2.0, 3.0, 4000.0, 5000.0, 6000.0)
+    deck = _deck(PISTON, case="속도")
+    _, saved = _saved(deck)
+    t = np.asarray(deck_io.times(deck))[1:]
+    smisc = np.column_stack([np.full_like(t, one) for one in smisc_values])
+    _still_csvs(tmp_path, saved, t, smisc)
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert np.allclose(arrays["driver.0.effort"][1:], -1.0)
+    assert np.isnan(arrays["driver.0.effort"][0])
+    assert np.allclose(arrays["joint.0.force"][1:], [-2.0, -3.0, 0.0])
+    assert np.allclose(arrays["joint.0.moment"][1:], [-5.0, -6.0, -4.0])
+    meta = {"solver": "ansys", **mechanism_checks.freedom(deck), "released": {}}
+    result = mechanism_extract.build_result(deck, arrays, meta)
+    json.dumps(result, allow_nan=False)
+    effort = next(one for one in result["histories"] if one["type"] == "driver_effort")
+    assert (effort["quantity"], effort["unit"]) == ("force", "N")
+
+    deck = _deck(CYLINDER, case=TWO)
+    _, saved = _saved(deck)
+    _still_csvs(
+        tmp_path,
+        saved,
+        t[: len(deck_io.times(deck)) - 1],
+        smisc[: len(deck_io.times(deck)) - 1],
+    )
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert np.allclose(arrays["driver.0.effort"][1:], -6.0)  # 돌림: -SMISC 6, N·mm → N·m
+    assert np.allclose(arrays["driver.1.effort"][1:], -3.0)  # 올림: -SMISC 3
+    assert np.allclose(arrays["joint.0.force"][1:], [-1.0, -2.0, 0.0])
+    assert np.allclose(arrays["joint.0.moment"][1:], [-4.0, -5.0, 0.0])
+
+
+def _body_csvs(
+    folder: Path,
+    body: ansys_map.BodyPlan,
+    t: np.ndarray,
+    moved: np.ndarray,
+    turned: np.ndarray,
+    speed: np.ndarray,
+    spin: np.ndarray,
+) -> None:
+    """바디 하나의 U · V · A CSV — 전역 값(m · m/s, rad · rad/s)을 MAPDL 이 쓰는 꼴(절점
+    좌표계 = 주축, mm)로. 가속도는 0 으로 둔다(힘 요소 이력은 읽지 않는다)."""
+    nodal = np.asarray(body.rotation).reshape(3, 3)
+    _csv(folder / f"{body.csv}u.csv", t, np.hstack([moved * 1000 @ nodal, turned @ nodal]))
+    _csv(folder / f"{body.csv}v.csv", t, np.hstack([speed * 1000 @ nodal, spin @ nodal]))
+    _csv(folder / f"{body.csv}a.csv", t, np.zeros((t.size, 6)))
+
+
+def test_스프링의_힘은_탄성_SMISC_1_더하기_운동에서_셈한_감쇠다(tmp_path: Path) -> None:
+    """COMBIN14 의 감쇠 힘(NMISC 3)은 HHT-α 의 t - α_f Δt 자리 값이라(실측) 쓰지 않는다 —
+    당김 = SMISC 1 + c dL/dt(출력 시각의 운동). 0 s 는 모른다."""
+    deck = _deck(SPRING)
+    drawn, saved = _saved(deck)
+    t = np.asarray(deck_io.times(deck))[1:]
+    x = 0.005 * (1 - np.cos(10 * t))
+    v = 0.05 * np.sin(10 * t)
+    zero = np.zeros(t.size)
+    _body_csvs(
+        tmp_path,
+        drawn.bodies[0],
+        t,
+        np.column_stack([x, zero, zero]),
+        np.zeros((t.size, 3)),
+        np.column_stack([v, zero, zero]),
+        np.zeros((t.size, 3)),
+    )
+    _csv(tmp_path / "seb_j1.csv", t, np.zeros((t.size, 6)))
+    elastic = 0.4 * (40.0 + 1000 * x - 45.0)
+    others = np.full((t.size, 5), 999.0)  # 감쇠(NMISC 3) 등 — 읽지 않는다
+    _csv(tmp_path / "seb_f1.csv", t, np.column_stack([elastic, others]))
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert np.isnan(arrays["element.0.force"][0])
+    assert np.allclose(arrays["element.0.force"][1:], elastic + 5.0 * v, atol=1e-12)
+    assert np.allclose(arrays["element.0.length"][1:], 0.04 + x, atol=1e-15)
+    assert np.allclose(arrays["element.0.displacement"][1:, 0], 0.04 + x, atol=1e-15)
+    assert np.allclose(arrays["element.0.velocity"][1:], np.column_stack([v, zero, zero]))
+
+
+def test_부싱의_힘은_탄성_SMISC_43_더하기_객관_감쇠이고_빠르기는_두_점의_상대_속도다(
+    tmp_path: Path,
+) -> None:
+    """팔이 θ = t²/2 로 돌고 추가 반지름 방향으로 δ(t) = 0.1 mm + β t 늘며 같이 돈다. base
+    틀에서 본 변형 빠르기는 (β, 0, 0)(객관, U1)이라 감쇠는 C_x β 만 — 같이 도는 몫 ω δ 에는
+    걸지 않는다. `.velocity` 는 두 점의 상대 속도 (β, ω δ, 0)(Exudyn `VelocityLocal` 과 같은
+    뜻)."""
+    deck = _deck(BUSHING)
+    drawn, saved = _saved(deck)
+    t = np.asarray(deck_io.times(deck))[1:]
+    theta, omega = t * t / 2, t
+    beta = 1e-3
+    stretch = 1e-4 + beta * t
+    axes = np.asarray(deck["force_elements"][0]["axes"], dtype=float)
+    pivot = np.asarray(deck["joints"][0]["origin"], dtype=float)
+    turns = np.stack([_turn("Z", math.degrees(one)) for one in theta])
+    z = np.array([0.0, 0.0, 1.0])
+    for body, plan_body in zip(deck["bodies"], drawn.bodies, strict=True):
+        start = np.asarray(body["center"], dtype=float)
+        offset = np.outer(stretch, axes[0]) if body["name"] == "추" else np.zeros((t.size, 3))
+        arm = np.einsum("nij,nj->ni", turns, start - pivot + offset)
+        moving = np.cross(omega[:, None] * z, arm)
+        if body["name"] == "추":
+            moving += np.einsum("nij,j->ni", turns, beta * axes[0])
+        _body_csvs(
+            tmp_path,
+            plan_body,
+            t,
+            pivot + arm - start,
+            theta[:, None] * z,
+            moving,
+            omega[:, None] * z,
+        )
+    _csv(tmp_path / "seb_j1.csv", t, np.zeros((t.size, 6)))
+    elastic = np.tile([0.4, 0.01, 0.0, 1.0, 2.0, 3.0], (t.size, 1))  # N · N·mm
+    _csv(tmp_path / "seb_f1.csv", t, elastic)
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert np.isnan(arrays["element.0.force"][0]).all()
+    assert np.allclose(
+        arrays["element.0.displacement"][1:],
+        np.column_stack([stretch, np.zeros(t.size), np.zeros(t.size)]),
+        atol=1e-12,
+    )
+    assert np.allclose(
+        arrays["element.0.velocity"][1:],
+        np.column_stack([np.full(t.size, beta), omega * stretch, np.zeros(t.size)]),
+        atol=1e-12,
+    )
+    assert np.allclose(
+        arrays["element.0.force"][1:], [0.4 + 22.0 * beta, 0.01, 0.0], atol=1e-12
+    )
+    assert np.allclose(arrays["element.0.moment"][1:], [0.001, 0.002, 0.003], atol=1e-12)
+    assert np.allclose(arrays["element.0.rotation"][1:], 0.0, atol=1e-12)
+    assert np.allclose(arrays["element.0.angular_velocity"][1:], 0.0, atol=1e-12)
+
+
+def test_처음_속도의_0_s_줄은_넣은_처음_속도이고_추출이_투영을_알린다(tmp_path: Path) -> None:
+    deck = _deck(INITIAL)
+    _, saved = _saved(deck)
+    every = np.asarray(deck_io.times(deck))
+    _still_csvs(tmp_path, saved, every[1:], np.zeros((every.size - 1, 6)))
+    arrays = ansys_map.to_histories(deck, saved, tmp_path)
+    assert arrays["body.0.velocity"][0] == pytest.approx([0.357696, 0.0, 0.0], abs=1e-6)
+    assert arrays["body.0.angular_velocity"][0] == pytest.approx([0.0, 0.0, 3.92445], abs=1e-5)
+    meta = {
+        "solver": "ansys",
+        **mechanism_checks.freedom(deck),
+        "released": {},
+        "initial_velocities_projected": True,
+    }
+    result = mechanism_extract.build_result(deck, arrays, meta)
+    assert result["checks"]["initial_velocity"] == {"projected": True, "changed": ["막대"]}

@@ -232,8 +232,9 @@ def test_나머지_칸_픽스처는_막음_없이_읽힌다(folder: str, case: s
     assert [one.why for one in made.warnings] == (
         [multibody.POSITION_KINKS] if position else []
     )
-    # Exudyn 은 다 받고, Mechanical 대조(1차)는 처음 셋 밖의 종류를 막는다(`beyond`).
+    # 두 솔버 다 받는다(M-4c — Mechanical 대조도 계약 전부, `beyond`).
     assert multibody.beyond(made, "exudyn") == []
+    assert multibody.beyond(made, "ansys") == []
 
 
 def test_원통에는_쪽마다_구동_하나씩_둘까지_건다() -> None:
@@ -419,10 +420,30 @@ def test_같은_파트가_처음_속도_두_줄에_들면_막는다() -> None:
     assert [one.on for one in made.initial] == ["전체"]
 
 
-def test_Mechanical_대조는_받지_않는_종류를_까닭과_함께_막는다() -> None:
-    """사용자 결정 U2 — Mechanical 대조는 M-4b 부터 조인트 다섯, 회전 구동 셋(원통의 회전 쪽
-    포함), 바디 외력 · 외부 토크를 받는다. 미끄럼 구동 · 힘 요소 · 처음 속도는 아직이다. 까닭은
-    무엇을 고르면 되는지 말한다."""
+def test_Mechanical_대조는_계약_전부를_받는다() -> None:
+    """M-4c — Mechanical 대조도 미끄럼 구동 · 스프링-댐퍼 · 부싱 · 처음 속도까지 받는다(사용자
+    결정 U2 의 단계 넓히기가 끝났다). 받는 표 두 벌이 같다."""
+    assert multibody.ANSYS_GROUPS == multibody.GROUPS
+    assert multibody.ANSYS_INITIAL == multibody.INITIAL
+    for folder, case in [
+        ("동역학_진자", None),
+        ("동역학_슬라이더크랭크", None),
+        ("동역학_비대칭회전체", None),
+        *REMAINING,
+    ]:
+        assert multibody.beyond(_read(folder, case=case), "ansys") == [], (folder, case)
+
+
+def test_솔버가_받지_않는_종류는_까닭과_함께_막는다(monkeypatch: pytest.MonkeyPatch) -> None:
+    """솔버의 받는 표가 좁으면(`SOLVERS`) `beyond` 가 그 줄을 까닭과 함께 막는다 — 까닭은
+    무엇을 고르면 되는지 말한다. M-4b 까지의 Mechanical 대조(조인트 다섯, 회전 구동 셋, 바디
+    외력 · 외부 토크 — 미끄럼 구동 · 힘 요소 · 처음 속도 없음)로 좁혀 본다."""
+    narrow = {
+        **multibody.ANSYS_GROUPS,
+        "drivers": multibody.ROTATION_DRIVERS,
+        "force_elements": (),
+    }
+    monkeypatch.setitem(multibody.SOLVERS, "ansys", (narrow, ()))
     tail = (
         "은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오."
     )
@@ -452,6 +473,46 @@ def test_Mechanical_대조는_받지_않는_종류를_까닭과_함께_막는다
         ("동역학_외부토크", None),
     ):
         assert multibody.beyond(_read(folder, case=case), "ansys") == [], folder
+
+
+def test_Mechanical_대조는_움직이는_파트가_바닥인_조인트와_부싱을_막는다() -> None:
+    """Mechanical 은 바닥을 Reference 쪽에만 둔다 — 두 끝을 바꿔 짓는 것(반력의 부호 · 틀)은
+    아직 실측하지 않아 작업을 만들기 전에 까닭과 함께 막는다(`GROUND_BASE_ONLY`). Exudyn 은
+    그대로 받는다. 스프링-댐퍼는 두 끝이 대칭이라 막지 않는다(짓기가 바꾼다)."""
+    tail = (
+        "은(는) Mechanical 대조가 아직 받지 않습니다. 바닥을 기준 파트로 적거나 솔버"
+        " \u2018exudyn\u2019 으로 푸십시오."
+    )
+    swapped = _changed(_joint(base="막대", action="ground"))
+    assert _whys(swapped) == []
+    assert [(one.kind, one.what, one.why) for one in multibody.beyond(swapped, "ansys")] == [
+        ("joint", "조인트 「피벗」", f"움직이는 파트가 바닥(ground)인 회전 조인트{tail}")
+    ]
+    assert multibody.beyond(swapped, "exudyn") == []
+
+    def bushing_to_ground(payload: dict[str, Any]) -> None:
+        payload["conditions"]["force_elements"][0].update(base="추", action="ground")
+
+    rubber = _changed(bushing_to_ground, "동역학_부싱")
+    assert _whys(rubber) == []
+    assert [(one.kind, one.what, one.why) for one in multibody.beyond(rubber, "ansys")] == [
+        ("force_element", "부싱 「고무」", f"움직이는 파트가 바닥(ground)인 부싱{tail}")
+    ]
+    assert multibody.beyond(rubber, "exudyn") == []
+
+    def spring_to_ground(payload: dict[str, Any]) -> None:
+        row = payload["conditions"]["force_elements"][0]
+        row.update(
+            base=row["action"],
+            action=row["base"],
+            base_at=row["action_at"],
+            action_at=row["base_at"],
+        )
+
+    spring = _changed(spring_to_ground, "동역학_스프링예하중")
+    assert _whys(spring) == []
+    assert [one.action for one in spring.force_elements] == ["ground"]
+    assert multibody.beyond(spring, "ansys") == []
 
 
 # --- 받지 않는 것은 까닭과 함께 막는다 ---------------------------------------------------

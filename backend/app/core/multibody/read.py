@@ -16,10 +16,10 @@ CompCore 는 다물체를 판 2 의 케이스 하나로 보낸다(CompCore ADR 0
 조인트 다섯(고정 · 회전 · 미끄럼 · 원통 · 구면), 구동 여섯(회전각 · 각속도 · 각가속도 ·
 변위 · 속도 · 가속도), 힘 요소 둘(스프링-댐퍼 · 부싱), 바디 외력 · 외부 토크, 처음 속도, 표준
 중력, 이력 셋(조인트 반력 · 구동 힘·토크 · 바디 운동). 읽기는 솔버를 모른다 — 솔버마다 받는
-종류는 `SOLVERS` 이고, Mechanical 대조(`ansys`)는 조인트 다섯, 회전 구동 셋, 바디 외력 ·
-외부 토크를 받는다(M-4b). 미끄럼 구동 · 힘 요소 · 처음 속도를 Mechanical 대조로 걸면
-`beyond` 가 까닭을 말하고 작업을 만들기 전에 막는다(`services.conditions_gap`). 능력표(M-3)도
-이 상수에서 끌어간다.
+종류는 `SOLVERS` 이고, Mechanical 대조(`ansys`)도 M-4c 부터 계약 전부를 받는다(종류마다
+실측으로 같은 뜻을 지었다 — ADR 0017 의 M-4b · M-4c). 솔버가 받지 않는 종류를 걸면 `beyond`
+가 까닭을 말하고 작업을 만들기 전에 막는다(`services.conditions_gap`). 능력표(M-3)도 이
+상수에서 끌어간다.
 
 모르는 종류 · 모르는 칸은 막는다 — 칸이 차 있는데 우리가 읽지 않으면 그것은 받지 않은
 조건이다. 빈 값(`None` · 빈 글자 · 빈 목록)은 「안 적음」 이다(CompCore 는 모든 칸을 기본값으로
@@ -118,17 +118,18 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "body_loads": BODY_LOADS,
     "histories": HISTORIES,
 }
-#: Mechanical 대조(`ansys`)가 받는 종류 — 조인트 다섯, 회전 구동 셋(원통의 회전 쪽 포함),
-#: 바디 외력 · 외부 토크(M-4b, 사용자 결정 U2 2026-12-18). 미끄럼 구동 · 힘 요소 · 처음 속도는
-#: 아직 막는다(다음 단계 — ADR 0017 의 M-4b).
+#: Mechanical 대조(`ansys`)가 받는 종류 — 계약 전부: 조인트 다섯, 구동 여섯(원통의 회전 ·
+#: 미끄럼 쪽, 한 원통에 둘도), 바디 외력 · 외부 토크(M-4b, 사용자 결정 U2 2026-12-18), 힘 요소
+#: 둘 · 처음 속도(M-4c — 투영해 `ic` 로 넣는다). 실측 · 판정은 ADR 0017 의 「M-4b」 ·
+#: 「M-4c」. 솔버가 다시 좁아지면 여기서 뺀다 — `beyond` · 능력표가 따라간다.
 ANSYS_GROUPS: dict[str, tuple[str, ...]] = {
     "joints": CONTRACT_JOINTS,
-    "force_elements": (),
-    "drivers": ROTATION_DRIVERS,
+    "force_elements": CONTRACT_FORCE_ELEMENTS,
+    "drivers": CONTRACT_DRIVERS,
     "body_loads": CONTRACT_BODY_LOADS,
     "histories": HISTORIES,
 }
-ANSYS_INITIAL: tuple[str, ...] = ()
+ANSYS_INITIAL: tuple[str, ...] = CONTRACT_INITIAL
 #: 솔버 → (기구 다섯 묶음의 받는 종류, 받는 처음 조건). 능력표의 다물체 장과 Mechanical 대조의
 #: 막기(`beyond`)가 이 표 하나를 본다 — 작업 스펙의 솔버(`spec.MultibodySpec`)와 같다.
 SOLVERS: dict[str, tuple[dict[str, tuple[str, ...]], tuple[str, ...]]] = {
@@ -137,6 +138,12 @@ SOLVERS: dict[str, tuple[dict[str, tuple[str, ...]], tuple[str, ...]]] = {
 }
 #: 막는 까닭에 쓰는 솔버의 이름.
 SOLVER_WORDS = {"exudyn": "Exudyn", "ansys": "Mechanical 대조"}
+#: 바닥을 기준 쪽(base)에만 받는 솔버 — 움직이는 쪽(action)이 바닥인 조인트 · 부싱은 막는다.
+#: Mechanical 은 바닥을 Reference 쪽(BodyToGround)으로만 짓는데, 두 끝을 바꿔 지으면 계약의
+#: 반력(base 에 붙은 틀의 성분, 모멘트는 action 쪽 점 p1 둘레 — Q1)의 부호 · 틀이 달라지고 그
+#: 바꿈은 아직 실측하지 않았다(ADR 0017 의 M-4c 「열린 것」). 막지 않으면 짓기에서 internal 로
+#: 멈춘다. 스프링-댐퍼는 두 끝이 대칭이라 바꿔 짓는다(`ansys_map.spring_plan`).
+GROUND_BASE_ONLY = frozenset({"ansys"})
 
 #: 조인트가 허락하는 구동(CompCore `DRIVERS_OF` 와 같다) — 원통은 회전 · 미끄럼 둘 다(쪽마다
 #: 하나).
@@ -633,12 +640,14 @@ def beyond(made: Mechanism, solver: str) -> list[Flag]:
 
     읽기는 솔버를 모른다(받는 것은 Exudyn 기준이다). Mechanical 대조로 건 작업은 작업을 만들기
     전에(`services.conditions_gap` — 작업 만들기 · DOE 가져오기) 이것으로 막고, 그 모델링도 뒤
-    받침으로 다시 본다(`ansys_adapter.build`)."""
+    받침으로 다시 본다(`ansys_adapter.build`). 종류 말고도 움직이는 쪽이 바닥인 조인트 · 부싱을
+    막는 솔버가 있다(`GROUND_BASE_ONLY`)."""
     found = SOLVERS.get(solver)
     if found is None:
         return []
     groups, initial = found
     word = SOLVER_WORDS.get(solver, solver)
+    base_only = solver in GROUND_BASE_ONLY
     out: list[Flag] = []
 
     def flag(kind: str, what: str, label: str) -> None:
@@ -651,16 +660,30 @@ def beyond(made: Mechanism, solver: str) -> list[Flag]:
             )
         )
 
+    def grounded(kind: str, what: str, label: str) -> None:
+        out.append(
+            Flag(
+                kind,
+                what,
+                f"움직이는 파트가 바닥(ground)인 {label}은(는) {word}가 아직 받지 않습니다."
+                f" 바닥을 기준 파트로 적거나 솔버 {_tag('exudyn')} 으로 푸십시오.",
+            )
+        )
+
     for joint in made.joints:
         if joint.kind not in groups["joints"]:
             flag("joint", f"조인트 「{joint.name}」", f"{JOINT_LABELS[joint.kind]} 조인트")
+        elif base_only and joint.action == GROUND:
+            grounded("joint", f"조인트 「{joint.name}」", f"{JOINT_LABELS[joint.kind]} 조인트")
     for driver in made.drivers:
         if driver.kind not in groups["drivers"]:
             flag("driver", f"구동 「{driver.name}」", f"{DRIVER_LABELS[driver.kind]} 구동")
     for element in made.force_elements:
+        label = FORCE_ELEMENT_LABELS[element.kind]
         if element.kind not in groups["force_elements"]:
-            label = FORCE_ELEMENT_LABELS[element.kind]
             flag("force_element", f"{label} 「{element.name}」", label)
+        elif base_only and element.kind == "bushing" and element.action == GROUND:
+            grounded("force_element", f"{label} 「{element.name}」", label)
     for load in made.body_loads:
         if load.kind not in groups["body_loads"]:
             label = BODY_LOAD_LABELS[load.kind]

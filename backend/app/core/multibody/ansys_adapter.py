@@ -8,11 +8,13 @@
   같은 `mechanism.json`) → 짓는 계획(`ansys_map.plan` — 중복 구속이면 풀 성분을 고르고, 못
   고르면 Mechanical 을 띄우기 전에 멈춘다) → 형상 · 바디 짝짓기(`bodies.match_bodies`) →
   강체 · 조인트(좌표계는 늘 우리 축, `ReferenceCoordinateSystem` — 고정은 모두 묶은
-  General) · 회전 구동(각 · 각속도 · 각가속도의 시간 표) · 바디 외력 · 외부 토크(Remote
-  Force · Moment, 전역 성분 표) · 중력 · 해석 설정(걸음 = 덱 간격, 자동 간격 끔, 결과 N 점) ·
-  명령 조각(HHT-α) → `WriteInputFile` → 입력 파일 확인(`check_input` — 조인트 종류 · 구동의
-  `dj` · 하중의 원격 점) · 고치기(`patch` — 점 파일의 질량 · 관성 · 무게중심, POST26
-  내보내기) → `model.dat` · `ansys_map.json`.
+  General) · 구동(회전 · 미끄럼의 자리 · 빠르기 · 가속도 시간 표, 원통은 DOF 를 고른다) ·
+  바디 외력 · 외부 토크(Remote Force · Moment, 전역 성분 표) · 스프링-댐퍼(Spring, 두 끝은
+  원격 점 — 예하중은 Length 나 Load) · 부싱(Bushing 워크시트, 부싱 틀) · 중력 · 해석
+  설정(걸음 = 덱 간격, 자동 간격 끔, 결과 N 점) · 명령 조각(HHT-α) → `WriteInputFile` →
+  입력 파일 확인(`check_input` — 조인트 종류 · 구동의 `dj` · 하중의 원격 점 · 스프링 · 부싱의
+  실수 상수 · 처음 속도) · 고치기(`patch` — 점 파일의 질량 · 관성 · 무게중심, 투영한 처음
+  속도 `ic`, POST26 내보내기) → `model.dat` · `ansys_map.json`.
 - **솔브**: MAPDL 배치(`-smp -np 1`) → 로그로 HHT-α · 걸음 수 · 파트 질량 확인 → POST26 CSV →
   `histories.npz`(Exudyn 과 같은 꼴 · 같은 부호). 추출은 두 솔버가 같다(`extract`).
 
@@ -211,6 +213,10 @@ def _model(
         _driver(analysis, driver, joints[driver.joint])
     for load in drawn.loads:
         _body_load(app, analysis, load, by_name[load.body])
+    for spring in drawn.springs:
+        _spring(app, spring, by_name)
+    for bushing in drawn.bushings:
+        _bushing(app, bushing, by_name)
     vector = (deck.get("gravity") or {}).get("vector")
     axis = ansys_map.gravity_axis(vector)
     if axis is not None:
@@ -253,7 +259,7 @@ def _joint(app: Any, plan: ansys_map.JointPlan, bodies: dict[str, Any]) -> Any:
         joint.MobileLocation = _face_near(app, bodies[plan.action], plan.origin_mm)
         if not grounded:
             joint.ReferenceLocation = _face_near(app, bodies[plan.base], plan.origin_mm)
-        joint.ReferenceCoordinateSystem = _frame(app, plan)
+        joint.ReferenceCoordinateSystem = _frame(app, plan.name, plan.origin_mm, plan.axes)
         # 입력 파일에 「SEB_J1 = 요소 번호」 로 적힌다 — 이름 대신 이것으로 요소를 찾는다.
         joint.JointElementAPDLName = plan.tag
     except StageFailure:
@@ -276,38 +282,42 @@ def _face_near(app: Any, body: Any, origin_mm: ansys_map.Vec) -> Any:
     return info
 
 
-def _frame(app: Any, plan: ansys_map.JointPlan) -> Any:
-    """조인트 좌표계 — 원점 · 회전 변환(Z → Y → X, `ansys_map.transformations`)을 넣고 **되읽어
-    본다**(틀린 좌표계는 반력 성분을 딴 축으로 낸다)."""
+def _frame(
+    app: Any,
+    owner: str,
+    origin_mm: ansys_map.Vec,
+    frame_axes: tuple[ansys_map.Vec, ansys_map.Vec, ansys_map.Vec],
+) -> Any:
+    """조인트 · 부싱 좌표계 — 원점 · 회전 변환(Z → Y → X, `ansys_map.transformations`)을 넣고
+    **되읽어 본다**(틀린 좌표계는 반력 성분을 딴 축으로 낸다)."""
     enums = _global("Ansys").Mechanical.DataModel.Enums
     quantity = _global("Quantity")
     cs = app.Model.CoordinateSystems.AddCoordinateSystem()
-    cs.Name = f"SimEngBay {plan.name}"
-    for name, value in zip(("OriginX", "OriginY", "OriginZ"), plan.origin_mm, strict=True):
+    cs.Name = f"SimEngBay {owner}"
+    for name, value in zip(("OriginX", "OriginY", "OriginZ"), origin_mm, strict=True):
         setattr(cs, name, quantity(f"{value:.15g} [mm]"))
     axes = {
         "X": enums.CoordinateSystemAxisType.PositiveXAxis,
         "Y": enums.CoordinateSystemAxisType.PositiveYAxis,
         "Z": enums.CoordinateSystemAxisType.PositiveZAxis,
     }
-    for index, (axis, angle) in enumerate(ansys_map.transformations(plan.axes), start=1):
+    for index, (axis, angle) in enumerate(ansys_map.transformations(frame_axes), start=1):
         cs.AddTransformation(enums.TransformationType.Rotation, axes[axis])
         cs.SetTransformationValue(index, angle)
-    for name, wanted in zip(("XAxis", "YAxis", "ZAxis"), plan.axes, strict=True):
+    for name, wanted in zip(("XAxis", "YAxis", "ZAxis"), frame_axes, strict=True):
         got = [float(one) for one in getattr(cs, name)]
         if math.dist(got, wanted) > AXIS_TOLERANCE:
             raise StageFailure(
                 "internal",
-                f"조인트 「{plan.name}」 의 좌표계 {name} 이 {got} 입니다({list(wanted)} 로"
-                " 세웠습니다).",
+                f"「{owner}」 의 좌표계 {name} 이 {got} 입니다({list(wanted)} 로 세웠습니다).",
             )
     return cs
 
 
 def _driver(analysis: Any, plan: ansys_map.DriverPlan, joint: Any) -> None:
-    """회전 구동 — 조인트의 Z 회전(각 · 각속도 · 각가속도)을 시간 표로(덱의 배율 표 x
-    크기). 원통은 DOF 를 RotationZ 로 고른다 — 고르지 않으면 Mechanical 이 `dj` 줄을 쓰지
-    않는다(실측, 입력 파일 확인이 잡는다)."""
+    """구동 — 조인트의 Z 회전(각 · 각속도 · 각가속도) · z' 이동(변위 · 속도 · 가속도)을 시간
+    표로(덱의 배율 표 x 크기, 세션 단위). 원통은 DOF 를 RotationZ · ZDisplacement 로 고른다 —
+    고르지 않으면 Mechanical 이 `dj` 줄을 쓰지 않는다(실측, 입력 파일 확인이 잡는다)."""
     enums = _global("Ansys").Mechanical.DataModel.Enums
     quantity = _global("Quantity")
     try:
@@ -315,8 +325,8 @@ def _driver(analysis: Any, plan: ansys_map.DriverPlan, joint: Any) -> None:
         load.Name = plan.name
         load.Joint = joint
         load.JointConditionType = getattr(enums.JointConditionType, plan.condition)
-        if plan.pick_dof:
-            load.DOF = enums.KinematicDOF.RotationZ
+        if plan.dof:
+            load.DOF = getattr(enums.KinematicDOF, plan.dof)
         load.Magnitude.Inputs[0].DiscreteValues = [
             quantity(f"{time_s:.15g} [sec]") for time_s, _ in plan.table
         ]
@@ -364,6 +374,84 @@ def _body_load(app: Any, analysis: Any, plan: ansys_map.LoadPlan, body: Any) -> 
     except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
         raise _translated(
             failure, "internal", f"하중 「{plan.name}」 을 걸지 못했습니다"
+        ) from failure
+
+
+def _spring(app: Any, plan: ansys_map.SpringPlan, bodies: dict[str, Any]) -> None:
+    """스프링-댐퍼 — Mechanical Spring(세로, 선형). 두 끝은 덱의 두 끝 점(좌표로 준다 — 붙는
+    면은 파트를 고르는 데만 쓴다, 강체라 원격 점이 질량 절점에 강체로 이어진다). 바닥 쪽은
+    Reference 다. 예하중은 강성이 있으면 자유 길이(Length)로, 없으면 힘(Load)으로 준다
+    (`ansys_map.spring_plan`)."""
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    quantity = _global("Quantity")
+    try:
+        spring = app.Model.Connections.AddSpring()
+        # 원격 점에 「Remote Point Used by "SEB_F1"」 로 적힌다 — 한글 이름은 깨진다(실측).
+        spring.Name = plan.tag.upper()
+        grounded = deck_io.is_ground(plan.reference)
+        spring.Scope = (
+            enums.SpringScopingType.BodyToGround
+            if grounded
+            else enums.SpringScopingType.BodyToBody
+        )
+        if not grounded:
+            spring.ReferenceScopeLocation = _face_near(
+                app, bodies[plan.reference], plan.reference_mm
+            )
+        spring.MobileScopeLocation = _face_near(app, bodies[plan.mobile], plan.mobile_mm)
+        for side, spot in (("Reference", plan.reference_mm), ("Mobile", plan.mobile_mm)):
+            for axis, value in zip("XYZ", spot, strict=True):
+                setattr(spring, f"{side}{axis}Coordinate", quantity(f"{value:.15g} [mm]"))
+        spring.LongitudinalStiffness = quantity(f"{plan.stiffness:.15g} [N mm^-1]")
+        spring.LongitudinalDamping = quantity(f"{plan.damping:.15g} [N sec mm^-1]")
+        spring.PreloadType = getattr(enums.SpringPreloadType, plan.preload)
+        if plan.free_length_mm is not None:
+            spring.FreeLength = quantity(f"{plan.free_length_mm:.15g} [mm]")
+        if plan.load_n is not None:
+            spring.Load = quantity(f"{plan.load_n:.15g} [N]")
+        # 입력 파일에 「SEB_F1 = 요소 번호」 로 적힌다.
+        spring.SpringElementAPDLName = plan.tag
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"스프링 「{plan.name}」 을 짓지 못했습니다"
+        ) from failure
+
+
+def _bushing(app: Any, plan: ansys_map.BushingPlan, bodies: dict[str, Any]) -> None:
+    """부싱 — Mechanical Bushing 조인트(좌표계는 덱의 부싱 좌표계, Reference = base). 강성 ·
+    감쇠는 워크시트의 대각에 넣는다 — 회전 칸은 세션의 각 단위(도)로 받아(실측) rad 값에
+    `PER_DEGREE` 를 곱한다. 입력 파일 확인이 TB,JOIN 의 rad 값을 견준다."""
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    try:
+        joint = app.Model.Connections.AddJoint()
+        joint.Name = plan.name
+        grounded = deck_io.is_ground(plan.base)
+        joint.ConnectionType = (
+            enums.JointScopingType.BodyToGround
+            if grounded
+            else enums.JointScopingType.BodyToBody
+        )
+        joint.Type = enums.JointType.Bushing
+        joint.MobileLocation = _face_near(app, bodies[plan.action], plan.origin_mm)
+        if not grounded:
+            joint.ReferenceLocation = _face_near(app, bodies[plan.base], plan.origin_mm)
+        joint.ReferenceCoordinateSystem = _frame(app, plan.name, plan.origin_mm, plan.axes)
+        joint.JointElementAPDLName = plan.tag
+        sheet = joint.BushingWorksheet
+        for row, axis in enumerate(("X", "Y", "Z")):
+            getattr(sheet, f"SetBushingStiffnessPerUnit{axis}")(row, plan.stiffness[row])
+            getattr(sheet, f"SetBushingDampingPerUnit{axis}")(row, plan.damping[row])
+            getattr(sheet, f"SetBushingStiffnessPerThetaUnit{axis}")(
+                row + 3, plan.stiffness[row + 3] * ansys_map.PER_DEGREE
+            )
+            getattr(sheet, f"SetBushingDampingPerThetaUnit{axis}")(
+                row + 3, plan.damping[row + 3] * ansys_map.PER_DEGREE
+            )
+    except StageFailure:
+        raise
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"부싱 「{plan.name}」 을 짓지 못했습니다"
         ) from failure
 
 
@@ -451,6 +539,10 @@ def solve(
         "warnings": list(saved.get("warnings") or []),
         "mass_checked": masses,
     }
+    if saved.get("projected"):
+        # 처음 속도는 모델링이 조인트에 맞게 투영해 `ic` 로 넣었다
+        # (`ansys_map.project_velocities`).
+        meta["initial_velocities_projected"] = True
     path = history_io.write(workdir / history_io.HISTORIES_NAME, arrays, meta)
     result = workdir / mapdl.RESULT_NAME
     if result.is_file():

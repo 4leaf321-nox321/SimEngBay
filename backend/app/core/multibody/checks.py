@@ -268,16 +268,28 @@ def pose(
     )
 
 
+def _rotation(axes: Any) -> np.ndarray:
+    """조인트 틀(행이 x · y · z, 전역) → 가장 가까운 회전 행렬(열이 x · y · z). 점 파일의
+    좌표계 축은 여섯 자리라(30° 면 0.866025 · 0.5) 정규 직교에서 1e-6 쯤 어긋나고, 두 틀의 상대
+    회전을 arccos((tr R - 1)/2) 로 재면 그 어긋남 ε 이 √(2ε) 로 커진다 — 30° 틀의 고정 ·
+    미끄럼은 붙어 있어도 0 s 부터 0.00118 rad 였다(M-4c 의 파트끼리 조인트 실측). 극분해(SVD 의
+    U Vᵀ)로 고친다."""
+    left, _scale, right = np.linalg.svd(np.asarray(axes, dtype=float).T)
+    rotation: np.ndarray = left @ right
+    return rotation
+
+
 def residual(deck: dict[str, Any], arrays: dict[str, Any]) -> dict[str, Any]:
     """조인트마다 두 틀의 어긋남 최대 — `{"joints": {이름: (자리 m, 각 rad)}, "worst": 이름}`.
 
     자리: 원점이 붙었나(미끄럼 · 원통은 base 의 Z 축 밖으로 벗어났나). 각: 회전 · 원통은 Z 축이
     나란한가, 미끄럼 · 고정은 돌지 않았나, 구면은 보지 않는다. 구동이 걸렸으면 그 축의 자리도
-    본다 — 회전 구동은 Z 둘레 각, 미끄럼 구동은 Z 거리가 구동의 것인가(`deck.drive`)."""
+    본다 — 회전 구동은 Z 둘레 각, 미끄럼 구동은 Z 거리가 구동의 것인가(`deck.drive`). 틀은
+    가장 가까운 회전으로 고쳐 잰다(`_rotation`)."""
     time = np.asarray(arrays["time"], dtype=float)
     found: dict[str, tuple[float, float]] = {}
     for joint in deck["joints"]:
-        frame = np.asarray(joint["axes"], dtype=float).T  # 열이 x · y · z(전역)
+        frame = _rotation(joint["axes"])  # 열이 x · y · z(전역)
         origin = np.asarray(joint["origin"], dtype=float)
         base_at, base_turn, base_center = pose(deck, arrays, joint["base"])
         act_at, act_turn, act_center = pose(deck, arrays, joint["action"])

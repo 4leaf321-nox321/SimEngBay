@@ -23,6 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
+from app.core.multibody import read as multibody_read
 from app.shared.errors import code
 from tests.api.conftest import Signed
 
@@ -196,10 +197,22 @@ def test_미리보기는_나머지_칸을_기구_줄로_보인다(client: TestCl
 def test_Mechanical_대조가_받지_않는_종류는_만들기_전에_막는다(
     client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """사용자 결정 U2 — Mechanical 대조가 받지 않는 종류(M-4b 뒤로 미끄럼 구동 · 힘 요소 ·
-    처음 속도)는 작업 만들기에서 까닭으로 막고, DOE 가져오기는 **그 사슬만** 까닭과 함께
-    건너뛴다 — 원통구동둘의 「구동 둘」(미끄럼 속도 구동)은 건너뛰고 「돌리며
-    떨어뜨리기」(원통 + 각가속도)는 Mechanical 대조로 만든다. Exudyn 으로는 다 걸린다."""
+    """사용자 결정 U2 — Mechanical 대조가 받지 않는 종류는 작업 만들기에서 까닭으로 막고, DOE
+    가져오기는 **그 사슬만** 까닭과 함께 건너뛴다. M-4c 부터 Mechanical 대조도 계약 전부를
+    받아 원통구동둘을 가져오면 두 사슬(「구동 둘」 의 미끄럼 속도 구동까지)이 다 만들어진다.
+    막는 길은 받는 표를 M-4b 까지(회전 구동 셋, 힘 요소 · 처음 속도 없음)로 좁혀 본다 —
+    「구동 둘」 은 건너뛰고 「돌리며 떨어뜨리기」(원통 + 각가속도)는 Mechanical 대조로
+    만든다. Exudyn 으로는 다 걸린다."""
+    folder = _fresh(CYLINDER, tmp_path / "wide", monkeypatch)
+    assert _imported_solvers(
+        client, member, folder, {"recipe": "multibody", "solver": "ansys"}
+    ) == ["ansys", "ansys"]
+    narrow = {
+        **multibody_read.ANSYS_GROUPS,
+        "drivers": multibody_read.ROTATION_DRIVERS,
+        "force_elements": (),
+    }
+    monkeypatch.setitem(multibody_read.SOLVERS, "ansys", (narrow, ()))
     topology = (SPRING / "points" / "p0001.json").read_bytes()
     refused = _create(
         client, member, {"recipe": "multibody", "solver": "ansys", "case": "놓기"}, topology

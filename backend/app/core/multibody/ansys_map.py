@@ -6,7 +6,7 @@ Mechanical 이 쓴 입력 파일(`model.dat`)을 고치고(질량 · 관성 · �
 MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력**(`histories.npz`)으로
 옮긴다. 그 뒤(`extract`)는 두 솔버가 같다.
 
-## 실측으로 정한 것(M-5a 탐색 · M-5b · M-4b, 2026-12-18, 2025 R2 Student · Windows)
+## 실측으로 정한 것(M-5a 탐색 · M-5b · M-4b · M-4c, 2026-12-18, 2025 R2 Student · Windows)
 
 - **질량 · 관성은 점 파일 값으로 덮는다.** Mechanical 은 강체를 MASS21 한 점으로 보내고 그 값을
   형상 x Engineering Data 밀도(기본 구조용 강)로 잰다 — 알루미늄 파트면 2.9 배 무겁다. 입력
@@ -32,9 +32,13 @@ MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력*
   1e-13 N·mm, base 쪽 점이면 37.5 N·mm). 구면(15)은 모멘트 SMISC 4..6 이 0 이다.
 - **고정은 모두 묶은 General(16)로 짓는다** — Mechanical 의 Fixed 조인트는 MPC184 가 아니다
   (바닥이면 원격 점의 `d,…,all`, 파트끼리면 접촉 요소의 강체 고리, M-4b).
-- **회전 구동은 Joint Load 하나** — `dj,all,rotz|omgz|dmgz,%표%`(그 조인트 type 만 고른
-  `esel` 사이). 풀린 자유도가 둘인 원통은 DOF 를 RotationZ 로 골라야 줄이 적힌다 — 고르지
-  않으면 줄 없이 풀린다(`DriverPlan.pick_dof`, 입력 파일 확인 `_check_drives`).
+- **구동은 Joint Load 하나** — 회전은 `dj,all,rotz|omgz|dmgz,%표%`, 미끄럼은 미끄럼 조인트가
+  `dj,all,ux|velx|accx`(Mechanical 의 X), 원통이 `uz|velz|accz`(그 조인트 type 만 고른 `esel`
+  사이). 풀린 자유도가 둘인 원통은 DOF 를 RotationZ · ZDisplacement 로 골라야 줄이 적힌다 —
+  고르지 않으면 줄 없이 풀린다(`DRIVE_AXES`, 입력 파일 확인 `_check_drives`). 한 원통에 둘을
+  걸면 Joint Load 둘이 DOF 를 하나씩 고른다(M-4c). 속도 · 가속도 구동은 정지에서 출발한다
+  (`deck.drive` 와 같다 — 가속도 구동의 0 s 표 값도 그대로 받는다). 구동 힘 = 미끄럼 조인트
+  -SMISC 1(Mechanical 의 X 가 우리 z'), 원통 -SMISC 3 — 부호 · 크기가 손셈 m(a + g) 다.
 - **바디 외력 · 외부 토크는 Remote Force · Moment** — 질량 절점에 MPC 로 이은 원격 점(돌리지
   않은 절점)에 전역 성분 `f`. 따라 돌지 않는다(M-4b 풀이: 바디외력의 가장 큰 각 180°, 기울인
   외부 토크의 반력 모멘트가 -X 그대로). Follower Load 를 켜도 성분 정의에서는 입력 파일이
@@ -46,8 +50,32 @@ MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력*
   자세의 평형 행렬(`checks.equilibrium`)에서 빼도 계수가 그대로인 성분을 골라 General 조인트로
   푼다(`releases`). 빼도 되는 성분은 곧 하나로 정해지지 않는 성분이라, 결과는 Exudyn 처럼 그
   성분을 `undetermined` 로 적는다.
-- **0 s 는 풀이에 없다**(`OUTRES,…,-N` 은 첫 걸음 뒤 N 점) — 자리 · 회전은 처음 자리, 속도는 0
-  (정지에서 시작)으로 채우고, 반력 · 구동 토크 · 가속도는 모른다(NaN → `result.json` 의 null).
+- **0 s 는 풀이에 없다**(`OUTRES,…,-N` 은 첫 걸음 뒤 N 점) — 자리 · 회전은 처음 자리, 속도는
+  넣은 처음 속도(없으면 0)로 채우고, 반력 · 구동 힘 · 가속도 · 스프링 · 부싱의 힘은 모른다
+  (NaN → `result.json` 의 null). MAPDL 은 **처음 가속도를 0 으로 두고 출발한다** — 처음부터
+  미는 힘(스프링 예하중)이면 첫 걸음에 (1 - gamma)Δt a0 만큼 빠르기를 잃어(0.001 s 에 24.69 대
+  Exudyn 30.6 mm/s) 그 뒤 곡선이 조금 늦다(M-4c: 스프링 x(t) 0.87 %).
+- **스프링-댐퍼는 COMBIN14(KEYOPT(3) 0)** — 두 끝은 파트 질량 절점에 이은 원격 점(바닥 끝은
+  `d,…,all`). COMBIN14 의 SMISC 1 은 k(L - ILEN)(당김 +, 실측)이라 계약의 예하중(Q6, 밀어냄
+  +)은 Preload 「Length」 로 ILEN = L0 + P/k 를 준다(정적 길이 45 mm 그대로). k = 0 이면
+  「Load」 의 IFORCE = -P(`SPRING_LOAD_SIGN` — k = 0 · IFORCE -2 로 두 끝이 밀려났다). 힘
+  이력은 SMISC 1 + c dL/dt(운동에서 잰 빠르기) — COMBIN14 의 NMISC 2(빠르기)는 HHT-α 의 α_f
+  자리 값이라(v - α_f Δt a, 7.6e-6 mm/s 안) 그것을 쓰면 일률이 0.55 % 어긋난다(운동에서
+  재면 0.12 %).
+- **부싱은 다 푼 General(MPC184 KEYOPT(16), `secjoint,rdof`)의 TB,JOIN STIFF · DAMP** — 21 칸
+  아래 세모, 회전 칸은 도 당 값이다(`PER_DEGREE`, 실측). 행렬은 base 를 따라 도는 부싱 틀에서
+  걸리고 감쇠는 객관이다(정속에서 SMISC 49 · 50 이 7.9e-6 · 3.1e-9 N — 내장 감쇠라면 0.00886
+  N). 탄성 힘 · 모멘트는 SMISC 43..48(K x 상대 변위 · 회전 SMISC 31..36, base 가 받는 쪽 —
+  `BUSHING_FIRST_SMISC`), SMISC 1..6 은 0 이다(묶은 자유도가 없다). 감쇠 몫은 운동에서 셈한다.
+- **처음 속도는 투영해 `ic` 로 넣는다** — Mechanical 에는 투영이 없다. 준 속도로 출발하면 첫
+  걸음들이 충격으로 맞춘다(처음속도진자: 0.05 s 안에 피벗 반력 376 N — 투영해 넣으면 3.5 N).
+  Exudyn 과 같은 투영(`project_velocities`)을 질량 절점의 `ic`(UX..UZ mm/s · ROTX..ROTZ rad/s,
+  절점 좌표계)로 하중 덩이 첫머리에 넣는다(`initial_conditions`). Mechanical 의 Initial
+  Velocity 는 「Velocity」 가 UX..UZ 만, 「Angular Velocity」 가 질량 절점의 ROTX..ROTZ 만 쓴다
+  (ω x r 를 쓰지 않는다 — 처음속도진자에 ω* 만 주면 θ_max 7.3°, 손셈 25.8°).
+- **정속으로 도는 기구는 HHT-α 의 구동 토크 α_f Δt ω³ Σ m r² 를 진다** — 평형을 걸음 안의 α_f
+  자리에서 세워 원심력이 α_f Δt ω 만큼 뒤진 쪽을 향한다(부싱: 0.0313 N·mm, 0.03 % 안 — M-4b
+  의 기운 외부 토크에서 본 몫과 같다).
 - **시간 이력은 POST26 이 CSV 로 쓴다**(같은 MAPDL 실행 안, `post26`) — DPF 0.16(서버 10.0)은
   강체 절점의 회전 속도 · 회전 가속도(OMG · DMG)를 못 읽는다(연산자가 없다, 실측). 값은 절점
   좌표계(주축) 성분이라 전역으로 돌린다.
@@ -118,12 +146,26 @@ KEYOPT = {
 #: 회전축이 우리 Z 인 종류 — MPC184 의 KEYOPT(4) = 1(「Z Axis is revolute axis」, 실측)을
 #: 견준다(0 이면 X 축이 회전축이라 반력 성분이 딴 축으로 나온다).
 Z_AXIS_TYPES = ("Revolute", "Cylindrical")
-#: 회전 구동 → (Mechanical `JointConditionType`, 표 값의 단위, MAPDL `DJ` 이름표) — 실측
-#: (`dj,all,rotz|omgz|dmgz,%표%`, 그 조인트의 요소 종류만 골라 건다).
-DRIVE_CONDITIONS: dict[str, tuple[str, str, str]] = {
-    "angle": ("Rotation", "rad", "rotz"),
-    "angular_velocity": ("RotationalVelocity", "rad sec^-1", "omgz"),
-    "angular_acceleration": ("RotationalAcceleration", "rad sec^-2", "dmgz"),
+#: 구동 → (Mechanical `JointConditionType`, 표 값의 단위, MAPDL `DJ` 이름표의 머리, 덱 값 →
+#: 표 값의 배율) — 실측(`dj,all,<머리><축>,%표%`, 그 조인트의 요소 종류만 골라 건다). 이름표의
+#: 끝 글자(축)는 `DRIVE_AXES` 다.
+DRIVE_CONDITIONS: dict[str, tuple[str, str, str, float]] = {
+    "angle": ("Rotation", "rad", "rot", 1.0),
+    "angular_velocity": ("RotationalVelocity", "rad sec^-1", "omg", 1.0),
+    "angular_acceleration": ("RotationalAcceleration", "rad sec^-2", "dmg", 1.0),
+    "displacement": ("Displacement", "mm", "u", MM),
+    "velocity": ("Velocity", "mm sec^-1", "vel", MM),
+    "acceleration": ("Acceleration", "mm sec^-2", "acc", MM),
+}
+#: (Mechanical 조인트 종류, 회전 구동인가) → (구동 축의 MAPDL 이름 끝 글자, 고를 Mechanical
+#: `KinematicDOF`). 미끄럼 조인트는 Mechanical 의 X 로 미끄러진다(`SLIDE_ORDER`). 풀린
+#: 자유도가 둘인 원통은 DOF 를 골라야 Mechanical 이 `dj` 줄을 쓴다 — 고르지 않으면 줄 없이
+#: 풀린다(실측). 풀린 자유도가 하나면 Mechanical 이 그것을 고른다(`None`).
+DRIVE_AXES: dict[tuple[str, bool], tuple[str, str | None]] = {
+    ("Revolute", True): ("z", None),
+    ("Cylindrical", True): ("z", "RotationZ"),
+    ("Translational", False): ("x", None),
+    ("Cylindrical", False): ("z", "ZDisplacement"),
 }
 #: 바디 하중 → MAPDL `F` 이름표(전역 성분 셋) · Mechanical 표 값의 단위(세션 mm · N).
 LOAD_LABELS: dict[str, tuple[str, str, str]] = {
@@ -131,6 +173,38 @@ LOAD_LABELS: dict[str, tuple[str, str, str]] = {
     "torque": ("mx", "my", "mz"),
 }
 LOAD_UNITS = {"force": "N", "torque": "N mm"}
+#: 부싱 여섯 성분(덱 SI) → 세션 단위 — 강성 N/m → N/mm, 회전 강성 N·m/rad → N·mm/rad(감쇠도
+#: 같은 배율).
+BUSHING_SCALES = (1 / MM, 1 / MM, 1 / MM, MM, MM, MM)
+#: TB,JOIN 의 칸 수 — 6 x 6 대칭 행렬의 아래 세모(열 차례: 1 열 여섯, 2 열 다섯, …).
+TRIANGLE = 21
+#: 스프링(COMBIN14, 세로)에서 내보내는 값 — (ESOL 항목, 번호) 여섯(실측 M-4c, 2025 R2):
+#: SMISC 1 = 탄성 힘 k(L - ILEN)(당김 +, 그 걸음 끝 시각), SMISC 2 = 0(비틂 쪽),
+#: NMISC 1 = 늘음 L - 처음 길이, NMISC 2 = 늘어나는 빠르기, NMISC 3 = 감쇠 힘 c x NMISC 2,
+#: NMISC 4 = 0. **NMISC 2 · 3 은 HHT-α 의 t - α_f Δt 자리 값이다**(NMISC 2 = v - α_f Δt a,
+#: 1e-5 mm/s 안) — 그래서 감쇠 몫은 쓰지 않고 운동에서 셈한다(`_elements`). 열 0 만 쓴다.
+SPRING_ITEMS: tuple[tuple[str, int], ...] = (
+    ("smisc", 1),
+    ("smisc", 2),
+    ("nmisc", 1),
+    ("nmisc", 2),
+    ("nmisc", 3),
+    ("nmisc", 4),
+)
+#: 부싱(MPC184 General, 다 풂)의 탄성 힘 · 모멘트 — SMISC 43..48(실측 M-4c): 조인트
+#: Reference(base) 틀 성분, K x 상대 변위 · 회전(SMISC 31..36)이고 부호는 base 가 받는 쪽이다
+#: (Exudyn `ForceLocal` 과 같다). SMISC 1..6(구속력)은 0 이다(묶은 자유도가 없다). 감쇠 힘
+#: SMISC 49..54 는 운동에서 셈한 값과 0.1 % 안에서 같다 — 스프링과 같이 운동에서 셈한다.
+BUSHING_FIRST_SMISC = 43
+#: Bushing 워크시트의 회전 칸은 세션의 각 단위(도)로 받는다 — 2000 [N·mm/°] 이 TB,JOIN 에
+#: 114591.559 [N·mm/rad] 로 적혔다(실측). 그래서 rad 값에 이것을 곱해 넣는다.
+PER_DEGREE = math.pi / 180.0
+#: COMBIN14 의 IFORCE 부호 — 계약의 예하중 P(밀어냄 +)를 IFORCE = `SPRING_LOAD_SIGN` x P 로
+#: 준다(실측, ADR 0017 의 M-4c).
+SPRING_LOAD_SIGN = -1.0
+#: 투영한 처음 속도에서 0 으로 펴는 찌꺼기 — 가장 큰 성분에 견준 비(투영의 셈 찌꺼기
+#: 1e-14 rad/s 가 `ic` 줄에 남으면 입력 파일이 판마다 달라진다).
+PROJECTION_ZERO = 1e-12
 #: General 조인트의 회전 자유 → Mechanical `JointRotationDOFType` 이름.
 ROTATION_TYPES: dict[frozenset[int], str] = {
     frozenset(): "FixAll",
@@ -399,11 +473,17 @@ class BodyPlan:
     """주축 R(절점 → 전역), 행 우선 아홉."""
     angles_deg: Vec
     csv: str
+    velocity_mm_s: Vec = (0.0, 0.0, 0.0)
+    """처음 속도(무게중심, 전역) — 처음 속도 줄이 있으면 조인트에 맞게 투영한 값
+    (`project_velocities`), 없으면 0(정지에서 시작)."""
+    spin_rad_s: Vec = (0.0, 0.0, 0.0)
+    """처음 각속도(전역) — 투영이 낸 값(처음 속도 줄은 병진만 준다)."""
 
 
 @dataclass(frozen=True)
 class DriverPlan:
-    """회전 구동 하나 — 조인트의 Z 회전에 거는 Mechanical Joint Load(시간 표)."""
+    """구동 하나 — 조인트의 Z 회전(회전 구동) · z' 이동(미끄럼 구동)에 거는 Mechanical Joint
+    Load(시간 표)."""
 
     index: int
     name: str
@@ -411,16 +491,18 @@ class DriverPlan:
     kind: str
     condition: str
     """Mechanical `JointConditionType` 이름 — Rotation · RotationalVelocity ·
-    RotationalAcceleration."""
+    RotationalAcceleration · Displacement · Velocity · Acceleration."""
     unit: str
-    """표 값의 단위(Mechanical `Quantity` 꼴) — rad · rad sec^-1 · rad sec^-2."""
+    """표 값의 단위(Mechanical `Quantity` 꼴) — rad · rad sec^-1 · rad sec^-2 · mm ·
+    mm sec^-1 · mm sec^-2."""
     label: str
-    """입력 파일의 `dj,all,<이름표>,…` — rotz · omgz · dmgz."""
-    pick_dof: bool
-    """조인트에 풀린 자유도가 둘 이상(원통)이면 DOF 를 RotationZ 로 골라야 한다 — 고르지 않으면
-    Mechanical 이 `dj` 줄을 아예 쓰지 않는다(실측)."""
+    """입력 파일의 `dj,all,<이름표>,…` — rotz · omgz · dmgz, 미끄럼 조인트는 ux · velx · accx,
+    원통의 미끄럼 쪽은 uz · velz · accz(`DRIVE_AXES`)."""
+    dof: str | None
+    """고를 Mechanical `KinematicDOF`(원통은 RotationZ · ZDisplacement) — 풀린 자유도가 하나면
+    `None`(Mechanical 이 고른다)."""
     table: tuple[tuple[float, float], ...]
-    """(s, 값) — 덱의 배율 표 x 크기, 양 끝을 이었다(`driver_table`)."""
+    """(s, 값) — 덱의 배율 표 x 크기(세션 단위), 양 끝을 이었다(`driver_table`)."""
 
 
 @dataclass(frozen=True)
@@ -443,6 +525,58 @@ class LoadPlan:
 
 
 @dataclass(frozen=True)
+class SpringPlan:
+    """스프링-댐퍼 하나 — Mechanical Spring(COMBIN14, 세로). 두 끝은 원격 점(파트의 질량
+    절점에 강체로 이었다, 바닥 쪽은 `d,…,all`)이고 자리는 덱의 두 끝 점이다."""
+
+    index: int
+    """덱의 `force_elements` 차례 — 이력 `element.<i>.*` 의 번호."""
+    name: str
+    tag: str
+    """Mechanical 이름 · `SpringElementAPDLName` — 입력 파일의 「SEB_F1 = 요소 번호」 와 원격
+    점의 「Remote Point Used by "SEB_F1"」(한글 이름은 깨진다)."""
+    reference: str
+    """Mechanical 의 Reference 쪽 파트(바닥이면 `ground`) — 덱의 base. action 이 바닥이면
+    두 끝을 바꿔 바닥을 Reference 로 둔다(스프링은 두 끝이 대칭이다)."""
+    mobile: str
+    reference_mm: Vec
+    mobile_mm: Vec
+    stiffness: float
+    """N/mm(세션 단위)."""
+    damping: float
+    """N·s/mm."""
+    preload: str
+    """Mechanical `SpringPreloadType` — 강성이 있으면 Length(자유 길이 = L0 + P/k), 강성 없이
+    예하중만 있으면 Load, 둘 다 없으면 None."""
+    free_length_mm: float | None
+    """Length 일 때 COMBIN14 의 ILEN — 계약의 힘(당김 +) k(L - L0) - P 를 k(L - (L0 + P/k))
+    로 쓴다."""
+    load_n: float | None
+    """Load 일 때 COMBIN14 의 IFORCE — 부호는 `SPRING_LOAD_SIGN`(실측)."""
+    csv: str
+
+
+@dataclass(frozen=True)
+class BushingPlan:
+    """부싱 하나 — Mechanical Bushing 조인트(MPC184 General, 여섯 자유도 다 풀고 TB,JOIN 의
+    강성 · 감쇠). 틀은 덱의 부싱 좌표계이고 Reference(base) 쪽에 붙는다."""
+
+    index: int
+    name: str
+    tag: str
+    """`JointElementAPDLName` — 입력 파일의 「SEB_F1 = 요소 번호」."""
+    base: str
+    action: str
+    axes: tuple[Vec, Vec, Vec]
+    origin_mm: Vec
+    stiffness: tuple[float, ...]
+    """여섯 — N/mm 셋 · N·mm/rad 셋(TB,JOIN 의 대각, 세션 단위)."""
+    damping: tuple[float, ...]
+    """여섯 — N·s/mm 셋 · N·mm·s/rad 셋."""
+    csv: str
+
+
+@dataclass(frozen=True)
 class Plan:
     bodies: tuple[BodyPlan, ...]
     joints: tuple[JointPlan, ...]
@@ -450,15 +584,27 @@ class Plan:
     integration: Integration
     drivers: tuple[DriverPlan, ...] = ()
     loads: tuple[LoadPlan, ...] = ()
+    springs: tuple[SpringPlan, ...] = ()
+    bushings: tuple[BushingPlan, ...] = ()
+    projected: bool = False
+    """처음 속도를 투영했나(덱의 `initial.project`) — 바디의 처음 속도 · 각속도가 그 값이다."""
 
 
 def plan(deck: dict[str, Any]) -> Plan:
-    """덱 → 짓는 계획. 중복 구속이 있으면 풀 성분을 고른다(`releases`)."""
+    """덱 → 짓는 계획. 중복 구속이 있으면 풀 성분을 고른다(`releases`), 처음 속도 줄이 있으면
+    처음 속도를 조인트에 맞게 투영한다(`project_velocities`)."""
     free_of = releases(deck)
+    projected = bool((deck.get("initial") or {}).get("project"))
+    starts = project_velocities(deck) if projected else None
     bodies: list[BodyPlan] = []
     for index, body in enumerate(deck["bodies"]):
         moments, turn = principal(body["inertia"])
         center = tuple(float(one) * MM for one in body["center"])
+        if starts is not None:
+            speed, spin = starts[index]
+        else:  # 투영하지 않으면 준 값 그대로(Exudyn 과 같다 — 시험의 음성 대조만 쓴다)
+            speed = np.asarray(body.get("velocity") or [0.0] * 3, dtype=float)
+            spin = np.zeros(3)
         bodies.append(
             BodyPlan(
                 index=index,
@@ -474,23 +620,19 @@ def plan(deck: dict[str, Any]) -> Plan:
                 rotation=tuple(float(one) for one in turn.reshape(9)),
                 angles_deg=local_angles(turn),
                 csv=f"seb_b{index + 1}",
+                velocity_mm_s=_vec(speed * MM),
+                spin_rad_s=_vec(spin),
             )
         )
     joints: list[JointPlan] = []
     for index, joint in enumerate(deck["joints"]):
-        rows = [tuple(float(one) for one in row) for row in joint["axes"]]
-        axes: tuple[Vec, Vec, Vec] = (
-            (rows[0][0], rows[0][1], rows[0][2]),
-            (rows[1][0], rows[1][1], rows[1][2]),
-            (rows[2][0], rows[2][1], rows[2][2]),
-        )
+        axes = _axes(joint["axes"])
         released = free_of.get(joint["name"], ())
         free = set(NATURAL_FREE[joint["kind"]]) | set(released)
         mechanical = "General" if released else MECHANICAL_TYPES[joint["kind"]]
         frame, order = axes, IDENTITY_ORDER
         if mechanical == "Translational":
             frame, order = (axes[2], axes[0], axes[1]), SLIDE_ORDER
-        origin = tuple(float(one) * MM for one in joint["origin"])
         joints.append(
             JointPlan(
                 index=index,
@@ -501,7 +643,7 @@ def plan(deck: dict[str, Any]) -> Plan:
                 mechanical=mechanical,
                 tag=f"seb_j{index + 1}",
                 axes=frame,
-                origin_mm=(origin[0], origin[1], origin[2]),
+                origin_mm=_vec(np.asarray(joint["origin"], dtype=float) * MM),
                 order=order,
                 released=released,
                 free_translations=(0 in free, 1 in free, 2 in free),
@@ -512,10 +654,11 @@ def plan(deck: dict[str, Any]) -> Plan:
             )
         )
     end = float(deck["time"]["end"])
-    kinds = {one["name"]: one["kind"] for one in deck["joints"]}
+    types = {one.name: one.mechanical for one in joints}
     drivers = []
     for index, driver in enumerate(deck["drivers"]):
-        condition, unit, label = DRIVE_CONDITIONS[str(driver["kind"])]
+        condition, unit, head, _scale = DRIVE_CONDITIONS[str(driver["kind"])]
+        axis, dof = DRIVE_AXES[(types[driver["joint"]], deck_io.turns(driver))]
         drivers.append(
             DriverPlan(
                 index=index,
@@ -524,15 +667,14 @@ def plan(deck: dict[str, Any]) -> Plan:
                 kind=str(driver["kind"]),
                 condition=condition,
                 unit=unit,
-                label=label,
-                pick_dof=len(NATURAL_FREE[kinds[driver["joint"]]]) > 1,
+                label=f"{head}{axis}",
+                dof=dof,
                 table=tuple(driver_table(driver, end)),
             )
         )
     loads = []
     for index, load in enumerate(deck.get("body_loads") or []):
         stamps = load_table(load, end)
-        origin = tuple(float(one) * MM for one in load["origin"])
         loads.append(
             LoadPlan(
                 index=index,
@@ -540,10 +682,33 @@ def plan(deck: dict[str, Any]) -> Plan:
                 kind=load["kind"],
                 body=load["body"],
                 tag=f"SEB_L{index + 1}",
-                origin_mm=(origin[0], origin[1], origin[2]),
+                origin_mm=_vec(np.asarray(load["origin"], dtype=float) * MM),
                 times=tuple(time_s for time_s, _ in stamps),
                 values=tuple(vector for _, vector in stamps),
                 labels=LOAD_LABELS[load["kind"]],
+            )
+        )
+    springs: list[SpringPlan] = []
+    bushings: list[BushingPlan] = []
+    for index, element in enumerate(deck.get("force_elements") or []):
+        tag = f"seb_f{index + 1}"
+        if element["kind"] == "spring_damper":
+            springs.append(spring_plan(index, element, tag))
+            continue
+        stiffness = [*element["stiffness"], *element["rotational_stiffness"]]
+        damping = [*element["damping"], *element["rotational_damping"]]
+        bushings.append(
+            BushingPlan(
+                index=index,
+                name=element["name"],
+                tag=tag,
+                base=element["base"],
+                action=element["action"],
+                axes=_axes(element["axes"]),
+                origin_mm=_vec(np.asarray(element["origin"], dtype=float) * MM),
+                stiffness=_scaled(stiffness),
+                damping=_scaled(damping),
+                csv=tag,
             )
         )
     return Plan(
@@ -553,7 +718,89 @@ def plan(deck: dict[str, Any]) -> Plan:
         integration=integration(),
         drivers=tuple(drivers),
         loads=tuple(loads),
+        springs=tuple(springs),
+        bushings=tuple(bushings),
+        projected=projected,
     )
+
+
+def _scaled(values: list[float]) -> tuple[float, ...]:
+    """부싱 여섯 성분(덱 SI) → 세션 단위(`BUSHING_SCALES`)."""
+    return tuple(float(one) * scale for one, scale in zip(values, BUSHING_SCALES, strict=True))
+
+
+def _vec(values: Any) -> Vec:
+    """세 값 → `Vec`(`+ 0.0` 은 -0.0 을 0.0 으로 편다)."""
+    x, y, z = (float(one) + 0.0 for one in values)
+    return (x, y, z)
+
+
+def _axes(rows: list[list[float]]) -> tuple[Vec, Vec, Vec]:
+    return (_vec(rows[0]), _vec(rows[1]), _vec(rows[2]))
+
+
+def spring_plan(index: int, element: dict[str, Any], tag: str) -> SpringPlan:
+    """스프링 한 줄 → 짓는 계획. 계약의 힘(당김 +)은 k(L - L0) + c dL/dt - P 다(CompCore 에
+    청한 Q6). 강성이 있으면 예하중을 자유 길이에 넣는다(ILEN = L0 + P/k — 같은 힘이다). 강성이
+    없으면 예하중은 늘 같은 힘이라 IFORCE 로 준다(`SPRING_LOAD_SIGN`)."""
+    base = np.asarray(element["base_point"], dtype=float) * MM
+    action = np.asarray(element["action_point"], dtype=float) * MM
+    reference, mobile = str(element["base"]), str(element["action"])
+    if deck_io.is_ground(mobile):
+        reference, mobile, base, action = mobile, reference, action, base
+    stiffness = float(element["stiffness"]) / MM
+    preload = float(element.get("preload") or 0.0)
+    free = float(element["free_length"]) * MM
+    kind, length, load = "None", None, None
+    if stiffness > 0:
+        kind, length = "Length", free + preload / stiffness
+    elif preload:
+        kind, load = "Load", SPRING_LOAD_SIGN * preload
+    return SpringPlan(
+        index=index,
+        name=str(element["name"]),
+        tag=tag,
+        reference=reference,
+        mobile=mobile,
+        reference_mm=_vec(base),
+        mobile_mm=_vec(action),
+        stiffness=stiffness,
+        damping=float(element.get("damping") or 0.0) / MM,
+        preload=kind,
+        free_length_mm=length,
+        load_n=load,
+        csv=tag,
+    )
+
+
+def project_velocities(deck: dict[str, Any]) -> list[tuple[np.ndarray, np.ndarray]]:
+    """처음 속도를 **조인트에 맞게 투영**한다 — 바디마다 (무게중심 속도 m/s, 각속도 rad/s),
+    전역. Exudyn 의 `projectInitialVelocities` 와 같은 뜻이다(M-4 설계 1.3): 운동 에너지
+    ½ (x - x0)ᵀ M (x - x0) 가 가장 작고 조인트가 묶는 성분(구동 축 포함 — 구동은 정지에서
+    출발한다)의 상대 속도가 0 인 x. 속도 구속의 야코비안은 처음 자세의 평형 행렬의 전치다
+    (`checks.equilibrium` — 가상 일). Mechanical 에는 투영이 없어(준 속도 그대로 출발하면 첫
+    걸음들이 충격으로 맞춘다) 이 값을 처음 조건(`ic`)으로 넣는다."""
+    matrix, owners = mechanism_checks.equilibrium(deck)
+    count = len(deck["bodies"])
+    start = np.zeros(6 * count)
+    mass_matrix = np.zeros((6 * count, 6 * count))
+    for index, body in enumerate(deck["bodies"]):
+        ixx, iyy, izz, ixy, iyz, ixz = (float(one) for one in body["inertia"])
+        at = 6 * index
+        start[at : at + 3] = [float(one) for one in body.get("velocity") or [0.0] * 3]
+        mass_matrix[at : at + 3, at : at + 3] = float(body["mass"]) * np.eye(3)
+        mass_matrix[at + 3 : at + 6, at + 3 : at + 6] = np.array(
+            [[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]]
+        )
+    if owners:
+        jacobian = matrix.T
+        inverse = np.linalg.inv(mass_matrix)
+        system = jacobian @ inverse @ jacobian.T
+        push, *_ = np.linalg.lstsq(system, jacobian @ start, rcond=None)
+        start = start - inverse @ jacobian.T @ push
+    largest = float(np.max(np.abs(start))) if start.size else 0.0
+    start[np.abs(start) < PROJECTION_ZERO * largest] = 0.0
+    return [(start[6 * k : 6 * k + 3], start[6 * k + 3 : 6 * k + 6]) for k in range(count)]
 
 
 def _padded(table: list[list[float]] | None, end: float) -> list[tuple[float, float]]:
@@ -570,10 +817,11 @@ def _padded(table: list[list[float]] | None, end: float) -> list[tuple[float, fl
 
 
 def driver_table(driver: dict[str, Any], end: float) -> list[tuple[float, float]]:
-    """회전 구동의 표(s, rad · rad/s · rad/s²) — 덱의 배율 표 x 크기. 회전각은 처음 자세에서
-    잰 각이고(읽기가 f(0) = 0 을 지킨다) 각속도 · 각가속도는 MAPDL 이 정지에서 적분한다 —
-    덱의 `drive` 와 같은 뜻이다(CompCore 에 청한 Q3)."""
-    value = float(driver["value"])
+    """구동의 표(s, 값) — 덱의 배율 표 x 크기, 세션 단위(회전 rad · rad/s · rad/s², 미끄럼 mm ·
+    mm/s · mm/s²). 자리 구동(회전각 · 변위)은 처음 자세에서 잰 값이고(읽기가 f(0) = 0 을
+    지킨다) 속도 · 가속도 구동은 MAPDL 이 정지에서 적분한다 — 덱의 `drive` 와 같은 뜻이다
+    (CompCore 에 청한 Q3)."""
+    value = float(driver["value"]) * DRIVE_CONDITIONS[str(driver["kind"])][3]
     return [(t, value * f) for t, f in _padded(driver.get("table"), end)]
 
 
@@ -594,7 +842,7 @@ def load_table(load: dict[str, Any], end: float) -> list[tuple[float, Vec]]:
 _BODY_HEAD = re.compile(r"^/com,\*+\s*Elements for Body\s+(\d+)\s+'([^']*)'", re.I)
 _RIGID = "send body as a rigid body"
 _JOINT_HEAD = re.compile(r'^/com,\*+\s*Create Joint "', re.I)
-_JOINT_TAG = re.compile(r"^\s*(?:\*set,\s*)?(seb_j\d+)\s*[=,]\s*([0-9.]+)", re.I)
+_JOINT_TAG = re.compile(r"^\s*(?:\*set,\s*)?(seb_[jf]\d+)\s*[=,]\s*([0-9.]+)", re.I)
 _KEYOPT1 = re.compile(r"^\s*keyo,\s*_jid,\s*1,\s*(\d+)", re.I)
 _KEYOPT4 = re.compile(r"^\s*keyo,\s*_jid,\s*4,\s*(\d+)", re.I)
 _JOINT_TYPE = re.compile(r"^\s*\*set,\s*_jid\s*,\s*(\d+)", re.I)
@@ -607,7 +855,13 @@ _PICK_TYPE = re.compile(r"^\s*esel,\s*s,\s*type,\s*,\s*(\d+)\s*$", re.I)
 _DRIVE = re.compile(r"^\s*dj,\s*all,\s*([a-z]+)\s*,", re.I)
 _NODAL_LOAD = re.compile(r"^\s*f,\s*(\d+)\s*,\s*([a-z]+)\s*,", re.I)
 _FORMAT = re.compile(r"^\(\s*(\d+)i(\d+)\s*,\s*(\d+)e(\d+)\.(\d+)", re.I)
+_SPRING_HEAD = re.compile(r'^/com,\*+\s*Create Spring Connection "', re.I)
+_SPRING_TYPE = re.compile(r"^\s*\*set,\s*_sid\s*,\s*(\d+)", re.I)
+_TABLE_HEAD = re.compile(r"^\s*tb,\s*join\s*,[^,]*,[^,]*,[^,]*,\s*(stiff|damp)", re.I)
+_TABLE_DATA = re.compile(r"^\s*tbdata\s*,\s*(\d+)\s*,(.*)$", re.I)
+_INITIAL = re.compile(r"^\s*ic\s*,\s*(\d+)\s*,\s*([a-z]+)\s*,([^,]*),([^,]*)", re.I)
 END_MARK = "/wb,file,end"
+LOAD_MARK = "/wb,load,start"
 
 
 def _code(line: str) -> str:
@@ -659,6 +913,29 @@ class JointBlock:
     type_id: int | None = None
     """요소 종류 번호(`*set,_jid,<번호>`) — 구동의 `esel,s,type,,<번호>` 가 이것을 고른다."""
     keyopt4: int | None = None
+    stiffness: tuple[float, ...] | None = None
+    """`TB,JOIN,…,STIFF` 의 TBDATA 스물하나(6 x 6 대칭의 아래 세모, 열 차례) — 부싱."""
+    damping: tuple[float, ...] | None = None
+    """`TB,JOIN,…,DAMP` 의 스물하나."""
+
+
+@dataclass
+class SpringBlock:
+    """「Create Spring Connection」 덩이 — COMBIN14 하나."""
+
+    element: int
+    type_id: int | None
+    element_type: int | None
+    """`et,_sid,<번호>` 의 요소 번호(14)."""
+    keyopt3: int | None
+    real: tuple[float, ...]
+    """`r,_sid,…` — K · CV1(· CV2)."""
+    changed: dict[int, float]
+    """`rmod,_sid,<칸>,<값>` — 6 ILEN · 7 IFORCE."""
+    nodes: tuple[int, ...]
+    """`en,<요소>,<I>,<J>` — I 가 Reference 쪽, J 가 Mobile 쪽 끝(실측)."""
+    grounded: tuple[int, ...]
+    """바닥에 묶은 끝(`d,<절점>,all`)."""
 
 
 @dataclass
@@ -681,28 +958,37 @@ class InputDeck:
     rigid: dict[str, RigidBlock]
     joints: dict[str, JointBlock]
     end_line: int
-    remote: dict[str, RemoteBlock] = field(default_factory=dict)
-    """하중 이름(「Remote Point Used by "…"」) → 원격 점."""
+    remote: dict[str, list[RemoteBlock]] = field(default_factory=dict)
+    """하중 · 스프링 이름(「Remote Point Used by "…"」) → 원격 점(스프링은 끝마다 하나)."""
     drives: list[tuple[int | None, str]] = field(default_factory=list)
     """`dj,all,<이름표>` 마다 (그 앞 `esel,s,type,,<번호>` 의 번호, 이름표)."""
     nodal: list[tuple[int, str]] = field(default_factory=list)
     """`f,<절점>,<이름표>,…` 마다 (절점, 이름표)."""
+    springs: dict[str, SpringBlock] = field(default_factory=dict)
+    """스프링 꼬리표(「SEB_F1 = 요소 번호」) → COMBIN14 덩이."""
+    initial: list[tuple[int, str, float]] = field(default_factory=list)
+    """`ic,<절점>,<이름표>,<값>,<빠르기>` 마다 (절점, 이름표, 빠르기) — 처음 속도."""
+    load_line: int = -1
+    """`/wb,load,start` 줄 — 처음 속도(`ic`)를 이 뒤(PREP7)에 넣는다."""
 
 
 def read_input(raw: bytes) -> InputDeck:
-    """입력 파일(바이트) → 줄 · 질량 절점 · 강체 덩이 · 조인트 요소. **latin-1 로 읽는다**
-    — Mechanical 이 한글 이름을 OS 글자 판(cp949 등)으로 주석에 적어도 바이트가 그대로
-    돌아간다."""
+    """입력 파일(바이트) → 줄 · 질량 절점 · 강체 덩이 · 조인트 요소 · 스프링. **latin-1 로
+    읽는다** — Mechanical 이 한글 이름을 OS 글자 판(cp949 등)으로 주석에 적어도 바이트가
+    그대로 돌아간다."""
     lines = raw.decode("latin-1").splitlines(keepends=True)
     nodes: dict[int, NodeLine] = {}
     rigid: dict[str, RigidBlock] = {}
     elements: dict[int, JointBlock] = {}
+    coils: dict[int, SpringBlock] = {}
     tags: dict[str, int] = {}
-    remote: dict[str, RemoteBlock] = {}
+    remote: dict[str, list[RemoteBlock]] = {}
     drives: list[tuple[int | None, str]] = []
     nodal: list[tuple[int, str]] = []
+    initial: list[tuple[int, str, float]] = []
     picked: int | None = None
     end_line = -1
+    load_line = -1
     index = 0
     while index < len(lines):
         text = lines[index].rstrip("\r\n")
@@ -721,6 +1007,9 @@ def read_input(raw: bytes) -> InputDeck:
         if used:
             index = _read_remote(lines, index, used.group(1), remote)
             continue
+        if _SPRING_HEAD.match(text):
+            index = _read_spring(lines, index, coils, tags)
+            continue
         tag = _JOINT_TAG.match(text)
         if tag:
             tags[tag.group(1).lower()] = int(float(tag.group(2)))
@@ -735,12 +1024,25 @@ def read_input(raw: bytes) -> InputDeck:
         found = _NODAL_LOAD.match(code)
         if found:
             nodal.append((int(found.group(1)), found.group(2).lower()))
+        found = _INITIAL.match(code)
+        if found:
+            speed = found.group(4).strip()
+            initial.append(
+                (
+                    int(found.group(1)),
+                    found.group(2).lower(),
+                    _numbers(speed)[0] if speed else 0.0,
+                )
+            )
         if code.startswith(END_MARK):
             end_line = index
+        if code.startswith(LOAD_MARK) and load_line < 0:
+            load_line = index
         index += 1
     joints = {
         name: elements.get(number, JointBlock(element=number, keyopt=None, rdof=None))
         for name, number in tags.items()
+        if number not in coils
     }
     return InputDeck(
         lines=lines,
@@ -751,6 +1053,9 @@ def read_input(raw: bytes) -> InputDeck:
         remote=remote,
         drives=drives,
         nodal=nodal,
+        springs={name: coils[number] for name, number in tags.items() if number in coils},
+        initial=initial,
+        load_line=load_line,
     )
 
 
@@ -834,11 +1139,20 @@ def _read_joint(
     type_id: int | None = None
     rdof: tuple[int, ...] | None = None
     element: int | None = None
+    tables: dict[str, dict[int, float]] = {}
+    table: dict[int, float] | None = None
     at = index + 1
     while at < len(lines):
         text = lines[at].rstrip("\r\n")
         if text.lower().startswith("/com,***"):
             break
+        code = _code(text)
+        found = _TABLE_HEAD.match(code)
+        if found:
+            table = tables.setdefault(found.group(1).lower(), {})
+        found = _TABLE_DATA.match(code)
+        if found and table is not None:
+            table[int(found.group(1))] = _numbers(found.group(2))[0]
         found = _KEYOPT1.match(text)
         if found:
             keyopt = int(found.group(1))
@@ -860,13 +1174,73 @@ def _read_joint(
         at += 1
     if element is not None:
         elements[element] = JointBlock(
-            element=element, keyopt=keyopt, rdof=rdof, type_id=type_id, keyopt4=keyopt4
+            element=element,
+            keyopt=keyopt,
+            rdof=rdof,
+            type_id=type_id,
+            keyopt4=keyopt4,
+            stiffness=_triangle(tables.get("stiff")),
+            damping=_triangle(tables.get("damp")),
+        )
+    return at
+
+
+def _triangle(table: dict[int, float] | None) -> tuple[float, ...] | None:
+    """TBDATA 칸 번호 → 값 — 스물하나(없는 칸은 0)."""
+    if table is None:
+        return None
+    return tuple(table.get(k, 0.0) for k in range(1, TRIANGLE + 1))
+
+
+def _read_spring(
+    lines: list[str], index: int, coils: dict[int, SpringBlock], tags: dict[str, int]
+) -> int:
+    """「Create Spring Connection」 덩이 — 바닥에 묶은 끝(`d,<절점>,all`), 요소 종류 ·
+    KEYOPT(3) · 실상수 · `rmod`, 요소(`en,<요소>,<I>,<J>`), 꼬리표."""
+    found: dict[str, Any] = {"grounded": [], "changed": {}}
+    at = index + 1
+    while at < len(lines):
+        text = lines[at].rstrip("\r\n")
+        if text.lower().startswith("/com,***"):
+            break
+        code = _code(text)
+        parts = [one.strip() for one in code.split(",")]
+        match = _SPRING_TYPE.match(code)
+        if match:
+            found["type_id"] = int(match.group(1))
+        elif code.startswith("et,") and len(parts) >= 3:
+            found["element_type"] = int(float(parts[2]))
+        elif code.startswith("keyo,") and len(parts) >= 4 and parts[2] == "3":
+            found["keyopt3"] = int(float(parts[3]))
+        elif code.startswith("r,") and len(parts) >= 3:
+            found["real"] = tuple(_numbers(",".join(parts[2:])))
+        elif code.startswith("rmod,") and len(parts) >= 4:
+            found["changed"][int(float(parts[2]))] = _numbers(parts[3])[0]
+        elif code.startswith("d,") and len(parts) >= 3 and parts[2] == "all":
+            found["grounded"].append(int(float(parts[1])))
+        elif code.startswith("en,") and len(parts) >= 4 and "element" not in found:
+            found["element"] = int(float(parts[1]))
+            found["nodes"] = tuple(int(float(one)) for one in parts[2:] if one)
+        tag = _JOINT_TAG.match(text)
+        if tag:
+            tags[tag.group(1).lower()] = int(float(tag.group(2)))
+        at += 1
+    if "element" in found:
+        coils[found["element"]] = SpringBlock(
+            element=found["element"],
+            type_id=found.get("type_id"),
+            element_type=found.get("element_type"),
+            keyopt3=found.get("keyopt3"),
+            real=found.get("real", ()),
+            changed=found["changed"],
+            nodes=found["nodes"],
+            grounded=tuple(found["grounded"]),
         )
     return at
 
 
 def _read_remote(
-    lines: list[str], index: int, name: str, remote: dict[str, RemoteBlock]
+    lines: list[str], index: int, name: str, remote: dict[str, list[RemoteBlock]]
 ) -> int:
     """「Remote Point Used by "<이름>"」 덩이 — 파일럿 절점(`*set,_npilot,<번호>`), 그것을 잇는
     질량 절점(`en,<요소>,<질량>,<파일럿>`), 돌렸나(`nrot,<파일럿>`)."""
@@ -892,7 +1266,9 @@ def _read_remote(
                 rotated = True
         at += 1
     if pilot is not None:
-        remote[name] = RemoteBlock(pilot=pilot, mass_node=mass_node, rotated=rotated)
+        remote.setdefault(name, []).append(
+            RemoteBlock(pilot=pilot, mass_node=mass_node, rotated=rotated)
+        )
     return at
 
 
@@ -944,6 +1320,9 @@ def check_input(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> None:
             )
     problems += _check_drives(found, drawn)
     problems += _check_loads(found, drawn)
+    problems += _check_springs(found, drawn)
+    problems += _check_bushings(found, drawn)
+    problems += _check_initial(found, drawn)
     plan_time = deck["time"]
     codes = [_code(line) for line in found.lines]
     steps = [one for one in codes if one.startswith("deltim,")]
@@ -1007,10 +1386,11 @@ def _check_loads(found: InputDeck, drawn: Plan) -> list[str]:
     problems: list[str] = []
     bodies = {body.name: body.tag for body in drawn.bodies}
     for load in drawn.loads:
-        block = found.remote.get(load.tag)
-        if block is None:
+        blocks = found.remote.get(load.tag) or []
+        if len(blocks) != 1:
             problems.append(f"하중 「{load.name}」({load.tag})의 원격 점이 없습니다")
             continue
+        block = blocks[0]
         rigid = found.rigid.get(bodies[load.body])
         if rigid is None or block.mass_node != rigid.node:
             problems.append(
@@ -1034,9 +1414,156 @@ def _check_loads(found: InputDeck, drawn: Plan) -> list[str]:
     return problems
 
 
+def _check_springs(found: InputDeck, drawn: Plan) -> list[str]:
+    """스프링마다 COMBIN14(세로) 하나 — 강성 · 감쇠 · 예하중(ILEN · IFORCE)이 계획 값이고,
+    두 끝 절점이 계획한 자리에서 그 파트의 질량 절점에 원격 점으로 이어졌다(바닥 쪽은
+    `d,…,all`)."""
+    problems: list[str] = []
+    bodies = {body.name: body.tag for body in drawn.bodies}
+    for spring in drawn.springs:
+        block = found.springs.get(spring.tag)
+        what = f"스프링 「{spring.name}」"
+        if block is None:
+            problems.append(f"{what}({spring.tag})의 요소가 없습니다")
+            continue
+        if block.element_type != 14 or block.keyopt3 != 0:
+            problems.append(
+                f"{what} 가 세로 COMBIN14 가 아닙니다(요소 {block.element_type},"
+                f" KEYOPT(3) {block.keyopt3})"
+            )
+        real = [*block.real, 0.0, 0.0][:2]
+        if not (_same(real[0], spring.stiffness) and _same(real[1], spring.damping)):
+            problems.append(
+                f"{what} 의 강성 · 감쇠가 다릅니다(입력 파일 {real}, 지은 것"
+                f" {spring.stiffness:.6g} · {spring.damping:.6g})"
+            )
+        wanted: dict[int, float] = {}
+        if spring.free_length_mm is not None:
+            wanted[6] = spring.free_length_mm
+        if spring.load_n is not None:
+            wanted[7] = spring.load_n
+        if set(block.changed) != set(wanted) or not all(
+            _same(block.changed[k], value) for k, value in wanted.items()
+        ):
+            problems.append(
+                f"{what} 의 예하중이 다릅니다(입력 파일 rmod {block.changed}, 지은 것"
+                f" {wanted})"
+            )
+        if len(block.nodes) != 2:
+            problems.append(f"{what} 의 끝 절점이 둘이 아닙니다({block.nodes})")
+            continue
+        ends = (
+            (spring.reference, spring.reference_mm, block.nodes[0]),
+            (spring.mobile, spring.mobile_mm, block.nodes[1]),
+        )
+        pilots = {one.pilot: one for one in found.remote.get(spring.tag.upper()) or []}
+        for part, spot, node in ends:
+            line = found.nodes.get(node)
+            size = max(1.0, math.sqrt(sum(one * one for one in spot)))
+            if line is None or math.dist(line.xyz, spot) > 1e-6 * size:
+                problems.append(
+                    f"{what} 의 끝 자리가 다릅니다(절점 {node}"
+                    f" {line.xyz if line else None}, 지은 것 {spot})"
+                )
+            if deck_io.is_ground(part):
+                if node not in block.grounded:
+                    problems.append(f"{what} 의 바닥 쪽 끝(절점 {node})이 묶이지 않았습니다")
+                continue
+            rigid = found.rigid.get(bodies[part])
+            pilot = pilots.get(node)
+            if rigid is None or pilot is None or pilot.mass_node != rigid.node:
+                problems.append(
+                    f"{what} 의 끝(절점 {node})이 파트 「{part}」 의 질량 절점에 이어지지"
+                    " 않았습니다"
+                )
+    return problems
+
+
+def _check_bushings(found: InputDeck, drawn: Plan) -> list[str]:
+    """부싱마다 MPC184 General(여섯 자유도 다 풂) 하나 — TB,JOIN 의 강성 · 감쇠가 계획의 대각
+    (N/mm · N·mm/rad, 세션 단위)이고 나머지 칸은 0 이다. 회전 칸은 워크시트에 도 단위로
+    넣어 Mechanical 이 rad 로 바꿔 쓴다(실측) — 여기서 rad 값을 견준다."""
+    problems: list[str] = []
+    for bushing in drawn.bushings:
+        block = found.joints.get(bushing.tag)
+        what = f"부싱 「{bushing.name}」"
+        if block is None:
+            problems.append(f"{what}({bushing.tag})의 요소가 없습니다")
+            continue
+        if block.keyopt != KEYOPT["General"] or block.rdof:
+            problems.append(
+                f"{what} 가 다 푼 General 이 아닙니다(KEYOPT(1) {block.keyopt}, 묶은 자유도"
+                f" {block.rdof})"
+            )
+        for label, table, wanted in (
+            ("강성", block.stiffness, bushing.stiffness),
+            ("감쇠", block.damping, bushing.damping),
+        ):
+            expected = _diagonal(wanted)
+            if table is None or not all(
+                _same(got, value) for got, value in zip(table, expected, strict=True)
+            ):
+                problems.append(
+                    f"{what} 의 {label}(TB,JOIN)이 다릅니다(입력 파일 {table}, 지은 것"
+                    f" {expected})"
+                )
+    return problems
+
+
+def _check_initial(found: InputDeck, drawn: Plan) -> list[str]:
+    """처음 속도(`ic`) — 있으면 우리가 넣는 줄(`initial_conditions`)과 하나하나 같아야 한다.
+    Mechanical 이 쓴 입력 파일에는 없다(고치기가 넣는다) — 그래서 다 없거나 다 같아야 한다."""
+    if not found.initial:
+        return []
+    wanted = initial_conditions(drawn, found)
+    got = {(node, label): speed for node, label, speed in found.initial}
+    if (
+        len(got) != len(found.initial)
+        or set(got) != set(wanted)
+        or not all(_same(got[key], value) for key, value in wanted.items())
+    ):
+        return [f"처음 속도(ic)가 지은 것과 다릅니다(입력 파일 {found.initial})"]
+    return []
+
+
+def _same(got: float, wanted: float) -> bool:
+    """값 견주기 — 상대 1e-9(입력 파일은 열다섯 자리를 쓴다), 0 둘레는 절대 1e-12."""
+    return abs(got - wanted) <= max(1e-9 * abs(wanted), 1e-12)
+
+
+def _diagonal(values: tuple[float, ...]) -> tuple[float, ...]:
+    """대각 여섯 → TB,JOIN 의 스물하나(아래 세모, 열 차례)."""
+    out: list[float] = []
+    for column in range(6):
+        out += [values[column]] + [0.0] * (5 - column)
+    return tuple(out)
+
+
+def initial_conditions(drawn: Plan, found: InputDeck) -> dict[tuple[int, str], float]:
+    """처음 속도 줄 — (질량 절점, 이름표) → 빠르기(mm/s · rad/s, **절점 좌표계** 성분). 질량
+    절점은 주축으로 돌려 두었다(`nrot`) — `ic` 는 절점 좌표계라(Mechanical 의 Velocity 도
+    전역 값을 돌려 썼다, 실측) 전역 값을 Rᵀ 로 돌린다. MASS21 의 회전 자유도도 `ic,…,rotz` 로
+    각속도를 받는다(실측 M-4c — 처음속도진자의 θ_max · 주기가 손셈 0.1 % 안). 모든 바디가
+    정지에서 출발하면 비어 있다."""
+    if not any(any(body.velocity_mm_s) or any(body.spin_rad_s) for body in drawn.bodies):
+        return {}
+    out: dict[tuple[int, str], float] = {}
+    for body in drawn.bodies:
+        node = found.rigid[body.tag].node
+        turn = np.asarray(body.rotation, dtype=float).reshape(3, 3)
+        speed = turn.T @ np.asarray(body.velocity_mm_s, dtype=float)
+        spin = turn.T @ np.asarray(body.spin_rad_s, dtype=float)
+        for axis, value in zip(("ux", "uy", "uz"), speed, strict=True):
+            out[(node, axis)] = float(value) + 0.0
+        for axis, value in zip(("rotx", "roty", "rotz"), spin, strict=True):
+            out[(node, axis)] = float(value) + 0.0
+    return out
+
+
 def patch(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> bytes:
-    """질량 · 관성 · 무게중심을 점 파일 값으로, 시간 간격을 덱 값 그대로, 끝에 시간 이력
-    내보내기(POST26)를 붙인 입력 파일(바이트)."""
+    """질량 · 관성 · 무게중심을 점 파일 값으로, 시간 간격을 덱 값 그대로, 처음 속도를 투영한
+    값으로(`initial_conditions` — 하중 덩이 첫머리, PREP7), 끝에 시간 이력 내보내기(POST26)를
+    붙인 입력 파일(바이트)."""
     lines = list(found.lines)
 
     def put(at: int, text: str) -> None:
@@ -1075,11 +1602,27 @@ def patch(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> bytes:
     exports = post26(drawn, found)
     ending = lines[found.end_line][len(lines[found.end_line].rstrip("\r\n")) :] or "\n"
     lines.insert(found.end_line + 1, "".join(one + ending for one in exports.splitlines()))
+    starts = initial_conditions(drawn, found)
+    if starts:
+        if found.load_line < 0:
+            raise StageFailure(
+                "internal",
+                f"입력 파일에 하중 덩이({LOAD_MARK})가 없어 처음 속도를 넣지 못합니다.",
+            )
+        said = [
+            "! SimEngBay multibody: initial velocities (projected, nodal components)",
+            *(
+                f"ic,{node},{label},,{speed:.15g}"
+                for (node, label), speed in sorted(starts.items())
+            ),
+        ]
+        lines.insert(found.load_line + 1, "".join(one + ending for one in said))
     return "".join(lines).encode("latin-1")
 
 
 def post26(drawn: Plan, found: InputDeck) -> str:
-    """풀이 끝에 붙이는 **시간 이력 내보내기** — 조인트마다 SMISC 1..6, 파트마다 질량 절점의
+    """풀이 끝에 붙이는 **시간 이력 내보내기** — 조인트마다 SMISC 1..6, 스프링마다
+    `SPRING_ITEMS`, 부싱마다 탄성 힘 SMISC 43..48(`BUSHING_FIRST_SMISC`), 파트마다 질량 절점의
     U · ROT / V · OMG / A · DMG(절점 좌표계). 묶음마다 변수 2..7 을 다시 정의하고 `STORE,NEW`
     로 새로 읽어 `*VWRITE` 로 CSV 를 쓴다(묶음 수에 끝이 없다). ASCII 만 쓴다."""
     out = [
@@ -1098,6 +1641,30 @@ def post26(drawn: Plan, found: InputDeck) -> str:
                 joint.csv,
                 [
                     f"esol,{k + 2},{element},,smisc,{k + 1},J{joint.index + 1}S{k + 1}"
+                    for k in range(6)
+                ],
+            )
+        )
+    for spring in drawn.springs:
+        element = found.springs[spring.tag].element
+        groups.append(
+            (
+                spring.csv,
+                [
+                    f"esol,{k + 2},{element},,{item},{number},"
+                    f"F{spring.index + 1}{item[0]}{number}"
+                    for k, (item, number) in enumerate(SPRING_ITEMS)
+                ],
+            )
+        )
+    for bushing in drawn.bushings:
+        element = found.joints[bushing.tag].element
+        groups.append(
+            (
+                bushing.csv,
+                [
+                    f"esol,{k + 2},{element},,smisc,{BUSHING_FIRST_SMISC + k},"
+                    f"F{bushing.index + 1}S{BUSHING_FIRST_SMISC + k}"
                     for k in range(6)
                 ],
             )
@@ -1228,6 +1795,9 @@ def map_record(
                 "rotation": list(body.rotation),
                 "angles_deg": list(body.angles_deg),
                 "csv": body.csv,
+                # 처음 속도(투영한 값, 전역 mm/s · rad/s) — 0 s 줄의 속도다.
+                "velocity_mm_s": list(body.velocity_mm_s),
+                "spin_rad_s": list(body.spin_rad_s),
             }
             for body in drawn.bodies
         ],
@@ -1244,6 +1814,27 @@ def map_record(
             }
             for joint in drawn.joints
         ],
+        "springs": [
+            {
+                "name": spring.name,
+                "index": spring.index,
+                "tag": spring.tag,
+                "element": found.springs[spring.tag].element,
+                "csv": spring.csv,
+            }
+            for spring in drawn.springs
+        ],
+        "bushings": [
+            {
+                "name": bushing.name,
+                "index": bushing.index,
+                "tag": bushing.tag,
+                "element": found.joints[bushing.tag].element,
+                "csv": bushing.csv,
+            }
+            for bushing in drawn.bushings
+        ],
+        "projected": drawn.projected,
         "released": released_names(drawn.released),
         "integration": asdict(drawn.integration),
         "mass_check": mass_rows,
@@ -1433,17 +2024,134 @@ def read_csv(path: Path) -> np.ndarray:
     return data
 
 
+def attached(
+    deck: dict[str, Any], out: dict[str, Any], name: str, point: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    """파트에 붙은 점(처음 자리 `point`, m)의 (자리, 속도) (M, 3) — 바닥이면 제자리 · 0."""
+    count = len(out["time"])
+    spot = np.asarray(point, dtype=float)
+    if deck_io.is_ground(name):
+        return np.broadcast_to(spot, (count, 3)).copy(), np.zeros((count, 3))
+    index = next(k for k, one in enumerate(deck["bodies"]) if one["name"] == name)
+    turn = out[f"body.{index}.rotation"].reshape(-1, 3, 3)
+    lever = turn @ (spot - np.asarray(deck["bodies"][index]["center"], dtype=float))
+    place = out[f"body.{index}.position"] + lever
+    speed = out[f"body.{index}.velocity"] + np.cross(
+        out[f"body.{index}.angular_velocity"], lever
+    )
+    return place, speed
+
+
+def _frame_of(deck: dict[str, Any], out: dict[str, Any], name: str, axes: Any) -> np.ndarray:
+    """파트에 붙은 틀(처음 축 `axes` — 행이 x · y · z)의 (M, 3, 3), 열이 축(전역 성분)."""
+    frame = np.asarray(axes, dtype=float).T
+    count = len(out["time"])
+    if deck_io.is_ground(name):
+        return np.broadcast_to(frame, (count, 3, 3)).copy()
+    index = next(k for k, one in enumerate(deck["bodies"]) if one["name"] == name)
+    turned: np.ndarray = out[f"body.{index}.rotation"].reshape(-1, 3, 3) @ frame
+    return turned
+
+
+def _spin_of(deck: dict[str, Any], out: dict[str, Any], name: str) -> np.ndarray:
+    if deck_io.is_ground(name):
+        return np.zeros((len(out["time"]), 3))
+    index = next(k for k, one in enumerate(deck["bodies"]) if one["name"] == name)
+    spin: np.ndarray = out[f"body.{index}.angular_velocity"]
+    return spin
+
+
+def rotation_vector(turns: np.ndarray) -> np.ndarray:
+    """회전 행렬 (M, 3, 3) → 회전 벡터(축 x 각, rad) (M, 3) — `rodrigues` 의 거꾸로(각 < π)."""
+    trace = np.clip((np.trace(turns, axis1=1, axis2=2) - 1.0) / 2.0, -1.0, 1.0)
+    angle = np.arccos(trace)
+    skew = np.stack(
+        [
+            turns[:, 2, 1] - turns[:, 1, 2],
+            turns[:, 0, 2] - turns[:, 2, 0],
+            turns[:, 1, 0] - turns[:, 0, 1],
+        ],
+        axis=1,
+    )
+    sine = np.sin(angle)
+    scale = np.where(sine > 1e-12, angle / np.where(sine > 1e-12, sine, 1.0), 1.0) / 2.0
+    out: np.ndarray = skew * scale[:, None]
+    return out
+
+
+def _elements(
+    deck: dict[str, Any], saved: dict[str, Any], out: dict[str, Any], table: Any
+) -> None:
+    """힘 요소의 이력(`element.<i>.*` — 일률 점검 · 알림만 읽는다, `histories` 머리말). 0 s 의
+    힘은 모른다(MAPDL 이 풀지 않았다, NaN). 힘 = **MAPDL 의 탄성 힘 + 운동에서 셈한 감쇠 힘**
+    이다 — MAPDL 이 내는 감쇠 힘은 HHT-α 의 t - α_f Δt 자리 값이라(`SPRING_ITEMS`) 출력
+    시각의 계약 값(Q6 · U1)을 운동에서 셈한다(실측 M-4c: 스프링 일률 0.55 % → 0.12 %).
+
+    - 스프링: 당김(+) = COMBIN14 SMISC 1(k(L - ILEN)) + c dL/dt. 길이 · 두 끝의 차 · 상대
+      속도는 두 끝 점(파트에 붙은 점)의 운동에서 셈한다.
+    - 부싱: 힘 · 모멘트(base 가 받는 쪽, 부싱 틀 성분) = MPC184 SMISC 43..48(K x 상대 변위 ·
+      회전, `BUSHING_FIRST_SMISC`) + 객관 감쇠 — 병진은 base 틀에서 본 변형 빠르기
+      Δv - ω0 x Δp(U1), 회전은 상대 각속도. `.velocity` 는 두 점의 상대 속도 A0ᵀ(v1 - v0)
+      (Exudyn 의 `VelocityLocal` 과 같은 뜻) — 힘과 곱하면 부싱이 바디에 하는 일률이 된다
+      (`checks.supplied`)."""
+    elements = deck.get("force_elements") or []
+    unknown = np.full(1, np.nan)
+    for record in saved.get("springs") or []:
+        index = int(record["index"])
+        element = elements[index]
+        start, start_speed = attached(deck, out, element["base"], element["base_point"])
+        end, end_speed = attached(deck, out, element["action"], element["action_point"])
+        apart, speed = end - start, end_speed - start_speed
+        length = np.linalg.norm(apart, axis=1)
+        rate = np.einsum("ij,ij->i", apart, speed) / length
+        elastic = np.concatenate([unknown, table(record["csv"])[:, 0]])
+        key = f"element.{index}"
+        out[f"{key}.force"] = elastic + float(element.get("damping") or 0.0) * rate
+        out[f"{key}.displacement"] = apart
+        out[f"{key}.length"] = length
+        out[f"{key}.velocity"] = speed
+    for record in saved.get("bushings") or []:
+        index = int(record["index"])
+        element = elements[index]
+        origin = element["origin"]
+        base_at, base_speed = attached(deck, out, element["base"], origin)
+        act_at, act_speed = attached(deck, out, element["action"], origin)
+        frame = _frame_of(deck, out, element["base"], element["axes"])
+        act_frame = _frame_of(deck, out, element["action"], element["axes"])
+        base_spin = _spin_of(deck, out, element["base"])
+        gap = act_at - base_at
+        local = np.transpose(frame, (0, 2, 1))
+        objective = np.einsum(
+            "nij,nj->ni", local, act_speed - base_speed - np.cross(base_spin, gap)
+        )
+        turning = np.einsum(
+            "nij,nj->ni", local, _spin_of(deck, out, element["action"]) - base_spin
+        )
+        elastic = np.vstack([np.full((1, 6), np.nan), table(record["csv"])])
+        damping = np.asarray([*element["damping"], *element["rotational_damping"]], float)
+        key = f"element.{index}"
+        out[f"{key}.force"] = elastic[:, 0:3] + damping[0:3] * objective
+        out[f"{key}.moment"] = elastic[:, 3:6] / MM + damping[3:6] * turning
+        out[f"{key}.displacement"] = np.einsum("nij,nj->ni", local, gap)
+        out[f"{key}.velocity"] = np.einsum("nij,nj->ni", local, act_speed - base_speed)
+        out[f"{key}.rotation"] = rotation_vector(local @ act_frame)
+        out[f"{key}.angular_velocity"] = turning
+
+
 def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> dict[str, Any]:
     """POST26 CSV → Exudyn 과 같은 꼴의 이력(`histories` 머리말, SI · 우리 부호 · 전역).
 
     - 0 s 줄은 풀이에 없다(`OUTRES,…,-N` 은 첫 걸음 뒤 N 점): 자리 · 회전은 처음 자리, 속도 ·
-      각속도는 0(정지에서 시작), 가속도 · 각가속도 · 반력 · 구동 토크는 모른다(NaN).
+      각속도는 처음 속도(`ic` 로 넣은 값 — 없으면 0, 정지에서 시작), 가속도 · 각가속도 ·
+      반력 · 구동 토크 · 힘 요소의 힘은 모른다(NaN).
     - 바디: 절점 좌표계(주축 R) 성분 → 전역(R @ 값), mm → m. 회전 = Rodrigues(R @ ROT).
     - 조인트: 우리 성분 k = -SMISC[`order[k]`], 모멘트 N·mm → N·m. 모멘트는 MPC184 가 잰
       **action 쪽 점**(조인트 원점이 action 에 붙어 움직인 자리) 둘레 그대로다 — 계약의 점이다
       (M-4a, Q1). M-5 는 base 쪽 점으로 옮겼다(그때 Exudyn 이 그 점이었다).
-      구동이 걸린 회전 · 원통 조인트는 Z 모멘트가 구동 토크다 — 구동 이력으로 옮기고
-      반력에서는 0 으로 둔다(Exudyn 과 같다).
+      구동이 정하는 성분은 구동 이력으로 옮기고 반력에서는 0 으로 둔다(Exudyn 과 같다) —
+      회전 구동은 Z 모멘트(-SMISC 6), 미끄럼 구동은 z' 힘(미끄럼 조인트는 Mechanical X 라
+      -SMISC 1, 원통은 -SMISC 3 — 실측 M-4c).
+    - 힘 요소(`element.<i>.*`)는 `_elements`.
     - 바디 하중(`load.<i>.vector`)은 건 값 그대로 — 전역에 고정한 벡터 x 배율(0 s 도 안다).
     - 바디 운동 이력의 자리(좌표계 원점 r): p = c + R r0, v = v_c + ω x r,
       a = a_c + α x r + ω x (ω x r)."""
@@ -1464,21 +2172,23 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
         return data[:, 1:]
 
     unknown = np.full((1, 3), np.nan)
-    still = np.zeros((1, 3))
     out: dict[str, Any] = {"time": every}
     for index, body in enumerate(deck["bodies"]):
         record = saved["bodies"][index]
         turn = np.asarray(record["rotation"], dtype=float).reshape(3, 3)
         center = np.asarray(body["center"], dtype=float)
         moved, speed, push = (table(f"{record['csv']}{one}") for one in ("u", "v", "a"))
+        # 0 s 의 속도 — `ic` 로 넣은 처음 속도(전역, 투영한 값), 없으면 0(정지에서 시작).
+        start = np.asarray(record.get("velocity_mm_s") or [0.0] * 3, dtype=float) / MM
+        spin = np.asarray(record.get("spin_rad_s") or [0.0] * 3, dtype=float)
         out[f"body.{index}.position"] = np.vstack(
             [center, center + moved[:, 0:3] @ turn.T / MM]
         )
         out[f"body.{index}.rotation"] = np.vstack(
             [np.eye(3).reshape(1, 9), rodrigues(moved[:, 3:6] @ turn.T).reshape(-1, 9)]
         )
-        out[f"body.{index}.velocity"] = np.vstack([still, speed[:, 0:3] @ turn.T / MM])
-        out[f"body.{index}.angular_velocity"] = np.vstack([still, speed[:, 3:6] @ turn.T])
+        out[f"body.{index}.velocity"] = np.vstack([start, speed[:, 0:3] @ turn.T / MM])
+        out[f"body.{index}.angular_velocity"] = np.vstack([spin, speed[:, 3:6] @ turn.T])
         out[f"body.{index}.acceleration"] = np.vstack([unknown, push[:, 0:3] @ turn.T / MM])
         out[f"body.{index}.angular_acceleration"] = np.vstack([unknown, push[:, 3:6] @ turn.T])
     for index, joint in enumerate(deck["joints"]):
@@ -1487,14 +2197,16 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
         ours = -smisc[:, list(record["order"])]
         force = np.vstack([unknown, ours[:, 0:3]])
         moment = np.vstack([unknown, ours[:, 3:6] / MM])
-        # Mechanical 대조는 회전 구동(회전각 · 각속도 · 각가속도)만 받는다(`read.ANSYS_GROUPS`)
-        # — 구동 토크는 그 조인트의 Z 모멘트다.
+        # 구동 토크는 그 조인트의 Z 모멘트, 구동 힘은 z' 힘이다(미끄럼 조인트는 SMISC 1 —
+        # `SLIDE_ORDER`, 원통은 SMISC 3). 반력의 그 성분은 0 으로 둔다(Exudyn 과 같다).
         for driver in deck_io.drivers_of(deck, joint):
             number = deck_io.driver_index(deck, driver["name"])
-            out[f"driver.{number}.effort"] = moment[:, 2].copy()
-            moment[:, 2] = 0.0
+            held = moment if deck_io.turns(driver) else force
+            out[f"driver.{number}.effort"] = held[:, 2].copy()
+            held[:, 2] = 0.0
         out[f"joint.{index}.force"] = force
         out[f"joint.{index}.moment"] = moment
+    _elements(deck, saved, out, table)
     # 바디 하중은 우리가 건 그대로다(전역에 고정한 벡터 x 배율 — 일률 점검이 읽는다).
     for index, load in enumerate(deck.get("body_loads") or []):
         vector = np.asarray(load["vector"], dtype=float)

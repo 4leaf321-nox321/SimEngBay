@@ -1,31 +1,35 @@
-"""다물체 동역학을 **Ansys Mechanical 로 대조하는 시험**(ADR 0017 의 M-5 · M-4b). 기본으로는
-안 돈다.
+"""다물체 동역학을 **Ansys Mechanical 로 대조하는 시험**(ADR 0017 의 M-5 · M-4b · M-4c).
+기본으로는 안 돈다.
 
     ANSYS_TEST_EXECUTOR=windows-bridge \\
       ANSYS_TEST_PYTHON=/mnt/c/simengbay/venv/Scripts/python.exe \\
       ANSYS_TEST_WORK_DIR=/mnt/c/simengbay/pytest \\
       .venv/bin/python -m pytest -m ansys tests/ansys/test_multibody_ansys.py
 
-CompCore v0.37.0 의 픽스처 셋(「동역학_*」)과 나머지 칸 열 여섯(④ ⑤ ⑥ ⑦ ⑪ ⑫ — M-4b)을 솔버
-`ansys` 로 네 단계 그대로 풀고(모델링 · 솔브는 Windows 의 Mechanical · MAPDL, 추출은 Exudyn 과
-같은 `extract.py`) 두 잣대로 본다.
+CompCore v0.37.0 의 픽스처 셋(「동역학_*」)과 나머지 칸 열 전부(④ ~ ⑬ — M-4b 의 ④ ⑤ ⑥ ⑦ ⑪ ⑫,
+M-4c 의 ⑥ 「구동 둘」 · ⑧ · ⑨ · ⑩ · ⑬)를 솔버 `ansys` 로 네 단계 그대로 풀고(모델링 · 솔브는
+Windows 의 Mechanical · MAPDL, 추출은 Exudyn 과 같은 `extract.py`) 두 잣대로 본다. 파트끼리
+이은 고정 · 원통 · 구면은 부싱 픽스처의 부싱을 조인트로 바꿔 푼다.
 
 - **손셈**(`tests/fixtures/doe/README-조건픽스처.md`, `tests/multibody/test_exudyn.py` ·
   `test_mechanism_items.py` 와 같은 판정): 진자 주기 1 %, 크랭크 피스톤 자리 0.1 % · 모터 토크
-  되풀이 1 % · 일률 1 %, 회전체 반력 1 %, 나머지 칸 열은 `measure_*` 그대로 1 %.
+  되풀이 1 % · 일률 1 %, 회전체 반력 1 %, 나머지 칸 열은 `measure_*` 그대로 1 % — ⑩ 의 구동
+  토크만 MAPDL 의 HHT-α 가 정속 회전에 남기는 몫(`_hht_drag`)에 1 % 로 견준다.
 - **Exudyn**: 같은 덱(`mechanism.json`)을 Exudyn 으로 풀어 이력 곡선이 5 % 안이다(가장 큰
   |Exudyn| 에 견줌 — 0 인 곡선은 기구 크기의 바닥에 견준다, `curve_gaps`). 하나로 정해지지 않는
   반력 성분(중복 구속)과 출발 · 구동 표의 꺾인 점 뒤 40 걸음은 뺀다 — 두 적분기가 계단
   가속도에 서로 다르게 출렁이는 구간이다(탐색 9장). 0 s 줄은 MAPDL 이 풀지 않아(반력 ·
   가속도 모름, null) 빠진다. 자리 구동은 꺾인 점 뒤 150 걸음(`POSITION_CURVE_STEPS`), 가속도
-  구동은 처음 60 걸음을 뺀다.
+  구동은 처음 60 걸음을 뺀다. 가속도의 바닥에는 중력의 크기를 둔다(M-4c — 등속 피스톤).
 
 **실측**(2026-12-18, 2025 R2 Student): 진자 주기 +0.0176 % · +0.0178 %, 크랭크 피스톤
 6.2e-5 % · 토크 되풀이 0.0001 %, 회전체 M 0.076 % · F 0.0025 %. Exudyn 대비 가장 큰 차이는
 진자 1.77 %(각가속도 — HHT-α 의 진폭 감쇠, 주기당 약 0.3 %, 3 s 에 0.9 · 1.4 %), 크랭크
 0.47 %, 회전체 0.54 %. M-4b 의 나머지 칸은 손셈과 0.16 % 안(원통 낙하 0.155 %), Exudyn 과
-2.95 % 안(바디외력 — 진폭 감쇠)이다. 숫자 · 음성 대조는 ADR 0017 의 「M-4b」. 한 점이 짓기 약
-1 분 · 풀기 1~3.5 분(Windows 디스크)이다. 라이선스가 하나라 xdist 로 돌리지 않는다.
+2.95 % 안(바디외력 — 진폭 감쇠)이다. M-4c 의 다섯은 손셈과 0.87 % 안(⑨ 의 x(t) — MAPDL 은
+처음 가속도를 0 으로 두고 출발한다), Exudyn 과 3.75 % 안(⑨ 의 가속도 — 같은 까닭)이다. 숫자 ·
+음성 대조는 ADR 0017 의 「M-4b」 · 「M-4c」. 한 점이 짓기 약 1 분 · 풀기 1~3.5 분(Windows
+디스크)이고 서른넷이 한 시간 남짓이다. 라이선스가 하나라 xdist 로 돌리지 않는다.
 Exudyn(1.14.6)이 없으면 까닭을 적고 건너뛴다 — 대조가 이 시험의 뜻이다.
 """
 
@@ -108,7 +112,15 @@ def _folder(made: Path) -> Path:
     return target
 
 
-def _solve(workdir: Path, folder: str, point: int, view: dict[str, Any]) -> Solved:
+def _solve(
+    workdir: Path,
+    folder: str,
+    point: int,
+    view: dict[str, Any],
+    edit: Callable[[Path], None] | None = None,
+) -> Solved:
+    """네 단계를 그대로 돌린다 — `edit` 은 모델링이 쓴 입력 파일을 풀기 전에 고친다(음성
+    대조만 쓴다)."""
     shutil.copy(DOE / folder / "points" / f"p{point:04d}.step", workdir / "input.step")
     (workdir / TOPOLOGY_NAME).write_text(
         json.dumps(view, ensure_ascii=False), encoding="utf-8"
@@ -120,6 +132,8 @@ def _solve(workdir: Path, folder: str, point: int, view: dict[str, Any]) -> Solv
     for stage in STAGES:
         done = runner.run(StageContext(stage=stage, spec=SPEC, workdir=workdir))
         summaries[stage] = done.summary
+        if stage == "modeling" and edit is not None:
+            edit(workdir)
     return Solved(workdir, summaries)
 
 
@@ -130,7 +144,8 @@ _EXUDYN: dict[tuple[str, int], dict[str, Any]] = {}
 @pytest.fixture(scope="module")
 def solved(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Solved]:
     """픽스처 점 하나를 Mechanical 로 한 번만 푼다 — 판정 여럿이 같은 풀이를 읽는다. 케이스가
-    여럿인 점은 `case` 로 사슬 하나를 고르고, `change` 는 음성 대조(틀리게 읽은 점 파일)다."""
+    여럿인 점은 `case` 로 사슬 하나를 고르고, `change` 는 음성 대조(틀리게 읽은 점 파일),
+    `edit` 은 음성 대조(모델링이 쓴 입력 파일을 풀기 전에 고친다)다."""
 
     def get(
         folder: str,
@@ -138,6 +153,7 @@ def solved(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Solved]:
         *,
         case: str | None = None,
         change: Callable[[dict[str, Any]], None] | None = None,
+        edit: Callable[[Path], None] | None = None,
         tag: str = "",
     ) -> Solved:
         key = (folder, point, case, tag)
@@ -146,7 +162,7 @@ def solved(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Solved]:
             if change is not None:
                 change(view)
             made = tmp_path_factory.mktemp(f"mbm-{folder}-p{point}{tag}")
-            _SOLVED[key] = _solve(_folder(made), folder, point, view)
+            _SOLVED[key] = _solve(_folder(made), folder, point, view, edit)
         return _SOLVED[key]
 
     return get
@@ -195,6 +211,10 @@ def _sizes(deck: dict[str, Any], theirs: dict[str, Any], keep: np.ndarray) -> di
       2.2e-19 N·m)이고 반력 힘 · 무게중심 가속도는 CAD 의 무게중심이 축에서 3.2e-19 m 벗어난
       몫(1e-17 N · 6e-17 m/s² — 토크를 기울이면 Mechanical 4e-17 N 대 Exudyn 5e-18 N) —
       모멘트 ≥ 걸린 토크, 힘 ≥ 모멘트 / L, 병진 ≥ 각 x L.
+    - 자리 구동으로 등속으로 미는 피스톤(M-4c)은 가속도가 0 이라 두 솔버 다 셈 찌꺼기
+      (Exudyn 3.2e-9 · Mechanical 1.1e-10 m/s²)다 — 중력이 걸린 기구의 가속도 크기는 g 다
+      (구동 힘이 무게를 받는다): 가속도 ≥ |g|. 바닥만 올리므로 앞선 판정의 차이는 줄기만
+      한다.
     """
     sizes: dict[str, float] = {}
     for key, values in theirs.items():
@@ -208,6 +228,10 @@ def _sizes(deck: dict[str, Any], theirs: dict[str, Any], keep: np.ndarray) -> di
         size = float(np.linalg.norm(load["vector"])) * peak
         for kind in ("moment", "effort") if load["kind"] == "torque" else ("force",):
             sizes[kind] = max(sizes.get(kind, 0.0), size)
+    gravity = (deck.get("gravity") or {}).get("vector") or [0.0, 0.0, 0.0]
+    sizes["acceleration"] = max(
+        sizes.get("acceleration", 0.0), float(np.linalg.norm(np.asarray(gravity, dtype=float)))
+    )
     length = _length(deck)
     if length <= 0:
         return sizes
@@ -315,15 +339,25 @@ def _common(done: Solved) -> None:
     assert echo["ALPHAF"] == pytest.approx(plan.alpha_f, abs=1e-4)
     assert echo["ALPHAM"] == pytest.approx(0.0, abs=1e-9)
     assert meta["mass_checked"] is True
-    # 0 s 줄: 자리 · 속도는 처음 상태, 반력 · 가속도는 모름(null).
+    # 0 s 줄: 자리 · 속도는 처음 상태(처음 속도가 있는 파트는 넣은 값 — 따로 본다), 반력 ·
+    # 가속도는 모름(null). 구동이 걸린 반력 성분은 늘 0 이다(값은 구동 이력에, Exudyn 과 같다).
+    moving = {one["name"] for one in done.deck["bodies"] if any(one.get("velocity") or [])}
     for history in result["histories"]:
         if history["type"] == "joint_reaction":
-            assert all(history["force"][axis][0] is None for axis in "xyz")
+            driven = set(history.get("driven_by") or {})
+            for part in ("force", "moment"):
+                for axis in "xyz":
+                    first = history[part][axis][0]
+                    if f"{part}.{axis}" in driven:
+                        assert first == 0.0
+                    else:
+                        assert first is None
         elif history["type"] == "driver_effort":
             assert history["value"][0] is None
         else:
             assert all(history["displacement"][axis][0] == 0.0 for axis in "xyz")
-            assert all(history["velocity"][axis][0] == 0.0 for axis in "xyz")
+            if history["body"] not in moving:
+                assert all(history["velocity"][axis][0] == 0.0 for axis in "xyz")
             assert all(history["acceleration"][axis][0] is None for axis in "xyz")
     assert result["checks"]["constraint_residual"]["angle_rad"] < 1e-6
 
@@ -641,4 +675,288 @@ def test_고리_속_고정은_releases_규칙으로_풀어_짓고_Mechanical_이
     assert float(np.max(np.abs(done.arrays["joint.0.force"][1:]))) < 1e-12 * size
     moved = done.arrays["body.0.position"] - done.arrays["body.0.position"][0]
     assert float(np.max(np.abs(moved))) < 1e-9
+    _assert_close_to_exudyn(done)
+
+
+# --- M-4c: 나머지 칸(미끄럼 구동 셋 · 구동 둘, 스프링-댐퍼 · 부싱, 처음 속도) ------------
+#
+# 손셈 판정은 M-4b 처럼 `measure_*` 그대로다(README, 1 %). 꺾인 점 뒤 0.1 s 와 가속도 구동의
+# 처음 60 걸음은 README 대로 뺀다.
+
+
+@pytest.mark.parametrize("case", ["가속도", "속도", "변위"])
+def test_미끄럼_구동_셋을_Mechanical_로_풀면_힘이_m_a_더하기_g_다(
+    solved: Callable[..., Solved], case: str
+) -> None:
+    """⑧ — 미끄럼 구동은 Joint Load 「Acceleration · Velocity · Displacement」(`dj,all,accx` ·
+    `velx` · `ux` — 미끄럼 조인트의 축은 Mechanical 의 X = 우리 z')다. 구동 힘은 -SMISC 1
+    (내보내기 힘 단위 N — Q8)이고 부호 · 크기가 손셈이다. 속도 · 가속도 구동은 정지에서
+    출발한다(Q3 — `deck.drive` 와 같다, 실측)."""
+    done = solved("동역학_연직피스톤", case=case)
+    _common(done)
+    run = _run(done)
+    _within(items.measure_piston(run, case))
+    reaction = run.history("joint_reaction", "미끄럼")
+    assert reaction["driven_by"] == {"force.z": "구동"}
+    push = run.history("driver_effort", "구동")
+    assert (push["quantity"], push["unit"], push["undetermined"]) == ("force", "N", False)
+    checks = done.result["checks"]
+    assert (checks["dof"], checks["redundant"], checks["released"]) == (0, 0, [])
+    assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_원통에_구동_둘을_Mechanical_로_걸면_토크_힘_반력이_손셈과_1퍼센트_안이다(
+    solved: Callable[..., Solved],
+) -> None:
+    """⑥ 「구동 둘」 — 원통 하나에 회전(각속도 `omgz`, DOF RotationZ)과 미끄럼(속도 `velz`,
+    DOF ZDisplacement)을 따로 건다. 원통은 DOF 를 고르지 않으면 `dj` 줄을 쓰지 않는다(실측).
+    돌림 토크는 -SMISC 6, 올림 힘은 -SMISC 3(원통의 미끄럼 축은 Mechanical 의 Z)이다."""
+    done = solved("동역학_원통구동둘", case="구동 둘")
+    _common(done)
+    run = _run(done)
+    _within(items.measure_two_drivers(run))
+    reaction = run.history("joint_reaction", "원통")
+    assert reaction["driven_by"] == {"moment.z": "돌림", "force.z": "올림"}
+    assert not any(reaction["force"]["z"]) and not any(reaction["moment"]["z"])
+    push = run.history("driver_effort", "올림")
+    assert (push["quantity"], push["unit"]) == ("force", "N")
+    assert run.history("driver_effort", "돌림")["quantity"] == "torque"
+    checks = done.result["checks"]
+    assert (checks["dof"], checks["redundant"], checks["released"]) == (0, 0, [])
+    assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_스프링_예하중을_Mechanical_로_풀면_처음부터_밀고_정적_길이가_45_mm_다(
+    solved: Callable[..., Solved],
+) -> None:
+    """⑨ — COMBIN14(KEYOPT(3) 0) 하나, 두 끝은 파트에 이은 원격 점이다. 예하중은 Preload
+    「Length」 로 준다: COMBIN14 의 탄성 힘은 k(L - ILEN)(당김 +, 실측)이라 ILEN = L0 + P/k 면
+    정적 길이가 L0 + P/k = 45 mm 다(Q6 — 부호가 거꾸로면 35 mm, 아래 음성 대조). 힘 이력은
+    SMISC 1 + c dL/dt(운동에서 잰 빠르기 — COMBIN14 의 NMISC 2 는 HHT-α 의 α_f 자리
+    빠르기다). x(t) 는 0.87 % 로 1 % 에 가깝다 — MAPDL 은 처음 가속도를 0 으로 두고 출발해 첫
+    걸음에 (1 - gamma)Δt a0 만큼 빠르기를 잃는다(0.001 s 에 24.69 대 Exudyn 30.6 mm/s)."""
+    done = solved("동역학_스프링예하중")
+    _common(done)
+    _within(items.measure_spring(_run(done)))
+    assert done.deck["force_elements"][0]["free_length"] == pytest.approx(0.04)
+    assert done.result["warnings"] == []
+    assert done.result["checks"]["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_스프링_예하중을_당김으로_읽으면_Mechanical_도_35_mm_로_간다(
+    solved: Callable[..., Solved],
+) -> None:
+    """**음성 대조(Q6)** — 예하중을 당김 +(Exudyn · COMBIN14 의 힘 부호)로 읽은 점 파일(-2 N)
+    이면 ILEN = L0 - P/k 라 두 끝을 당겨 35 mm 로 간다 — 판정이 부호를 가른다."""
+
+    def pulled(view: dict[str, Any]) -> None:
+        for row in view["conditions"]["force_elements"]:
+            row["preload"] = -row["preload"]
+
+    run = _run(solved("동역학_스프링예하중", change=pulled, tag="-pulled"))
+    moved = items._moved(run.history("body_motion", "블록"))[:, 0]
+    assert 40.0 + float(moved[-1]) == pytest.approx(35.0, abs=0.05)
+    assert items.measure_spring(run)["정적 길이 45 mm"] > items.LIMIT
+
+
+def test_강성_없는_스프링의_예하중은_Mechanical_에서도_두_끝을_밀어낸다(
+    solved: Callable[..., Solved],
+) -> None:
+    """k = 0 이면 자유 길이로 예하중을 줄 수 없어 Preload 「Load」 로 준다 — COMBIN14 의
+    IFORCE 는 당김 + 라 IFORCE = -P(`ansys_map.SPRING_LOAD_SIGN`, 실측). 감쇠만 남은 블록은
+    x(t) = (P/c)(t - τ(1 - e^(-t/τ))), τ = m/c 로 밀려난다(실측 0.5 s 에 194.898 대 손셈
+    194.976 mm — 처음 가속도 0 으로 출발한 몫 (1 - gamma)Δt a0 τ = 0.078 mm)."""
+
+    def loose(view: dict[str, Any]) -> None:
+        for row in view["conditions"]["force_elements"]:
+            row["stiffness"] = 0.0
+
+    done = solved("동역학_스프링예하중", change=loose, tag="-load")
+    run = _run(done)
+    element = done.deck["force_elements"][0]
+    push, damping = float(element["preload"]), float(element["damping"])
+    late = float(done.deck["bodies"][0]["mass"]) / damping
+    t = run.time
+    hand = push / damping * (t - late * (1 - np.exp(-t / late))) * 1000.0
+    moved = items._moved(run.history("body_motion", "블록"))[:, 0]
+    assert items._error(moved, hand, float(hand[-1])) < items.LIMIT
+    assert done.result["checks"]["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def _hht_drag(done: Solved) -> float:
+    """정속으로 도는 기구에 HHT-α 가 남기는 구동 토크(N·mm) — 평형을 걸음 안의 α_f 자리에서
+    세워 원심력 m ω² r 이 α_f Δt ω 만큼 뒤진 쪽을 향한다: τ = α_f Δt ω³ Σ m r²(r 은 파트
+    무게중심과 구동 조인트 축 사이, 정속 구간의 풀이 평균)."""
+    deck = done.deck
+    driver = deck["drivers"][0]
+    joint = next(one for one in deck["joints"] if one["name"] == driver["joint"])
+    origin = np.asarray(joint["origin"], dtype=float)
+    axis = np.asarray(joint["axes"][2], dtype=float)
+    time = np.asarray(done.arrays["time"], dtype=float)
+    steady = time >= 1.0
+    spin = deck_io.drive(driver, float(time[-1]))[1]
+    total = 0.0
+    for index, body in enumerate(deck["bodies"]):
+        place = np.asarray(done.arrays[f"body.{index}.position"], dtype=float)[steady] - origin
+        across = place - np.outer(place @ axis, axis)
+        total += float(body["mass"]) * float(np.mean(np.einsum("ij,ij->i", across, across)))
+    step = float(deck["time"]["step"])
+    return ansys_map.integration().alpha_f * step * spin**3 * total * 1000.0
+
+
+def test_도는_팔_위의_부싱을_Mechanical_로_풀면_원심력만큼_늘고_접선으로_끌리지_않는다(
+    solved: Callable[..., Solved],
+) -> None:
+    """⑩ — 부싱은 다 푼 General(MPC184, `secjoint,rdof`)에 TB,JOIN 의 STIFF · DAMP(21 아래
+    삼각, 회전 성분은 도 당 — 실측)로 짓는다. 행렬은 base 를 따라 도는 부싱 틀에서 걸리고
+    감쇠는 객관이다(사용자 결정 U1 — 정속에서 Mechanical 의 감쇠 힘 SMISC 49 · 50 이 7.9e-6 ·
+    3.1e-9 N, 내장 감쇠라면 0.00886 N). 힘 이력은 탄성 SMISC 43..48 + 운동에서 셈한 감쇠다.
+
+    구동 토크는 README 의 문턱(내장 감쇠가 남기는 0.0036 N·mm 의 1/100)에 견주지 못한다 —
+    정속으로 도는 기구는 HHT-α 때문에 α_f Δt ω³ Σ m r² = 0.0313 N·mm 를 진다(`_hht_drag`,
+    M-4b 의 기운 토크와 같은 몫). 그 값에 1 % 로 견준다 — 내장 감쇠의 0.0036 N·mm 가 얹히면
+    11.5 % 다."""
+    done = solved("동역학_부싱")
+    _common(done)
+    found = items.measure_bushing(_run(done))
+    assert found["반지름 늘음"] < items.LIMIT, found
+    assert found["접선 늘음(mm)"] < items.BUILTIN_LAG / 100, found
+    drag = _hht_drag(done)
+    assert abs(found["구동 토크(N·mm)"] / drag - 1) * 100 < items.LIMIT, (found, drag)
+    assert done.result["warnings"] == []
+    assert done.result["checks"]["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_처음_속도를_Mechanical_에_투영해_넣으면_손셈_진폭과_주기로_흔들린다(
+    solved: Callable[..., Solved],
+) -> None:
+    """⑬ — Mechanical 에는 처음 속도의 투영이 없다. Exudyn 과 같은 투영(운동 에너지가 가장
+    작은 쪽, `ansys_map.project_velocities`)을 질량 절점의 `ic`(UX..UZ mm/s · ROTX..ROTZ
+    rad/s, 절점 좌표계)로 하중 덩이 첫머리에 넣는다. 0 s 줄의 ω* · 빠르기는 넣은 값이고
+    반력은 모름(null)이다."""
+    done = solved("동역학_처음속도진자")
+    _common(done)
+    _within(items.measure_initial(_run(done)), ("θ_max", "주기"))
+    motion = done.history("body_motion")
+    assert abs(motion["angular_velocity"]["z"][0] / 3.92445 - 1) * 100 < items.LIMIT
+    assert abs(motion["velocity"]["x"][0] / 357.696 - 1) * 100 < items.LIMIT
+    assert done.history("joint_reaction")["force"]["y"][0] is None
+    assert done.meta["initial_velocities_projected"] is True
+    checks = done.result["checks"]
+    assert checks["initial_velocity"] == {"projected": True, "changed": ["막대"]}
+    assert any(
+        one.startswith("처음 속도가 조인트와 맞지 않아") for one in done.result["warnings"]
+    )
+    assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def _unprojected(workdir: Path) -> None:
+    """모델링이 쓴 처음 속도(`ic`)를 투영하지 않은 준 값으로 바꾼다 — 바디의 처음 속도(전역)를
+    절점 좌표계로 돌리고 각속도는 0(Mechanical 의 Initial Velocity 「Velocity」 가 쓰는 꼴)."""
+    deck = deck_io.load(workdir)
+    saved = ansys_map.load_map(workdir)
+    wanted: dict[tuple[int, str], float] = {}
+    for body, record in zip(deck["bodies"], saved["bodies"], strict=True):
+        turn = np.asarray(record["rotation"], dtype=float).reshape(3, 3)
+        given = np.asarray(body.get("velocity") or [0.0] * 3, dtype=float) * 1000.0
+        values = [*(turn.T @ given), 0.0, 0.0, 0.0]
+        for label, value in zip(
+            ("ux", "uy", "uz", "rotx", "roty", "rotz"), values, strict=True
+        ):
+            wanted[(int(record["node"]), label)] = float(value)
+    dat = workdir / "model.dat"
+    # 바이트로 읽고 쓴다 — 글 모드는 Mechanical 이 쓴 줄 끝(CRLF)을 바꾼다.
+    lines = dat.read_bytes().decode("latin-1").splitlines(keepends=True)
+    changed = 0
+    for index, line in enumerate(lines):
+        parts = line.strip().split(",")
+        if parts[0].lower() != "ic" or len(parts) < 3:
+            continue
+        key = (int(parts[1]), parts[2].lower())
+        ending = line[len(line.rstrip("\r\n")) :]
+        lines[index] = f"ic,{parts[1]},{parts[2]},,{wanted[key]:.15g}{ending}"
+        changed += 1
+    assert changed == len(wanted), changed
+    dat.write_bytes("".join(lines).encode("latin-1"))
+
+
+def test_처음_속도를_투영하지_않고_넣으면_Mechanical_도_첫_걸음들의_반력이_튄다(
+    solved: Callable[..., Solved],
+) -> None:
+    """**음성 대조** — 모델링이 쓴 `ic` 를 준 속도 그대로(+X 500 mm/s, 각속도 0)로 바꿔 풀면 첫
+    걸음들이 그것을 충격으로 없앤다: 피벗 반력이 0.05 s 안에 무게의 100 배쯤(실측 376 N)으로
+    튀고 각속도가 출렁인다(6.65 · 2.54 · 4.49 rad/s). 투영해 넣으면 3.5 N 이다. 0.1 s 뒤는 두
+    풀이가 같다 — 충격이 하는 일도 같은 질량 계량의 투영이다."""
+    raw = _run(solved("동역학_처음속도진자", edit=_unprojected, tag="-raw"))
+    projected = _run(solved("동역학_처음속도진자"))
+    first = raw.time <= 0.05
+    weight = 3.47583
+
+    def peak(run: items.Run) -> float:
+        force = items._vector(run.history("joint_reaction", "피벗")["force"])
+        return float(np.max(np.linalg.norm(force[first], axis=1)))
+
+    assert peak(raw) > 10 * weight
+    assert peak(projected) < 1.1 * weight
+    spin = items._vector(raw.history("body_motion", "막대")["angular_velocity"])[:, 2]
+    assert float(np.max(np.abs(spin[first] - 3.92445))) > 0.1 * 3.92445
+    assert items.measure_initial(raw)["θ_max"] < items.LIMIT
+
+
+# --- 파트끼리 이은 조인트(M-4b 의 열린 것) -------------------------------------------------
+
+
+@pytest.mark.parametrize(("kind", "dof"), [("fixed", 0), ("cylindrical", 2), ("spherical", 3)])
+def test_파트끼리_이은_조인트를_Mechanical_로_풀면_도는_팔의_틀에서_원심력을_받는다(
+    solved: Callable[..., Solved], kind: str, dof: int
+) -> None:
+    """파트끼리 이은 고정 · 원통 · 구면 — 나머지 칸 열의 조인트는 모두 바닥에 잇는다(M-4b 의
+    열린 것). 부싱 픽스처의 부싱을 같은 자리 · 같은 틀의 조인트(base 팔 → action 추)로 바꾼다.
+    팔이 8 rad/s 로 돌면(0.5 s 까지 올림) 추를 붙든 조인트의 반력은 base(팔) 틀 성분으로
+    x' = -m ω² R(안쪽으로 당김)이고 나머지는 0 이다 — 추의 무게중심이 조인트 점 위라 모멘트도
+    0 이다. 출발 표가 꺾인 0.5 s 뒤 0.1 s 까지는 손셈과 견주지 않는다."""
+
+    def joined(view: dict[str, Any]) -> None:
+        conditions = view["conditions"]
+        (element,) = conditions["force_elements"]
+        conditions["force_elements"] = []
+        conditions["joints"].append(
+            {
+                "name": "잇기",
+                "type": kind,
+                "base": element["base"],
+                "action": element["action"],
+                "cs": element["cs"],
+            }
+        )
+        conditions["histories"].append(
+            {"type": "joint_reaction", "joint": "잇기", "driver": "", "body": "", "at": ""}
+        )
+
+    done = solved("동역학_부싱", change=joined, tag=f"-{kind}")
+    _common(done)
+    checks = done.result["checks"]
+    assert (checks["dof"], checks["redundant"], checks["released"]) == (dof, 0, [])
+    deck = done.deck
+    assert [one["kind"] for one in deck["joints"]] == ["revolute", kind]
+    bob = next(one for one in deck["bodies"] if one["name"] == "추")
+    center = np.asarray(bob["center"], dtype=float)
+    arm = float(np.hypot(center[0], center[1]))  # 회전축은 원점을 지나는 Z
+    spin = deck_io.drive(deck["drivers"][0], float(deck["time"]["end"]))[1]
+    pull = float(bob["mass"]) * spin**2 * arm
+    time = np.asarray(done.arrays["time"], dtype=float)
+    steady = time >= 0.6
+    force = np.asarray(done.arrays["joint.1.force"], dtype=float)[steady]
+    moment = np.asarray(done.arrays["joint.1.moment"], dtype=float)[steady]
+    assert items._error(force, [-pull, 0.0, 0.0], pull) < items.LIMIT, force
+    reaction = done.history("joint_reaction")
+    assert reaction["force"]["x"][-1] == pytest.approx(force[-1, 0], rel=1e-5)
+    assert float(np.max(np.abs(moment))) < items.LIMIT / 100 * pull * arm, moment
+    assert checks["power_balance_pct"] < items.LIMIT
     _assert_close_to_exudyn(done)

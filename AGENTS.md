@@ -158,12 +158,12 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   솔버 `exudyn`(칸이 없으면 이것)으로 따로 간다(ADR 0017, `app/core/multibody/`) — 구조 해석 넷의 모델링 ·
   추출은 `StructuralSpec` 만 받는다. **레시피 · 솔버 짝은 `core/spec.py` 의 `choices_of` 가 정본이다** — 안
   맞는 짝(다물체를 CalculiX 로 · 구조 해석을 Exudyn 으로)은 만들기 전에 까닭으로 막는다(SIMULATIONS-0047).
-  다물체를 Ansys 로 거는 것은 Mechanical 대조다(ADR 0017 의 M-5 — Ansys 워커가 집는다). 대조는 조인트
-  다섯 · 회전 구동 셋 · 바디 외력 · 외부 토크까지 받고(M-4b) 미끄럼 구동 · 힘 요소 · 처음 속도를 쓴 케이스는
-  만들기 전에 막는다(`multibody.beyond`, SIMULATIONS-0030 — M-4a). DOE 는 그 사슬만
-  까닭을 달아 건너뛰고, 화면이 구조 해석의 스펙을 보내도 다물체 사슬은 그 레시피가 받는 솔버로 좁힌다 —
-  **고른 솔버는 고른 레시피 갈래의 것이라** 구조 해석으로 고른 Ansys 가 다물체 사슬을 Mechanical 대조로 바꾸지
-  않는다(`services._doe_cases`, 사슬이 적은 대상 솔버는 그대로).
+  다물체를 Ansys 로 거는 것은 Mechanical 대조다(ADR 0017 의 M-5 — Ansys 워커가 집는다). 대조도 M-4c 부터
+  계약 전부를 받는다(M-4b 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부 토크, M-4c 미끄럼 구동 · 힘 요소 · 처음
+  속도). 솔버가 받지 않는 종류를 쓴 케이스는 만들기 전에 막는 길(`multibody.beyond`, SIMULATIONS-0030 — M-4a)은
+  그대로다 — DOE 는 그 사슬만 까닭을 달아 건너뛰고, 화면이 구조 해석의 스펙을 보내도 다물체 사슬은 그 레시피가
+  받는 솔버로 좁힌다 — **고른 솔버는 고른 레시피 갈래의 것이라** 구조 해석으로 고른 Ansys 가 다물체 사슬을
+  Mechanical 대조로 바꾸지 않는다(`services._doe_cases`, 사슬이 적은 대상 솔버는 그대로).
 - **gmsh · CalculiX 는 `import` 하지 않는다 — `subprocess` 로만 부른다.** 둘 다 GPL 이라 같은
   프로세스에 올리면 한 프로그램이 되고, 그러면 사외 납품 때 우리 코드까지 걸린다. 사내 사용만
   하는 지금은 의무가 없지만, **그때 아무것도 안 고치려면** 경계가 파일(`.geo` · `.msh` ·
@@ -588,20 +588,25 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   ρ∞ = 0.8 코드 상수. 조건은 `app/core/multibody/read.py` 가 읽고(구조 조건 읽기와 섞지 않는다), Exudyn 은 계약
   전부를 받는다(M-4a — 조인트 다섯 · 구동 여섯 · 스프링 · 부싱 · 바디 외력 · 외부 토크 · 처음 속도). 모르는 칸 ·
   종류, 파트가 없거나 조인트도 힘 요소도 없는 기구, 0 s 에 0 이 아닌 자리 구동은 까닭과 함께 막는다. **받는
-  종류는 솔버마다다** — `read.py` 의 `GROUPS`(exudyn) · `ANSYS_GROUPS`(Mechanical 대조, M-4b), `SOLVERS` 가 잇고
-  `beyond` 가 그 솔버가 못 받는 줄을 낸다. 덱은 판 2(`simengbay.mechanism/2`). **미리 보기는 그 종류로 편다** —
-  모달로 펴면 조인트가 사라진 「구속 없는 강체」 로 보인다(`services._preview_recipe`). 결과의 틀 · 시각은
+  종류는 솔버마다다** — `read.py` 의 `GROUPS`(exudyn) · `ANSYS_GROUPS`(Mechanical 대조 — M-4c 부터 둘이 같다),
+  `SOLVERS` 가 잇고 `beyond` 가 그 솔버가 못 받는 줄을 낸다(Mechanical 대조는 종류와 따로 action 이 바닥인 조인트 ·
+  부싱도 — `GROUND_BASE_ONLY`). 덱은 판 2(`simengbay.mechanism/2`). **미리 보기는
+  그 종류로 편다** — 모달로 펴면 조인트가 사라진 「구속 없는 강체」 로 보인다(`services._preview_recipe`). 결과의 틀 · 시각은
   CompCore ADR 0014 의 12. **네 단계**: 모델링이 점 파일을 솔버 중립 덱 `mechanism.json`(SI)으로 펴고 Exudyn
   으로 한 번 조립해 자유도 · 중복 구속을 요약에 적는다 → 솔브가 `histories.npz` 를 남긴다 → 추출이 `result.json`
   과 점검(자유도 · 중복 구속 · 걸음 · 일률 균형 — 1 % 넘으면 경고 · 구속 잔차 — 넘으면 `mechanism_invalid`)을
-  낸다. **Exudyn 은 어댑터 한 파일(`multibody/exudyn_adapter.py`)에서만, 함수 안에서 부른다**
+  낸다. **점 파일의 좌표계 축은 여섯 자리라 정규 직교가 아니다**(30° 가 0.866025 · 0.5) — 틀끼리의 각을 잴 때는
+  가장 가까운 회전으로 고쳐 잰다(`checks._rotation`, 안 그러면 붙어 있는 고정이 0.00118 rad, M-4c). **Exudyn 은 어댑터 한 파일(`multibody/exudyn_adapter.py`)에서만, 함수 안에서 부른다**
   (`test_boundaries`) — 덱 · 이력 · 점검 · 추출은 솔버 중립이라 Mechanical 대조가 같은 덱을 읽는다. **Mechanical
   대조**(솔버 `ansys`, M-5)는 `multibody/ansys_adapter.py`(Ansys 를 부르는 쪽)와 `ansys_map.py`(대응 셈 — Ansys
   없이 단위 시험)다: 같은 덱으로 강체 · 조인트를 짓고, 입력 파일의 질량 · 관성을 점 파일 값으로 고치고, 같은 ρ∞ 의
   HHT-α(α_m = 0)로 풀어 POST26 CSV 를 같은 꼴의 이력으로 옮긴다. 중복 구속은 풀어 짓고(`releases` — 결과의
   `checks.released`), MAPDL 이 풀지 않는 0 s 의 반력 · 구동 토크 · 가속도는 모름(null)이다. 고정은 모두 묶은
   General(Mechanical 의 Fixed 는 반력 요소가 없다), 바디 하중은 Remote Force · Moment(따라 돌지 않는다 —
-  M-4b 실측)로 짓는다. 단계
+  M-4b 실측)로 짓는다. 미끄럼 구동은 Joint Load(미끄럼 조인트는 Mechanical 의 X, 원통은 DOF 를 고른다 — 구동 힘
+  −SMISC 1 · −SMISC 3), 스프링은 COMBIN14(예하중은 자유 길이 L0 + P/k, 강성이 없으면 힘 −P), 부싱은 다 푼
+  General + TB,JOIN(회전 칸은 도 당), 처음 속도는 **우리가 투영한 값을 질량 절점의 `ic` 로** 넣는다(Mechanical 에는
+  투영이 없다 — M-4c 실측). 정속으로 도는 기구는 HHT-α 때문에 α_f Δt ω³ Σ m r² 의 구동 토크를 진다. 단계
   자식은 `OPENBLAS_NUM_THREADS=1` 이고 **같은 덱이면 바이트까지 같은 결과**다. windows-bridge 도 Exudyn 은 이
   기계의 파이썬으로 푼다(`_here`). 판정 시험은 `tests/multibody/`(`-m multibody`) — 진자 주기 · 슬라이더 크랭크 ·
   회전축, 나머지 칸 열 개(`test_mechanism_items.py` — CompCore 픽스처 ④ ~ ⑬)를 손 계산과 1 % 로 견주고, 음성

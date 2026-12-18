@@ -27,10 +27,11 @@ CAD(CompCore)가 공용 폴더에 내보낸 **설계점**(형상 STEP + 점 파�
 **다물체 동역학(`multibody`)은 `exudyn`(오픈소스 다물체 해석기)으로 푼다.** 메시 · 물성 · 구속이 없고,
 파트의 질량 · 관성, 조인트, 힘 요소, 구동, 중력 · 외력, 처음 속도, 남길 이력은 모두 CAD 의 점 파일이 정한다.
 CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다. `ansys` 는 같은 기구를 Ansys Mechanical(과도 구조 해석 ·
-강체 · 조인트)로 풀어 대조한다 — 라이선스 PC 에서 한 점에 몇 분, 한 번에 하나다. **Mechanical 대조는 조인트
-다섯, 회전 구동 셋(원통의 회전 쪽도), 바디 외력 · 외부 토크를 받는다.** 아직 받지 않는 종류(미끄럼 구동,
-힘 요소, 처음 속도)를 쓴 케이스는 작업을 만들기 전에 막으니 `exudyn` 으로 푼다. 솔버마다 받는 것은
-`capabilities(solver=…)` 의 `multibody` 장이 말한다.
+강체 · 조인트)로 풀어 대조한다 — 라이선스 PC 에서 한 점에 몇 분, 한 번에 하나다. **Mechanical 대조도
+`exudyn` 과 같은 종류를 모두 받는다**(조인트 다섯, 구동 여섯, 스프링-댐퍼 · 부싱, 바디 외력 · 외부 토크,
+처음 속도). 솔버마다 받는 것은 `capabilities(solver=…)` 의 `multibody` 장이 말하고, 고른 솔버가 받지 않는
+종류를 쓴 케이스는 작업을 만들기 전에 막는다. 종류와 따로, Mechanical 대조는 **움직이는 파트(action)가
+바닥인 조인트 · 부싱**도 막는다 — 바닥을 기준 파트(base)로 적거나 `exudyn` 으로 푼다.
 
 ## CompCore 와 어떻게 이어지나
 
@@ -128,9 +129,9 @@ CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다. `ansys
 - 걸기 전에 `folder_preview(…, number=N)` 의 `conditions.lines` 를 본다. 기구가 줄로 펴진다(해석 설정 ·
   파트 · 좌표계 · 조인트 · 힘 요소 · 구동 · 하중 · 바디 하중 · 처음 속도 · 이력). 읽을 수 없는 줄은 `refused`
   라 작업을 만들 때 막힌다. 까닭 칸의 「주의」(바닥과 이어지지 않은 파트 · 출발 충격 · 자리 구동 배율의
-  꺾임)는 막지 않는 알림이니 사람에게 전한다. Mechanical 대조(`ansys`)로 걸면 대조가 받지 않는 종류를
-  까닭과 함께 막는다(「…은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 ‘exudyn’ 으로 푸십시오」). 폴더를
-  가져올 때는 그 케이스만 까닭을 달아 건너뛴다.
+  꺾임)는 막지 않는 알림이니 사람에게 전한다. 고른 솔버가 받지 않는 종류가 있으면 까닭과 함께
+  막는다(「…은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 ‘exudyn’ 으로 푸십시오」, 지금은 두 솔버가
+  같은 종류를 받는다). 폴더를 가져올 때는 그 케이스만 까닭을 달아 건너뛴다.
 - 대개 몇 초에서 몇 분이다. 모델링 단계의 `detail` 이 자유도 · 중복 구속을 말한다.
 
 ### 걸고 기다리기
@@ -211,11 +212,11 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 | 묶음 | 받는 것 | Mechanical 대조(`ansys`) |
 | --- | --- | --- |
 | 조인트 `joints` | 고정 `fixed` · 회전 `revolute` · 미끄럼 `translational` · 원통 `cylindrical` · 구면 `spherical` | 같다 |
-| 구동 `drivers` | 회전(회전 · 원통 조인트): 회전각 `angle` · 각속도 `angular_velocity` · 각가속도 `angular_acceleration`, 미끄럼(미끄럼 · 원통 조인트): 변위 `displacement` · 속도 `velocity` · 가속도 `acceleration`(시간별 배율 표도) | 회전 셋만(미끄럼 구동은 아직) |
+| 구동 `drivers` | 회전(회전 · 원통 조인트): 회전각 `angle` · 각속도 `angular_velocity` · 각가속도 `angular_acceleration`, 미끄럼(미끄럼 · 원통 조인트): 변위 `displacement` · 속도 `velocity` · 가속도 `acceleration`(시간별 배율 표도) | 같다 |
 | 하중 `loads` | 표준 중력 `standard_earth_gravity` | 같다 |
-| 힘 요소 `force_elements` | 스프링-댐퍼 `spring_damper` · 부싱 `bushing` | 없음 |
+| 힘 요소 `force_elements` | 스프링-댐퍼 `spring_damper` · 부싱 `bushing` | 같다 |
 | 바디 하중 `body_loads` | 바디 외력 `force` · 외부 토크 `torque`(전역 고정 방향, 시간별 배율 표도) | 같다 |
-| 처음 속도 `initial` | 속도 `velocity`(파트 그룹 또는 「전체」) | 없음 |
+| 처음 속도 `initial` | 속도 `velocity`(파트 그룹 또는 「전체」) | 같다(조인트에 맞게 덜어 낸 속도를 처음 조건으로 넣는다) |
 | 이력 `histories` | 조인트 반력 `joint_reaction` · 구동 힘·토크 `driver_effort` · 바디 운동 `body_motion` | 같다 |
 
 - 파트는 모두 강체다. 질량 · 무게중심 · 관성은 CAD 가 보낸 값이고 재료 모델은 보지 않는다. 조인트 없이
@@ -344,7 +345,9 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
   `constraint_residual` 풀이 뒤
   조인트의 두 틀이 가장 많이 벌어진 조인트와 그 거리(길이 단위) · 각(rad). 벌어짐이 문턱(1 µm ·
   1 µrad)을 넘으면 작업이 `mechanism_invalid` 로 멈추므로, 끝난 작업에서는 0 근처다.
-- Mechanical 로 푼 결과(`ansys`)는 0 s 의 반력 · 구동 토크 · 가속도가 `null` 이다(MAPDL 은 0 s 를 풀지 않는다).
+- Mechanical 로 푼 결과(`ansys`)는 0 s 의 반력 · 구동 힘·토크 · 가속도가 `null` 이다(MAPDL 은 0 s 를 풀지 않는다).
+  처음 속도가 있으면 0 s 의 속도는 조인트에 맞게 덜어 내 넣은 값이다. 정속으로 도는 기구는 Mechanical 쪽에
+  수치 감쇠 몫의 작은 구동 토크가 남는다(부싱 픽스처에서 0.03 N·mm, Exudyn 은 0 에 가깝다).
   중복 구속이 있으면 Mechanical 은 그 성분을 풀어 짓고 `checks.released` 에 적는다(그 성분은 0 이고
   `undetermined` 에 든다). 같은 기구의 Exudyn 결과와 몇 % 안에서 같다 — 수치 감쇠 방식이 달라 긴 자유 진동은
   Mechanical 쪽 진폭이 주기당 약 0.3 % 더 준다(최대 시간 간격 1 ms 일 때).

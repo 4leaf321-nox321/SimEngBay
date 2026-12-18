@@ -674,10 +674,11 @@ async def capabilities(ctx: Context, solver: str | None = None) -> Any:
     exudyn(비우면 전부). 다물체 동역학(`multibody`) 장은 기구 다섯 묶음을 더 싣는다:
     조인트 `joints` · 힘 요소 `force_elements` · 구동 `drivers` · 바디 하중 `body_loads` ·
     이력 `histories`(묶음마다 받는 종류, 읽는 칸은 `fields.<묶음>`)와 처음 속도 `initial`.
-    구속 · 접촉은 비어 있다(기구가 대신한다). exudyn 은 계약 전부를, Mechanical 대조
-    (ansys)는 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부 토크를 받는다. 미끄럼 구동 ·
-    힘 요소 · 처음 속도를 쓴 케이스는 작업을 만들기 전에 막는다. 최종 판정은 작업을 만들
-    때다(`folder_preview`)."""
+    구속 · 접촉은 비어 있다(기구가 대신한다). exudyn 과 Mechanical 대조(ansys) 모두
+    계약 전부를 받는다(조인트 다섯 · 구동 여섯 · 스프링-댐퍼 · 부싱 · 바디 외력 · 외부
+    토크 · 처음 속도). 고른 솔버가 받지 않는 종류를 쓴 케이스는 작업을 만들기 전에 막는다
+    (Mechanical 대조는 움직이는 파트가 바닥인 조인트 · 부싱도 막는다). 최종 판정은 작업을
+    만들 때다(`folder_preview`)."""
     return await _get(
         ctx, "/api/simulations/capabilities", {"solver": solver} if solver else None
     )

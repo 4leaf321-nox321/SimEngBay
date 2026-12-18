@@ -3005,9 +3005,12 @@ def _build_frames(
 
     **원점은 선언된 계의 길이**로 온다(`length_units.coordinate_systems`). 축은 단위 벡터인데
     Mechanical 에는 벡터를 적는 칸이 없어 **회전으로 세운다**(실측 2026-10-02:
-    `AddTransformation` + `SetTransformationValue(번호, 도)`). 그래서 축 → 각으로 바꾸고
-    (`conditions.euler_xyz`, CompCore 와 같은 X → Y → Z 고정축 순서), **세운 뒤 되읽어 맞는지
-    본다** — 틀린 좌표계는 성분을 딴 방향으로 걸고 그 사실은 결과를 봐도 모른다.
+    `AddTransformation` + `SetTransformationValue(번호, 도)`). 그래서 축 → 각으로 바꾼다
+    (`conditions.euler_xyz`, CompCore 와 같은 X → Y → Z 고정축 각). **Mechanical 의 회전은
+    움직이는 축으로 쌓이므로 Z → Y → X 차례로 넣는다**(`conditions.mechanical_rotations` —
+    v0.41.1 까지는 X → Y → Z 로 넣어 회전이 둘 이상인 좌표계가 딴 축으로 섰다). **세운 뒤 각과
+    축을 되읽어 맞는지 본다**(`_check_axes`) — 틀린 좌표계는 성분을 딴 방향으로 걸고 그 사실은
+    결과를 봐도 모른다. 각만 되읽어서는 차례가 틀린 것을 못 잡았다.
     """
     import math
 
@@ -3016,6 +3019,11 @@ def _build_frames(
     axis_type = _global("Ansys").Mechanical.DataModel.Enums.CoordinateSystemAxisType
     kind = _global("Ansys").Mechanical.DataModel.Enums.TransformationType
     quantity = _global("Quantity")
+    axes = {
+        "X": axis_type.PositiveXAxis,
+        "Y": axis_type.PositiveYAxis,
+        "Z": axis_type.PositiveZAxis,
+    }
     made: dict[str, Any] = {}
     for frame in given.frames:
         try:
@@ -3025,14 +3033,9 @@ def _build_frames(
                 ("OriginX", "OriginY", "OriginZ"), frame.origin, strict=True
             ):
                 setattr(cs, name, quantity(f"{value} [{system.length_label}]"))
-            angles = condition_model.euler_xyz(frame)
-            axes = (axis_type.PositiveXAxis, axis_type.PositiveYAxis, axis_type.PositiveZAxis)
-            index = 0
-            for axis, angle in zip(axes, angles, strict=True):
-                if abs(angle) < 1e-9:
-                    continue
-                cs.AddTransformation(kind.Rotation, axis)
-                index += 1
+            steps = condition_model.mechanical_rotations(frame)
+            for index, (axis, angle) in enumerate(steps, start=1):
+                cs.AddTransformation(kind.Rotation, axes[axis])
                 cs.SetTransformationValue(index, angle)
                 # **되읽어 본다** — 돌려주는 값은 라디안이다(실측).
                 back = math.degrees(float(cs.GetTransformationValue(index)))
@@ -3042,8 +3045,9 @@ def _build_frames(
                         f"좌표계 「{frame.name}」 의 회전이 안 들어갔습니다"
                         f"({angle:.4f}° 를 넣었는데 {back:.4f}° 입니다)",
                     )
+            _check_axes(cs, frame)
             made[frame.name] = cs
-            logger.info("좌표계 %s ← 원점 %s · 회전 %s", frame.name, frame.origin, angles)
+            logger.info("좌표계 %s ← 원점 %s · 회전 %s", frame.name, frame.origin, steps)
         except StageFailure:
             raise
         except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
@@ -3051,6 +3055,29 @@ def _build_frames(
                 failure, "internal", f"좌표계 「{frame.name}」 을 세우지 못했습니다"
             ) from failure
     return made
+
+
+#: 세운 좌표계의 축을 되읽어 견주는 문턱(단위 벡터 성분) — 회전 차례가 틀리면 성분이 1 단위로
+#: 어긋난다.
+FRAME_AXIS_TOLERANCE = 1e-6
+
+
+def _check_axes(cs: Any, frame: condition_model.Frame) -> None:
+    """세운 좌표계의 축을 되읽어 **넣은 각이 뜻하는 축**(`conditions.axes_from_angles`)과
+    견준다. 점 파일의 축이 아니라 각에서 다시 만든 축과 견주므로, 직교에서 조금 벗어난 입력
+    축은 여기서 막히지 않는다 — 여기서 잡는 것은 Mechanical 이 다른 축을 세운 경우다(회전
+    차례 · 각의 뜻이 어긋남)."""
+    wanted = condition_model.axes_from_angles(condition_model.euler_xyz(frame))
+    for name, axis in zip(("XAxis", "YAxis", "ZAxis"), wanted, strict=True):
+        got = [float(one) for one in getattr(cs, name)]
+        if max(abs(a - b) for a, b in zip(got, axis, strict=True)) > FRAME_AXIS_TOLERANCE:
+            shown = ", ".join(f"{one:.4f}" for one in got)
+            meant = ", ".join(f"{one:.4f}" for one in axis)
+            raise StageFailure(
+                "internal",
+                f"좌표계 「{frame.name}」 의 {name[0]} 축이 ({shown}) 로 섰습니다"
+                f" — ({meant}) 여야 합니다. 회전을 넣는 차례가 Mechanical 과 맞지 않습니다.",
+            )
 
 
 #: 구속 종류 → Mechanical 의 만드는 자리 — 능력표의 구속 목록이 여기서 나온다(`capabilities`).

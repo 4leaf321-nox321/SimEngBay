@@ -313,6 +313,11 @@ export interface MultibodyResult {
     power_balance_pct: number | null
     /** 풀이 중 조인트의 두 틀이 가장 벌어진 자리 — 길이는 `units.length`, 각은 rad. */
     constraint_residual?: { joint: string | null; position: number | null; angle_rad: number | null }
+    /**
+     * 처음 속도를 준 풀이만 — 솔버가 조인트에 맞게 투영했나(`projected`)와 0 s 의 속도가 준 값과 달라진
+     * 파트(`changed`, 운동 에너지가 가장 작은 쪽으로 덜어 냈다).
+     */
+    initial_velocity?: { projected: boolean | null; changed: string[] }
   }
   warnings: string[]
   fake?: boolean
@@ -349,8 +354,9 @@ export interface MultibodyComponents {
  * 조인트 반력 — 조인트가 움직이는 파트(`on` = 조인트의 action)에 거는 힘 · 모멘트를, 기준 파트
  * (`base`)에 붙어 함께 도는 조인트 좌표계(`frame`) 성분으로 적는다(`base` 가 ground 면 전역에 선
  * 틀). `undetermined` 는 중복 구속으로 하나로 정해지지 않는 성분(`force.z` …) — `null` 이면 가리지
- * 못했다. `driven_by` 가 있으면 구동이 걸린 축의 성분(회전 구동은 Z 모멘트)은 0 이고 그 값은 그
- * 구동의 힘 · 토크 이력에 있다.
+ * 못했다. `driven_by` 는 구동이 정하는 성분(회전 구동 `moment.z` · 미끄럼 구동 `force.z`) → 그 구동
+ * 이름이다 — 그 성분은 0 이고 값은 그 구동의 힘 · 토크 이력에 있다. 원통 조인트는 둘까지 적힌다. 옛
+ * 결과(M-4a 전)는 구동 이름 하나(회전 구동 — Z 모멘트)다.
  */
 export interface JointReactionHistory {
   type: 'joint_reaction'
@@ -361,15 +367,18 @@ export interface JointReactionHistory {
   force?: MultibodyComponents
   moment?: MultibodyComponents
   undetermined?: string[] | null
-  driven_by?: string
+  driven_by?: string | Record<string, string>
 }
 
-/** 구동 힘 · 토크 — 구동이 움직이는 파트에 거는 조인트 Z 축 성분(회전은 토크). */
+/**
+ * 구동 힘 · 토크 — 구동이 움직이는 파트에 거는 조인트 Z 축 성분. `quantity` 가 `torque` 면 회전 구동의
+ * 토크(`units.moment`), `force` 면 미끄럼 구동의 힘(`units.force`)이다. 옛 결과에는 칸이 없다(토크).
+ */
 export interface DriverEffortHistory {
   type: 'driver_effort'
   driver: string
   joint?: string
-  quantity?: string
+  quantity?: 'torque' | 'force' | string
   unit?: string
   value?: MultibodySeries
   undetermined?: boolean | null

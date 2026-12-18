@@ -30,6 +30,11 @@ Ansys 빌드(`mechanical.build`), 물성(`materials`). 해석마다 갈리는 �
 그대로이고, 기구 다섯 묶음(`joints` · `force_elements` · `drivers` · `body_loads` ·
 `histories`)은 **다물체 장에만** 있다 — 구조 해석의 장에 빈 목록으로 실으면 CompCore 는
 「아무것도 받지 않음」 으로 읽는다(묶음이 없으면 거르지 않는다, CompCore 와 정함).
+
+M-4a 부터 **솔버마다 받는 묶음이 다르다**(`multibody.read.SOLVERS`) — Exudyn 은 계약의 종류
+전부와 처음 속도, Mechanical 대조는 1차(M-5)의 것(회전 · 미끄럼 조인트, 각속도 구동, 힘
+요소 · 바디 외력 · 처음 조건 없음)이다(사용자 결정 U2). 그 밖의 종류는 작업을 만들기 전에
+까닭과 함께 막는다(`read.beyond`).
 """
 
 from __future__ import annotations
@@ -48,14 +53,12 @@ from app.core.multibody import read as multibody_read
 
 #: 구조 해석(아래 `RECIPES`)을 받는 솔버.
 STRUCTURAL_SOLVERS = ("calculix", "ansys")
-#: 다물체 동역학을 받는 솔버 → 기구 다섯 묶음의 받는 종류(`multibody.read.GROUPS`). **한 줄을
-#: 더하면 그 솔버의 장에도 `multibody` 가 실린다**. Exudyn(기본)과 Mechanical 대조(ADR 0017
-#: 의 M-5)는 지금 받는 종류가 같다 — 조건 읽기가 하나다. 솔버마다 갈리면(M-4) 솔버 몫의
-#: 묶음을 준다. 작업 스펙이 받고(`spec.solvers_of`) 풀 길이가 있는(`spec.NOT_YET` 밖)
-#: 솔버와 같아야 한다 — 시험이 견준다.
+#: 다물체 동역학을 받는 솔버 → 기구 다섯 묶음의 받는 종류. 정본은 `multibody.read.SOLVERS`
+#: 다(Exudyn = `GROUPS`, Mechanical 대조 = `ANSYS_GROUPS` — M-4a, 사용자 결정 U2). **거기에
+#: 한 줄을 더하면 그 솔버의 장에도 `multibody` 가 실린다**. 작업 스펙이 받고
+#: (`spec.solvers_of`) 풀 길이가 있는(`spec.NOT_YET` 밖) 솔버와 같아야 한다 — 시험이 견준다.
 MULTIBODY_SOLVERS: dict[str, dict[str, tuple[str, ...]]] = {
-    "exudyn": multibody_read.GROUPS,
-    "ansys": multibody_read.GROUPS,
+    solver: groups for solver, (groups, _) in multibody_read.SOLVERS.items()
 }
 #: 표를 내는 솔버 — 작업 스펙의 `solver` 값과 같은 이름이다.
 SOLVERS: tuple[str, ...] = (
@@ -117,17 +120,18 @@ def analyses(solver: str) -> dict[str, dict[str, Any]]:
         else {}
     )
     if solver in MULTIBODY_SOLVERS:
-        found[MULTIBODY] = _multibody(MULTIBODY_SOLVERS[solver])
+        found[MULTIBODY] = _multibody(*multibody_read.SOLVERS[solver])
     return found
 
 
-def _multibody(groups: dict[str, tuple[str, ...]]) -> dict[str, Any]:
-    """다물체 한 장 — 받는 종류 · 읽는 칸은 `multibody.read` 의 상수 그대로다.
+def _multibody(groups: dict[str, tuple[str, ...]], initial: tuple[str, ...]) -> dict[str, Any]:
+    """다물체 한 장 — 받는 종류 · 읽는 칸은 `multibody.read` 의 상수 그대로다(솔버 몫).
 
     - 구속 · 접촉은 받지 않는다(파트는 조인트로 잇는다 — `read.STRUCTURAL_REFUSED`), 하중은
-      표준 중력만, 처음 조건은 아직 없다(처음 속도는 M-4).
-    - 기구 다섯 묶음은 받는 종류만 싣는다 — 받는 것이 없는 묶음(힘 요소 · 바디 외력)은 빈
-      목록(「아무것도 받지 않음」)이고, 그 묶음의 읽는 칸(`fields.<묶음>`)은 싣지 않는다.
+      표준 중력만, 처음 조건은 처음 속도(Exudyn)거나 없다(Mechanical 대조).
+    - 기구 다섯 묶음은 받는 종류만 싣는다 — 받는 것이 없는 묶음(Mechanical 대조의 힘 요소 ·
+      바디 외력)은 빈 목록(「아무것도 받지 않음」)이고, 그 묶음의 읽는 칸(`fields.<묶음>`)은
+      싣지 않는다. 처음 조건의 읽는 칸(`fields.initial`)도 받는 것이 있을 때만 싣는다.
     - 재료는 거르지 않는다 — 강체는 재료 모델을 읽지 않는다(질량 · 관성은 CompCore 가 밀도로
       셈해 점 파일 `bodies[]` 에 싣는다). 그래서 모델 전부를 싣는다(CompCore 도 다물체의
       재료는 보지 않는다).
@@ -140,11 +144,13 @@ def _multibody(groups: dict[str, tuple[str, ...]]) -> dict[str, Any]:
     for group, kinds in groups.items():
         if kinds and group in multibody_read.FIELDS:
             fields[group] = list(multibody_read.FIELDS[group])
+    if initial:
+        fields["initial"] = list(multibody_read.FIELDS["initial"])
     return {
         "constraints": [],
         "loads": list(multibody_read.LOADS),
         "contacts": [],
-        "initial": list(multibody_read.INITIAL),
+        "initial": list(initial),
         **{group: list(kinds) for group, kinds in groups.items()},
         "fields": fields,
         "materials": list(materials.MODELS),

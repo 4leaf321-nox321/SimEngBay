@@ -47,8 +47,8 @@ API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8070").rstrip("
 _JSON_RESPONSE = os.environ.get("MCP_JSON_RESPONSE") == "1"
 
 INSTRUCTIONS = (
-    "구조 해석(모달 · 정적 · 조화 응답 · 랜덤 진동)과 다물체 동역학(조인트 · 구동 · 중력 아래 "
-    "기구가 움직이는 시간 이력)을 CAD 가 내보낸 설계점에 걸고, 결과를 "
+    "구조 해석(모달 · 정적 · 조화 응답 · 랜덤 진동)과 다물체 동역학(조인트 · 힘 요소 · 구동 · "
+    "중력 · 외력 아래 기구가 움직이는 시간 이력)을 CAD 가 내보낸 설계점에 걸고, 결과를 "
     "읽고, 설계점끼리 · 실측과 견주는 플랫폼. **`get_guide` 를 먼저 부른다** — 작업 순서와 "
     "조건 · 단위 규칙이 거기 있다.\n"
     "\n"
@@ -673,8 +673,10 @@ async def capabilities(ctx: Context, solver: str | None = None) -> Any:
     한다. 같은 표를 CompCore 가 불러 저장할 때 거른다. `solver` 는 calculix · ansys ·
     exudyn(비우면 전부). 다물체 동역학(`multibody`) 장은 기구 다섯 묶음을 더 싣는다:
     조인트 `joints` · 힘 요소 `force_elements` · 구동 `drivers` · 바디 하중 `body_loads` ·
-    이력 `histories`(묶음마다 받는 종류, 읽는 칸은 `fields.<묶음>`). 구속 · 접촉은 비어
-    있다(기구가 대신한다). 최종 판정은 작업을 만들 때다(`folder_preview`)."""
+    이력 `histories`(묶음마다 받는 종류, 읽는 칸은 `fields.<묶음>`)와 처음 속도 `initial`.
+    구속 · 접촉은 비어 있다(기구가 대신한다). exudyn 은 계약 전부를, Mechanical 대조
+    (ansys)는 아직 회전 · 미끄럼 조인트와 각속도 구동만 받는다 — 그 밖을 쓴 케이스는
+    작업을 만들기 전에 막는다. 최종 판정은 작업을 만들 때다(`folder_preview`)."""
     return await _get(
         ctx, "/api/simulations/capabilities", {"solver": solver} if solver else None
     )
@@ -1044,7 +1046,8 @@ async def job_result(ctx: Context, job_id: str, detail: bool = False) -> Any:
     - 다물체 동역학(시간 이력을 이력마다 한 수로, N · N·mm · mm · mm/s · mm/s²):
       `joint_force_n` · `joint_moment_nmm`(조인트 → 반력 힘 · 모멘트 크기의 시간 최대, 하나로
       정해지지 않는 성분은 빼고 잰다. 빠진 조인트는 모르는 값이지 0 이 아니다) ·
-      `driver_torque_nmm` · `driver_torque_rms_nmm`(구동 → 토크의 최대 · RMS) ·
+      `driver_torque_nmm` · `driver_torque_rms_nmm`(회전 구동 → 토크의 최대 · RMS) ·
+      `driver_force_n` · `driver_force_rms_n`(미끄럼 구동 → 힘의 최대 · RMS) ·
       `motion_displacement_mm` · `motion_velocity_mm_s` · `motion_acceleration_mm_s2`(바디 →
       크기의 시간 최대). 풀이 점검(자유도 · 중복 구속 · 일률 균형)은 `job_get` 의 `summary`,
       이력 원본은 `detail=true`. 읽는 법은 `get_guide(topic="results")`.
@@ -1133,7 +1136,7 @@ async def studies_list(ctx: Context, scope: str | None = None) -> Any:
 async def study_get(ctx: Context, study_id: str, case: str | None = None) -> Any:
     """스터디 하나의 **설계점 비교** — 점마다 바꾼 값(`params`)과 그 결과(1차 공진 · 질량 ·
     최대 변위 · 최대 응력 · 반력 · 측정점, 늘 mm · MPa · N · Hz. 다물체는 `job_result` 와 같은
-    조인트 반력 · 구동 토크 · 바디 운동의 최대), 그리고 모드 추적(치수가
+    조인트 반력 · 구동 토크 · 구동 힘 · 바디 운동의 최대), 그리고 모드 추적(치수가
     바뀌어 모드 순서가 뒤바뀌어도 같은 모드끼리 잇는다). 「두께가 늘면 1차 공진이 어떻게
     되나」 같은 물음에 답하는 자리다. `ontology` 는 CAD 가 그 작업에 이은 기준정보다 — 태그와
     부품 · 지그의 칸(「적용 모델」 …)으로 **무엇의 해석인가**를 말한다(없으면 비어 있다).
@@ -1186,7 +1189,8 @@ async def study_analyze(
     `probe:<측정점>` · 조화 `peak_hz` ·
     `peak_mm` · 랜덤 `max_mm`(최대 1σ 변위) ·
     `probe-grms:<측정점>` · 다물체 `joint-force:<조인트>` · `joint-moment:<조인트>` ·
-    `driver-torque:<구동>` · `driver-torque-rms:<구동>` · `motion:<바디>`(변위) ·
+    `driver-torque:<구동>` · `driver-torque-rms:<구동>` · `driver-force:<구동>` ·
+    `driver-force-rms:<구동>`(미끄럼 구동, N) · `motion:<바디>`(변위) ·
     `motion-velocity:<바디>` · `motion-acceleration:<바디>`(`job_result` 의 값과 같은 정의) ·
     공통 `mass_kg`(모델 전체 — 강체 지그까지) · 바디마다
     `mass:<파트>`(시편만 견주려면 이것). 모르는 key 면 쓸 수 있는 열을 알려 준다. 끝난 점만

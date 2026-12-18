@@ -288,9 +288,7 @@ def _power_gap(solved: Solved) -> float:
         energy += 0.5 * body["mass"] * np.einsum("ki,ki->k", velocity, velocity)
         energy += 0.5 * np.einsum("ki,kij,kj->k", spin, now, spin)
     driver = deck["drivers"][0]
-    power = arrays["driver.0.effort"] * np.array(
-        [deck_io.angular_speed(driver, one) for one in t]
-    )
+    power = arrays["driver.0.effort"] * np.array([deck_io.drive(driver, one)[1] for one in t])
     change = np.gradient(energy, t)
     inner = (t >= 0.5) & (t < t[-1])
     inner[[0, -1]] = False
@@ -350,10 +348,11 @@ def _rotor_errors(solved: Solved) -> tuple[float, float]:
 def test_비대칭_회전체의_반력은_손셈과_1퍼센트_안이다(solved: Callable[..., Solved]) -> None:
     done = solved("동역학_비대칭회전체")
     reaction = done.history("joint_reaction")
+    # 구동이 정하는 성분 → 구동 이름(M-4a 부터 사전 — Z 모멘트는 구동 토크다).
     assert (reaction["joint"], reaction["frame"], reaction["driven_by"]) == (
         "회전",
         "회전축",
-        "모터",
+        {"moment.z": "모터"},
     )
     moment, force = _rotor_errors(done)
     assert moment < 1.0, moment

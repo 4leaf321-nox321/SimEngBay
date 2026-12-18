@@ -65202,6 +65202,20 @@
             "type": "object",
             "title": "Driver Torque Rms Nmm"
           },
+          "driver_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force N"
+          },
+          "driver_force_rms_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force Rms N"
+          },
           "motion_displacement_mm": {
             "additionalProperties": {
               "type": "number"
@@ -67213,6 +67227,20 @@
             },
             "type": "object",
             "title": "Driver Torque Rms Nmm"
+          },
+          "driver_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force N"
+          },
+          "driver_force_rms_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force Rms N"
           },
           "motion_displacement_mm": {
             "additionalProperties": {

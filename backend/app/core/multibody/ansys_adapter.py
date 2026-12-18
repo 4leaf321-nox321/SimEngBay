@@ -68,8 +68,11 @@ AXIS_TOLERANCE = 1e-6
 def build(
     spec: MultibodySpec, workdir: Path, *, input_name: str = "input.step", version: int = 252
 ) -> StageResult:
-    """점 파일 → 덱 → Mechanical 모델 → 고친 `model.dat` · 대응(`ansys_map.json`)."""
-    made = make_deck(workdir)
+    """점 파일 → 덱 → Mechanical 모델 → 고친 `model.dat` · 대응(`ansys_map.json`).
+
+    Mechanical 대조가 아직 받지 않는 종류(`read.ANSYS_GROUPS` 밖)는 덱을 쓰기 전에 멈춘다
+    (`make_deck` — 작업 만들기 · DOE 가져오기가 먼저 막으니 뒤 받침이다)."""
+    made = make_deck(workdir, solver="ansys")
     drawn = ansys_map.plan(made)
     step = workdir / input_name
     if not step.is_file() or step.stat().st_size == 0:

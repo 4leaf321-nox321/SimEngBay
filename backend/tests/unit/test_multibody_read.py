@@ -1,8 +1,11 @@
-"""다물체 동역학 조건 읽기(`app/core/multibody/read.py`, ADR 0017 의 M-1).
+"""다물체 동역학 조건 읽기(`app/core/multibody/read.py`, ADR 0017 의 M-1 · M-4a).
 
-픽스처 셋은 CompCore v0.37.0 이 내보낸 그대로다(`tests/fixtures/doe/README-조건픽스처.md`
-의 「동역학_*」). 풀지는 않는다(M-2) — README 의 손셈을 **읽은 기구의 값으로** 다시 셈해
-견준다. 단위(t · mm → kg · m)나 곱관성의 부호를 읽기에서 틀리면 여기서 드러난다.
+픽스처는 CompCore 가 내보낸 그대로다(`tests/fixtures/doe/README-조건픽스처.md` 의
+「동역학_*」 — 처음 셋은 v0.37.0, 나머지 칸 열은 CompCore bbe5ee2 · 25a96b4 · 4b5392a
+(push 전)). 풀지는 않는다(풀이는 `tests/multibody`) — README 의 손셈을 **읽은 기구의
+값으로** 다시 셈해 견준다. 단위(t · mm → kg · m)나 곱관성의 부호를 읽기에서 틀리면 여기서
+드러난다. 막음 · 알림의 경계(같은 쪽 구동 둘, 자리 구동의 처음 값, 같은 파트의 처음 속도
+두 줄 …)는 픽스처를 손으로 고쳐 본다.
 """
 
 from __future__ import annotations
@@ -31,32 +34,38 @@ def _raw(folder: str, point: int = 1) -> dict[str, Any]:
     return loaded
 
 
-def _view(payload: dict[str, Any]) -> dict[str, Any]:
-    """사슬 하나의 보기 — 작업을 만드는 길 · 미리 보기가 읽는 것."""
+def _view(payload: dict[str, Any], case: str | None = None) -> dict[str, Any]:
+    """사슬 하나의 보기 — 작업을 만드는 길 · 미리 보기가 읽는 것. 케이스가 여럿인 점은
+    이름으로 고른다."""
     found, broken = cases.chains(payload)
     assert not broken
-    assert len(found) == 1
-    viewed = cases.view(payload, found[0])
-    assert viewed is not None
-    return viewed
+    assert len(found) == 1 or case is not None
+    for chain in found:
+        viewed = cases.view(payload, chain)
+        assert viewed is not None
+        if case is None or viewed["conditions"]["case"]["name"] == case:
+            return viewed
+    raise AssertionError(f"케이스 「{case}」 가 없다")
 
 
-def _read(folder: str, point: int = 1) -> multibody.Mechanism:
-    return multibody.read(_view(_raw(folder, point)))
+def _read(folder: str, point: int = 1, case: str | None = None) -> multibody.Mechanism:
+    return multibody.read(_view(_raw(folder, point), case))
 
 
 def _changed(
-    change: Callable[[dict[str, Any]], None], folder: str = "동역학_진자"
+    change: Callable[[dict[str, Any]], None],
+    folder: str = "동역학_진자",
+    case: str | None = None,
 ) -> multibody.Mechanism:
     """픽스처를 고쳐 읽는다 — `change` 는 날것(판 2)의 점 파일을 고친다."""
     payload = copy.deepcopy(_raw(folder))
     change(payload)
-    return multibody.read(_view(payload))
+    return multibody.read(_view(payload, case))
 
 
-def _case(payload: dict[str, Any]) -> dict[str, Any]:
-    one: dict[str, Any] = payload["conditions"]["cases"][0]
-    return one
+def _case(payload: dict[str, Any], name: str | None = None) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = payload["conditions"]["cases"]
+    return next(one for one in rows if name is None or one["name"] == name)
 
 
 def _whys(made: multibody.Mechanism) -> list[str]:
@@ -193,6 +202,250 @@ def test_비대칭_회전체의_곱관성은_부호를_바꾸지_않고_SI_로_�
     assert made.histories == [multibody.History("joint_reaction", "회전")]
 
 
+# --- 나머지 칸 열(M-4a): 조인트 셋 · 구동 넷 · 힘 요소 둘 · 바디 외력 · 처음 속도 ----------
+
+#: 공식 픽스처의 사슬 — (폴더, 케이스). 케이스가 하나인 폴더는 이름을 비운다.
+REMAINING = [
+    ("동역학_고정외팔", None),
+    ("동역학_구면진자", None),
+    ("동역학_원통구동둘", "구동 둘"),
+    ("동역학_원통구동둘", "돌리며 떨어뜨리기"),
+    ("동역학_회전각진자", None),
+    ("동역학_연직피스톤", "가속도"),
+    ("동역학_연직피스톤", "속도"),
+    ("동역학_연직피스톤", "변위"),
+    ("동역학_스프링예하중", None),
+    ("동역학_부싱", None),
+    ("동역학_바디외력", None),
+    ("동역학_외부토크", None),
+    ("동역학_처음속도진자", None),
+]
+
+
+@pytest.mark.parametrize(("folder", "case"), REMAINING)
+def test_나머지_칸_픽스처는_막음_없이_읽힌다(folder: str, case: str | None) -> None:
+    """자리 구동(회전각 · 변위)은 배율이 꺾이는 곳마다 충격이 난다고 알린다 — 막지 않는다."""
+    made = _read(folder, case=case)
+    assert made.refused == []
+    assert made.skipped == []
+    position = any(one.kind in multibody.POSITION_DRIVERS for one in made.drivers)
+    assert [one.why for one in made.warnings] == (
+        [multibody.POSITION_KINKS] if position else []
+    )
+    # Exudyn 은 다 받고, Mechanical 대조(1차)는 처음 셋 밖의 종류를 막는다(`beyond`).
+    assert multibody.beyond(made, "exudyn") == []
+
+
+def test_원통에는_쪽마다_구동_하나씩_둘까지_건다() -> None:
+    made = _read("동역학_원통구동둘", case="구동 둘")
+    assert [(one.name, one.kind, one.joint) for one in made.drivers] == [
+        ("돌림", "angular_velocity", "원통"),
+        ("올림", "velocity", "원통"),
+    ]
+    assert made.drivers[1].value_si == pytest.approx(0.2)  # 200 mm/s
+    assert made.drivers[1].turning is False
+
+    def third(payload: dict[str, Any]) -> None:
+        _case(payload, "구동 둘")["drivers"].append(
+            {"name": "더 돌림", "joint": "원통", "kind": "angle", "value": 0, "unit": "deg"}
+        )
+
+    made = _changed(third, "동역학_원통구동둘", "구동 둘")
+    assert _whys(made) == [
+        "구동 「더 돌림」 조인트 「원통」 의 회전은 이미 구동 「돌림」 가 정합니다."
+        " 한 방향에는 구동을 하나만 겁니다."
+    ]
+
+
+def test_미끄럼_구동의_값은_내보내기_계의_단위를_SI_로_읽는다() -> None:
+    expected = {"가속도": (2.0, "mm/s^2"), "속도": (0.5, "mm/s"), "변위": (0.1, "mm")}
+    for case, (si, unit) in expected.items():
+        (driver,) = _read("동역학_연직피스톤", case=case).drivers
+        assert (driver.joint, driver.unit) == ("미끄럼", unit)
+        assert driver.value_si == pytest.approx(si)
+    (angle,) = _read("동역학_회전각진자").drivers
+    assert angle.value_si == pytest.approx(math.pi / 2)
+    assert angle.table == ((0.0, 0.0), (1.0, 1.0))
+
+
+def test_속도_구동이_0_이_아닌_값에서_시작하면_막지_않고_알린다() -> None:
+    """CompCore 의 답(Q3 덧붙임) — 속도 · 각속도 구동의 f(0) ≠ 0 은 막지 않는다. 구동은
+    정지에서 출발하므로 첫 걸음에 큰 힘 · 토크가 난다 — 그 알림이 결과의 경고에도 실린다(덱
+    경고)."""
+
+    def sudden(payload: dict[str, Any]) -> None:
+        _case(payload, "속도")["drivers"][0]["time_table"] = []
+
+    made = _changed(sudden, "동역학_연직피스톤", "속도")
+    assert made.refused == []
+    assert [(one.what, one.why) for one in made.warnings] == [
+        (
+            "구동 「구동」",
+            "0 이 아닌 속도에서 시작합니다. 구동은 정지에서 출발하므로 첫 순간에 큰 힘이"
+            " 생깁니다(시간 곡선을 0 에서 올리기를 권합니다).",
+        )
+    ]
+
+
+def test_스프링은_자유_길이를_비우면_처음_거리이고_값은_SI_다() -> None:
+    made = _read("동역학_스프링예하중")
+    (spring,) = made.force_elements
+    assert (spring.kind, spring.base, spring.action) == ("spring_damper", "ground", "블록")
+    assert (spring.base_at, spring.action_at) == ("바닥끝", "블록끝")
+    # 0.4 N/mm · 0.005 N·s/mm · 2 N → SI. 자유 길이는 비었다(덱이 처음 거리로 채운다).
+    assert spring.stiffness == pytest.approx((400.0,))
+    assert spring.damping == pytest.approx((5.0,))
+    assert spring.preload_n == 2.0
+    assert spring.free_length_m is None
+    assert spring.written == "강성 0.4 N/mm · 감쇠 0.005 N.s/mm · 예하중 2 N"
+    start, end = made.frame("바닥끝"), made.frame("블록끝")
+    assert start is not None and end is not None
+    assert math.dist(start.origin_m, end.origin_m) == pytest.approx(0.04)
+
+
+def test_부싱은_좌표계의_축마다_강성_감쇠를_SI_로_읽는다() -> None:
+    (bushing,) = _read("동역학_부싱").force_elements
+    assert (bushing.kind, bushing.base, bushing.action, bushing.frame) == (
+        "bushing",
+        "팔",
+        "추",
+        "부싱",
+    )
+    assert bushing.stiffness == pytest.approx((4000.0, 1000.0, 4000.0))
+    assert bushing.damping == pytest.approx((22.0, 11.0, 22.0))
+    assert bushing.rotational_stiffness == pytest.approx((2.0, 2.0, 2.0))
+    assert bushing.rotational_damping == pytest.approx((0.004, 0.004, 0.004))
+
+
+def test_조인트_없이_힘_요소로만_붙은_기구도_받는다() -> None:
+    """스프링 하나로 바닥에 붙은 블록 — 조인트가 없어도 풀 것이 있다(`NO_JOINTS` 아님)."""
+
+    def no_rail(payload: dict[str, Any]) -> None:
+        payload["conditions"]["joints"] = []
+
+    made = _changed(no_rail, "동역학_스프링예하중")
+    assert made.refused == [] and made.joints == []
+    assert [one.name for one in made.force_elements] == ["누름 스프링"]
+    assert made.warnings == []  # 스프링이 바닥과 잇는다
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda row: row.update(stiffness=None), "\u2018강성\u2019이(가) 없습니다"),
+        (lambda row: row.update(damping=-1), "\u2018감쇠\u2019은(는) 0 이상의 값 하나입니다"),
+        (lambda row: row.update(free_length=0), "\u2018자유 길이\u2019는 비우거나"),
+        (lambda row: row.update(action_at="바닥끝"), "두 끝이 처음에 같은 자리라"),
+        (
+            lambda row: row.update(action_at=""),
+            "스프링의 움직이는 쪽 끝은 좌표계의 원점입니다",
+        ),
+        (lambda row: row.update(type="gear"), "모르는 종류입니다('gear')"),
+        (lambda row: row.update(rotational_stiffness=3), "\u2018rotational_stiffness\u2019"),
+    ],
+)
+def test_스프링의_틀린_줄은_까닭과_함께_막는다(
+    change: Callable[[dict[str, Any]], None], said: str
+) -> None:
+    def apply(payload: dict[str, Any]) -> None:
+        change(payload["conditions"]["force_elements"][0])
+
+    made = _changed(apply, "동역학_스프링예하중")
+    assert any(said in one for one in _whys(made)), _whys(made)
+    assert made.force_elements == []
+
+
+def test_부싱의_예하중은_0_이면_넘기고_아니면_막는다() -> None:
+    def preload(value: float) -> Callable[[dict[str, Any]], None]:
+        def apply(payload: dict[str, Any]) -> None:
+            payload["conditions"]["force_elements"][0]["preload"] = value
+
+        return apply
+
+    assert _changed(preload(0.0), "동역학_부싱").refused == []
+    made = _changed(preload(5.0), "동역학_부싱")
+    assert any("\u2018preload\u2019" in one for one in _whys(made)), _whys(made)
+
+
+def test_바디_외력의_방향은_그_좌표계의_처음_축_성분을_전역에_고정한_것이다() -> None:
+    (force,) = _read("동역학_바디외력").body_loads
+    assert (force.kind, force.body, force.frame, force.unit) == ("force", "막대", "끝", "N")
+    assert force.vector_si == pytest.approx((0.0, 2.0, 0.0))
+    # 토크 좌표계는 x' = Z — 방향 (1, 0, 0) 은 전역 Z 둘레, 2 N·mm = 0.002 N·m.
+    made = _read("동역학_외부토크")
+    (torque,) = made.body_loads
+    assert (torque.kind, torque.unit, torque.magnitude) == ("torque", "N*mm", 2.0)
+    frame = made.frame("토크축")
+    assert frame is not None and frame.x_axis == pytest.approx((0.0, 0.0, 1.0))
+    assert torque.vector_si == pytest.approx((0.0, 0.0, 0.002))
+
+    def longer(payload: dict[str, Any]) -> None:
+        # 방향은 정규화한다 — 크기는 `magnitude` 하나다.
+        _case(payload)["body_loads"][0]["direction"] = [0, 10, 0]
+
+    (scaled,) = _changed(longer, "동역학_바디외력").body_loads
+    assert scaled.vector_si == pytest.approx((0.0, 2.0, 0.0))
+
+
+def test_처음_속도는_그룹의_파트_모두에_같은_병진_속도다() -> None:
+    made = _read("동역학_처음속도진자")
+    assert made.initial == [
+        multibody.InitialVelocity(
+            on="전체",
+            bodies=("막대",),
+            vector=(500.0, 0.0, 0.0),
+            unit="mm/s",
+            vector_m_s=(0.5, 0.0, 0.0),
+        )
+    ]
+    assert made.velocity_of("막대") == pytest.approx((0.5, 0.0, 0.0))
+
+
+def test_같은_파트가_처음_속도_두_줄에_들면_막는다() -> None:
+    """CompCore 의 답(Q4) — 같은 바디가 처음 속도 두 줄에 들면 받는 쪽이 읽을 때 막는다."""
+
+    def twice(payload: dict[str, Any]) -> None:
+        payload.setdefault("regions", {})["막대만"] = [{"name": "막대", "volume": 1.0}]
+        _case(payload)["initial"].append(
+            {"type": "velocity", "on": "막대만", "vector": [0, 0, 100], "unit": "mm/s"}
+        )
+
+    made = _changed(twice, "동역학_처음속도진자")
+    assert _whys(made) == [
+        "처음 속도 「막대만」 파트 「막대」 의 처음 속도가 이미 「전체」 에 있습니다."
+        " 한 파트에는 처음 속도를 한 줄만 적습니다."
+    ]
+    # 앞 줄은 남는다 — 막힌 줄만 빠진다.
+    assert [one.on for one in made.initial] == ["전체"]
+
+
+def test_Mechanical_대조는_1차_밖의_종류를_까닭과_함께_막는다() -> None:
+    """사용자 결정 U2 — Mechanical 대조는 회전 · 미끄럼 조인트, 각속도 구동만(M-4b 에서
+    넓힌다). 까닭은 무엇을 고르면 되는지 말한다."""
+    tail = (
+        "은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오."
+    )
+    expected = {
+        ("동역학_고정외팔", None): [("joint", "조인트 「뿌리」", "고정 조인트")],
+        ("동역학_원통구동둘", "구동 둘"): [
+            ("joint", "조인트 「원통」", "원통 조인트"),
+            ("driver", "구동 「올림」", "속도 구동"),
+        ],
+        ("동역학_스프링예하중", None): [
+            ("force_element", "스프링-댐퍼 「누름 스프링」", "스프링-댐퍼")
+        ],
+        ("동역학_외부토크", None): [("body_load", "외부 토크 「비틀기」", "외부 토크")],
+        ("동역학_처음속도진자", None): [("initial", "처음 속도 「전체」", "처음 속도")],
+    }
+    for (folder, case), flags in expected.items():
+        found = multibody.beyond(_read(folder, case=case), "ansys")
+        assert [(one.kind, one.what, one.why) for one in found] == [
+            (kind, what, f"{label}{tail}") for kind, what, label in flags
+        ], folder
+    for folder in ("동역학_진자", "동역학_슬라이더크랭크", "동역학_비대칭회전체"):
+        assert multibody.beyond(_read(folder), "ansys") == []
+
+
 # --- 받지 않는 것은 까닭과 함께 막는다 ---------------------------------------------------
 
 
@@ -243,8 +496,6 @@ def _force_load(payload: dict[str, Any]) -> None:
     ("change", "said"),
     [
         (_joint(type="hinge"), "모르는 종류입니다('hinge')"),
-        (_joint(type="spherical"), "구면은(는) 아직 받지 않습니다"),
-        (_joint(type="fixed"), multibody.LATER),
         (_joint(limit=5), "읽지 않는 칸이 있습니다(\u2018limit\u2019)"),
         (_joint(cs="없는 좌표계"), "없는 좌표계"),
         (_joint(cs="global"), "조인트 「피벗」"),
@@ -262,16 +513,71 @@ def _force_load(payload: dict[str, Any]) -> None:
             "면 구속을 사용하지 않습니다",
         ),
         (
-            _in_case("initial", [{"name": "처음 속도", "type": "velocity"}]),
-            "처음 속도은(는) 아직 받지 않습니다",
+            _in_case("initial", [{"type": "velocity", "on": "전체"}]),
+            "속도(X, Y, Z)가 없습니다",
         ),
         (
-            _in_case("body_loads", [{"name": "밀기", "type": "force", "on": "막대"}]),
-            "바디 외력은(는) 아직 받지 않습니다",
+            _in_case("initial", [{"type": "environment_temperature", "value": 22}]),
+            "받는 초기조건은 처음 속도 하나입니다",
         ),
         (
-            _in_case("drivers", [{"name": "모터", "joint": "피벗", "kind": "angle"}]),
-            "회전각은(는) 아직 받지 않습니다",
+            _in_case(
+                "initial", [{"type": "velocity", "on": "없는 그룹", "vector": [1, 0, 0]}]
+            ),
+            "바디 선택 그룹 「없는 그룹」 이 점 파일에 없습니다",
+        ),
+        (
+            _in_case(
+                "body_loads",
+                [
+                    {
+                        "name": "밀기",
+                        "type": "force",
+                        "body": "막대",
+                        "cs": "피벗",
+                        "magnitude": 1,
+                        "direction": [0, 0, 0],
+                    }
+                ],
+            ),
+            "방향이 없거나 0 입니다",
+        ),
+        (
+            _in_case(
+                "body_loads",
+                [
+                    {
+                        "name": "밀기",
+                        "type": "force",
+                        "body": "ground",
+                        "cs": "피벗",
+                        "magnitude": 1,
+                        "direction": [1, 0, 0],
+                    }
+                ],
+            ),
+            "바닥(ground)이 아니라 파트를 적어야 합니다",
+        ),
+        (
+            _in_case(
+                "drivers",
+                [
+                    {
+                        "name": "모터",
+                        "joint": "피벗",
+                        "kind": "angle",
+                        "value": 10,
+                        "unit": "deg",
+                    }
+                ],
+            ),
+            multibody.POSITION_START,
+        ),
+        (
+            _in_case(
+                "drivers", [{"name": "모터", "joint": "피벗", "kind": "velocity", "value": 1}]
+            ),
+            "회전 조인트 「피벗」 는 속도 구동을 받지 않습니다",
         ),
         (
             _in_case(
@@ -307,17 +613,6 @@ def test_받지_않는_것은_까닭과_함께_막는다(
 ) -> None:
     made = _changed(change)
     assert any(said in one for one in _whys(made)), _whys(made)
-
-
-def test_힘_요소는_아직_받지_않는다() -> None:
-    def spring(payload: dict[str, Any]) -> None:
-        payload["conditions"]["force_elements"] = [
-            {"name": "받침", "type": "spring_damper", "base": "ground", "action": "막대"}
-        ]
-
-    made = _changed(spring)
-    assert any("스프링-댐퍼 「받침」" in one for one in _whys(made))
-    assert any(multibody.LATER in one for one in _whys(made))
 
 
 def test_해석에서_뺀_파트는_넘기고_그_파트를_가리킨_조인트는_막는다() -> None:

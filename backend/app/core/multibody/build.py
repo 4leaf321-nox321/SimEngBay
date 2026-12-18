@@ -23,7 +23,7 @@ from app.core import units
 from app.core.multibody import deck as deck_io
 from app.core.multibody import exudyn_adapter
 from app.core.multibody import histories as history_io
-from app.core.multibody.read import read
+from app.core.multibody.read import beyond, read
 from app.core.numbers import significant
 from app.core.spec import MultibodySpec
 from app.core.stages import ArtifactSpec, StageFailure, StageResult
@@ -50,10 +50,21 @@ def _payload(workdir: Path) -> dict[str, Any]:
     return loaded
 
 
-def make_deck(workdir: Path) -> dict[str, Any]:
-    """점 파일 → 기구 덱(쓰기까지). 가짜 실행기도 이것을 쓴다 — 덱은 진짜와 같다."""
+def make_deck(workdir: Path, *, solver: str = "exudyn") -> dict[str, Any]:
+    """점 파일 → 기구 덱(쓰기까지). 가짜 실행기도 이것을 쓴다 — 덱은 진짜와 같다.
+
+    그 솔버가 아직 받지 않는 종류(`read.beyond` — Mechanical 대조의 원통 조인트 · 힘 요소 …)
+    가 있으면 덱을 쓰기 전에 멈춘다. 작업 만들기 · DOE 가져오기가 먼저 막으니 뒤 받침이다."""
     payload = _payload(workdir)
     mechanism = read(payload)
+    flags = beyond(mechanism, solver)
+    if flags:
+        raise StageFailure(
+            "mechanism_invalid",
+            "이 솔버로는 걸 수 없는 조건이 있습니다: "
+            + "; ".join(f"{one.what} — {one.why}" for one in flags),
+            details={"solver": solver, "kinds": sorted({one.kind for one in flags})},
+        )
     try:
         system = units.declared_in(payload)
     except units.UnknownUnitSystem as failure:
@@ -75,6 +86,12 @@ def model_summary(deck: dict[str, Any]) -> dict[str, Any]:
         "time_step_s": significant(float(deck["time"]["step"])),
         "time_steps": int(deck["time"]["steps"]),
     }
+    # 힘 요소 · 바디 외력 · 처음 속도는 있을 때만 적는다(M-2 · M-3 의 요약은 그대로).
+    for key in ("force_elements", "body_loads"):
+        if deck.get(key):
+            summary[key] = len(deck[key])
+    if (deck.get("initial") or {}).get("project"):
+        summary["initial_velocity"] = True
     if len(masses) > 1:
         summary["mass_by_body"] = {name: significant(kg) for name, kg in masses.items()}
     if deck.get("warnings"):

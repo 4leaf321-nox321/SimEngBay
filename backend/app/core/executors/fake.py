@@ -514,7 +514,7 @@ def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
     if ctx.stage == "fetching":
         return _fetched(ctx)
     if ctx.stage == "modeling":
-        made = mechanism_build.make_deck(ctx.workdir)
+        made = mechanism_build.make_deck(ctx.workdir, solver=spec.solver)
         freedom = _freedom(made)
         return StageResult(
             artifacts=[ArtifactSpec("mechanism", ctx.workdir / deck_io.DECK_NAME)],

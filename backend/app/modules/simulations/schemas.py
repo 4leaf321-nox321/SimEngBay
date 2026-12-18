@@ -280,11 +280,16 @@ class ValuesOut(BaseModel):
     joint_force_n: dict[str, float] = Field(default_factory=dict)
     """조인트 → 반력(힘) 크기의 최대(N). 정해지지 않은 성분(중복 구속)은 빼고 잰다."""
     joint_moment_nmm: dict[str, float] = Field(default_factory=dict)
-    """조인트 → 반력 모멘트 크기의 최대(N·mm). 구동이 걸린 축은 0 이다(그 값은 구동 토크)."""
+    """조인트 → 반력 모멘트 크기의 최대(N·mm). 구동이 걸린 축은 0 이다(그 값은 구동 토크 ·
+    힘)."""
     driver_torque_nmm: dict[str, float] = Field(default_factory=dict)
     """구동 → 토크 |값| 의 최대(N·mm)."""
     driver_torque_rms_nmm: dict[str, float] = Field(default_factory=dict)
     """구동 → 토크 RMS(N·mm)."""
+    driver_force_n: dict[str, float] = Field(default_factory=dict)
+    """미끄럼 구동 → 힘 |값| 의 최대(N). 토크와 칸을 나눈다."""
+    driver_force_rms_n: dict[str, float] = Field(default_factory=dict)
+    """미끄럼 구동 → 힘 RMS(N)."""
     motion_displacement_mm: dict[str, float] = Field(default_factory=dict)
     """바디 운동(바디 · 「바디 @ 좌표계」) → 변위 크기의 최대(mm)."""
     motion_velocity_mm_s: dict[str, float] = Field(default_factory=dict)
@@ -601,6 +606,10 @@ class StudyPointOut(BaseModel):
     """다물체 — 구동 → 토크 |값| 의 최대(N·mm)."""
     driver_torque_rms_nmm: dict[str, float] = Field(default_factory=dict)
     """다물체 — 구동 → 토크 RMS(N·mm)."""
+    driver_force_n: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 |값| 의 최대(N). 토크와 칸을 나눈다."""
+    driver_force_rms_n: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 RMS(N)."""
     motion_displacement_mm: dict[str, float] = Field(default_factory=dict)
     """다물체 — 바디 운동 → 변위 크기의 최대(mm)."""
     motion_velocity_mm_s: dict[str, float] = Field(default_factory=dict)
@@ -664,7 +673,7 @@ class AnalysisColumnOut(BaseModel):
     key: str
     """`factor:<변수>` · `mode:<기준 차수>` · `max_mm` · `max_mpa` · `reaction:<영역>` ·
     `bolt:<볼트>` · `probe:<이름>` · 다물체 `joint-force:<조인트>` · `driver-torque:<구동>` ·
-    `motion:<바디>` · `mass_kg` …"""
+    `driver-force:<구동>` · `motion:<바디>` · `mass_kg` …"""
     label: str
     unit: str
     kind: Literal["factor", "result"]

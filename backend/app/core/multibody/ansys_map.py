@@ -23,7 +23,10 @@ MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력*
   세우고 반력 성분을 되돌린다(`SLIDE_ORDER`).
 - **반력 = -SMISC 1..6** — MPC184 의 구속력은 조인트가 base 쪽에 거는 힘의 base 틀(I 절점)
   성분이라, 조인트가 action 에 거는 힘(CompCore ADR 0014 의 12)으로 부호를 바꾼다. 구동 토크 =
-  -SMISC 6, 구동이 걸린 회전 조인트의 Z 모멘트는 0 으로 둔다(Exudyn 과 같다).
+  -SMISC 6, 구동이 걸린 회전 조인트의 Z 모멘트는 0 으로 둔다(Exudyn 과 같다). 모멘트는 MPC184
+  가 잰 **action 쪽 조인트 점** 둘레 그대로다(실측: 바닥 미끄럼의 Z 모멘트가 0) — 계약의 점과
+  같다(M-4a, CompCore 에 청한 Q1). Exudyn 쪽이 base 쪽 점에서 옮겨 온다
+  (`exudyn_adapter._to_contract`).
 - **수치 감쇠는 HHT-α**(α_m = 0)를 Exudyn 과 같은 ρ∞ 로(`integration`). generalized-α
   (α_m ≠ 0)는 MAPDL 에서 진폭 감쇠가 α_f · Δt 에 비례해 커서(탐색 9장) α_f 가 가장 작은
   HHT-α 를 쓴다. 풀이 로그가 되읽은 값으로 확인한다(`integration_echo`).
@@ -266,7 +269,7 @@ def releases(deck: dict[str, Any]) -> dict[str, tuple[int, ...]]:
     chosen: dict[str, list[int]] = {}
     count = 0
     for joint in deck["joints"]:
-        if joint.get("driver"):
+        if joint.get("drivers"):
             continue
         for component in RELEASE_ORDER:
             column = column_of.get((joint["name"], component))
@@ -416,7 +419,7 @@ def plan(deck: dict[str, Any]) -> Plan:
                 free_translations=(0 in free, 1 in free, 2 in free),
                 rotations=ROTATION_TYPES[frozenset(free & {3, 4, 5})],
                 held_dofs=tuple(k + 1 for k in range(6) if k not in free),
-                driven=bool(joint.get("driver")),
+                driven=bool(joint.get("drivers")),
                 csv=f"seb_j{index + 1}",
             )
         )
@@ -430,7 +433,8 @@ def plan(deck: dict[str, Any]) -> Plan:
 
 def driver_table(driver: dict[str, Any], end: float) -> list[tuple[float, float]]:
     """각속도 구동의 표(s, rad/s) — 덱의 배율 표 x 크기. 0 s 앞 · 끝 시각 뒤는 그 배율 그대로
-    (덱의 `angular_speed` 와 같다)라 MAPDL 표의 양 끝에 점을 더한다(표 밖을 늘이지 않게)."""
+    (덱의 `drive` 가 내는 빠르기와 같다)라 MAPDL 표의 양 끝에 점을 더한다(표 밖을 늘이지
+    않게)."""
     value = float(driver["value"])
     table = [(float(t), float(f)) for t, f in driver.get("table") or []]
     if not table:
@@ -1135,10 +1139,9 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
     - 0 s 줄은 풀이에 없다(`OUTRES,…,-N` 은 첫 걸음 뒤 N 점): 자리 · 회전은 처음 자리, 속도 ·
       각속도는 0(정지에서 시작), 가속도 · 각가속도 · 반력 · 구동 토크는 모른다(NaN).
     - 바디: 절점 좌표계(주축 R) 성분 → 전역(R @ 값), mm → m. 회전 = Rodrigues(R @ ROT).
-    - 조인트: 우리 성분 k = -SMISC[`order[k]`], 모멘트 N·mm → N·m. 모멘트는 **base 쪽 점**
-      (조인트 원점이 base 에 붙어 움직인 자리)으로 옮긴다 — MPC184 는 action 쪽 점에서 잰다
-      (실측: 바닥 미끄럼의 Z 모멘트가 0), Exudyn 은 base 쪽 점(marker 0)에서 잰다(미끄럼
-      변위 x 힘이 모멘트에 든다). 회전 조인트는 두 점이 붙어 있어 그대로다(`_gap`).
+    - 조인트: 우리 성분 k = -SMISC[`order[k]`], 모멘트 N·mm → N·m. 모멘트는 MPC184 가 잰
+      **action 쪽 점**(조인트 원점이 action 에 붙어 움직인 자리) 둘레 그대로다 — 계약의 점이다
+      (M-4a, Q1). M-5 는 base 쪽 점으로 옮겼다(그때 Exudyn 이 그 점이었다).
       구동이 걸린 회전 조인트는 Z 모멘트가 구동 토크다 — 구동 이력으로 옮기고 반력에서는
       0 으로 둔다(Exudyn 과 같다).
     - 바디 운동 이력의 자리(좌표계 원점 r): p = c + R r0, v = v_c + ω x r,
@@ -1177,17 +1180,16 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
         out[f"body.{index}.angular_velocity"] = np.vstack([still, speed[:, 3:6] @ turn.T])
         out[f"body.{index}.acceleration"] = np.vstack([unknown, push[:, 0:3] @ turn.T / MM])
         out[f"body.{index}.angular_acceleration"] = np.vstack([unknown, push[:, 3:6] @ turn.T])
-    drivers = {one["name"]: number for number, one in enumerate(deck["drivers"])}
     for index, joint in enumerate(deck["joints"]):
         record = saved["joints"][index]
         smisc = table(record["csv"])
         ours = -smisc[:, list(record["order"])]
         force = np.vstack([unknown, ours[:, 0:3]])
-        moment = np.vstack([unknown, ours[:, 3:6] / MM]) + np.cross(
-            _gap(deck, out, joint), force
-        )
-        if joint.get("driver") in drivers:
-            out[f"driver.{drivers[joint['driver']]}.effort"] = moment[:, 2].copy()
+        moment = np.vstack([unknown, ours[:, 3:6] / MM])
+        # Mechanical 대조는 회전 구동(각속도)만 받는다(`read.ANSYS_GROUPS`).
+        for driver in deck_io.drivers_of(deck, joint):
+            number = deck_io.driver_index(deck, driver["name"])
+            out[f"driver.{number}.effort"] = moment[:, 2].copy()
             moment[:, 2] = 0.0
         out[f"joint.{index}.force"] = force
         out[f"joint.{index}.moment"] = moment
@@ -1212,17 +1214,3 @@ def to_histories(deck: dict[str, Any], saved: dict[str, Any], folder: Path) -> d
             + np.cross(spin, np.cross(spin, lever))
         )
     return out
-
-
-def _gap(deck: dict[str, Any], arrays: dict[str, Any], joint: dict[str, Any]) -> np.ndarray:
-    """조인트 원점의 action 쪽 점 - base 쪽 점(m), base 에 붙어 도는 조인트 좌표계 성분 (M, 3).
-    회전 조인트는 0 에 가깝고(구속 잔차), 미끄럼은 (0, 0, 미끄럼 변위)다."""
-    frame = np.asarray(joint["axes"], dtype=float).T  # 열이 x · y · z(전역)
-    origin = np.asarray(joint["origin"], dtype=float)
-    base_at, base_turn, base_center = mechanism_checks.pose(deck, arrays, joint["base"])
-    act_at, act_turn, act_center = mechanism_checks.pose(deck, arrays, joint["action"])
-    apart = (act_at + act_turn @ (origin - act_center)) - (
-        base_at + base_turn @ (origin - base_center)
-    )
-    local: np.ndarray = np.einsum("mji,mj->mi", base_turn @ frame, apart)
-    return local

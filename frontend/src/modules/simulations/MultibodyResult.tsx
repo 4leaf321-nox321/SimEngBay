@@ -7,9 +7,9 @@
  *
  * - **조인트 반력** — 조인트가 움직이는 파트(`on`)에 거는 힘 · 모멘트를 기준 파트(`base`)에 붙어 도는
  *   조인트 좌표계(`frame`) 성분으로. 중복 구속으로 하나로 정해지지 않는 성분(`undetermined`)은
- *   **흐리게** 그리고 까닭을 적는다. 구동이 걸린 조인트(`driven_by`)의 Z 모멘트는 0 이다 — 그 값은 구동
- *   토크 이력에 있다(CompCore ADR 0014 의 12).
- * - **구동 힘·토크** — 구동이 정해진 움직임을 지키려고 낸 토크.
+ *   **흐리게** 그리고 까닭을 적는다. 구동이 정하는 성분(`driven_by` — 회전 구동의 Z 모멘트 · 미끄럼
+ *   구동의 Z 힘, 원통은 둘까지)은 0 이다 — 그 값은 구동 이력에 있다(CompCore ADR 0014 의 12).
+ * - **구동 힘·토크** — 구동이 정해진 움직임을 지키려고 낸 토크(회전 구동) · 힘(미끄럼 구동, `quantity`).
  * - **바디 운동** — 점의 변위 · 속도 · 가속도, 파트의 각속도 · 각가속도(전역 성분).
  *
  * 그림 옆의 「크기 최대」 는 스터디 비교의 값과 같은 규칙이다(`multibody.ts` — 서버 `values.py`).
@@ -31,7 +31,10 @@ import type {
 import { shownMass, shownValue } from '@/modules/simulations/format'
 import {
   AXES,
+  COMPONENT_LABELS,
   determinedEffort,
+  drivenOf,
+  effortIsForce,
   effortPeak,
   hiddenOf,
   reactionPeak,
@@ -194,9 +197,9 @@ function ReactionView({
     !history.base || history.base === 'ground'
       ? `전역에 선 조인트 좌표계${frame}`
       : `「${history.base}」 에 붙어 함께 도는 조인트 좌표계${frame}`
-  const driven = history.driven_by
-  const driverShown =
-    !!driven && result.histories.some((one) => one.type === 'driver_effort' && one.driver === driven)
+  const driven = Object.entries(drivenOf(history))
+  const shownDriver = (driver: string) =>
+    result.histories.some((one) => one.type === 'driver_effort' && one.driver === driver)
   return (
     <div className="space-y-2">
       <p className="text-muted-foreground text-xs">
@@ -230,28 +233,29 @@ function ReactionView({
           반력에는 하나로 정해지지 않는 성분이 섞였을 수 있습니다.
         </p>
       )}
-      {driven && (
-        <p className="text-muted-foreground text-xs">
-          이 조인트는 구동 「{driven}」 가 돌립니다. Z 모멘트는 그 구동의 토크라 이 반력에서는 0 이고, 값은 구동
-          힘·토크 이력에 있습니다.{' '}
-          {driverShown ? (
-            <Button size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => onOpenDriver(driven)}>
-              그 이력 보기
+      {driven.map(([component, driver]) => (
+        <p key={component} className="text-muted-foreground text-xs">
+          구동 「{driver}」 가 이 조인트의 {COMPONENT_LABELS[component] ?? component} 성분을 정합니다. 그 성분은 이
+          반력에서 0 이고, 값은 그 구동의 {component.startsWith('force') ? '힘' : '토크'} 이력에 있습니다.{' '}
+          {shownDriver(driver) ? (
+            <Button size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => onOpenDriver(driver)}>
+              「{driver}」 이력 보기
             </Button>
           ) : (
             '그 이력은 남기지 않았습니다 — CAD 의 이력 요청에 더하면 다음 풀이부터 보입니다.'
           )}
         </p>
-      )}
+      ))}
     </div>
   )
 }
 
 function EffortView({ history, result }: { history: DriverEffortHistory; result: MultibodyResultData }) {
-  const unit = shownUnit(history.unit ?? result.units.moment)
+  const force = effortIsForce(history)
+  const unit = shownUnit(history.unit ?? (force ? result.units.force : result.units.moment))
   const determined = determinedEffort(history, result.checks.redundant)
   const peak = effortPeak(history, result.checks.redundant)
-  const label = !history.quantity || history.quantity === 'torque' ? '토크' : '힘'
+  const label = force ? '힘' : '토크'
   const columns = useMemo(() => ({ value: history.value }), [history])
   return (
     <div className="space-y-2">
@@ -401,6 +405,16 @@ export function MultibodyResult({ result }: Props) {
             {result.solver_version ? ` ${result.solver_version}` : ''}
           </dd>
         </div>
+        {checks.initial_velocity && (
+          <div className="col-span-2">
+            <dt className="text-muted-foreground text-xs">처음 속도</dt>
+            <dd className="font-medium">
+              {checks.initial_velocity.changed.length > 0
+                ? `조인트에 맞게 덜어 냄 — ${checks.initial_velocity.changed.map((one) => `「${one}」`).join(' · ')}`
+                : '준 값 그대로(조인트와 맞음)'}
+            </dd>
+          </div>
+        )}
         {residual?.joint && (
           <div className="col-span-2">
             <dt className="text-muted-foreground text-xs">구속 잔차(가장 큰 조인트)</dt>

@@ -87,13 +87,38 @@ export function reactionPeak(
   return hidden === null ? null : peakOf(history[part], hidden, part)
 }
 
-/** 구동 토크가 하나로 정해졌나 — `undetermined` 가 거짓이거나, 없는데 중복 구속이 0. */
+/** 반력 성분의 이름 — 구동이 정하는 성분을 글로 적을 때. */
+export const COMPONENT_LABELS: Record<string, string> = {
+  'force.x': 'X 힘',
+  'force.y': 'Y 힘',
+  'force.z': 'Z 힘',
+  'moment.x': 'X 모멘트',
+  'moment.y': 'Y 모멘트',
+  'moment.z': 'Z 모멘트',
+}
+
+/**
+ * 구동이 정하는 반력 성분 → 구동 이름. 옛 결과(M-4a 전)는 구동 이름 하나였다 — 회전 구동만 있었으니
+ * Z 모멘트다.
+ */
+export function drivenOf(history: JointReactionHistory): Record<string, string> {
+  const driven = history.driven_by
+  if (!driven) return {}
+  return typeof driven === 'string' ? { 'moment.z': driven } : driven
+}
+
+/** 구동 힘 · 토크가 하나로 정해졌나 — `undetermined` 가 거짓이거나, 없는데 중복 구속이 0. */
 export function determinedEffort(history: DriverEffortHistory, redundant: number | null | undefined): boolean {
   if (typeof history.undetermined === 'boolean') return !history.undetermined
   return redundant === 0
 }
 
-/** 구동 토크 `|값|` 의 최대 — 정해지지 않았거나 값이 없으면 `null`. */
+/** 회전 구동이면 토크, 미끄럼 구동이면 힘(`quantity`) — 옛 결과에는 칸이 없다(토크). */
+export function effortIsForce(history: DriverEffortHistory): boolean {
+  return history.quantity === 'force'
+}
+
+/** 구동 토크 · 힘 `|값|` 의 최대 — 정해지지 않았거나 값이 없으면 `null`. */
 export function effortPeak(history: DriverEffortHistory, redundant: number | null | undefined): number | null {
   if (!determinedEffort(history, redundant)) return null
   const values = (history.value ?? []).filter(finite)

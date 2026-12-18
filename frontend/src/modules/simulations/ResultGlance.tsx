@@ -17,7 +17,7 @@ import { simulationApi } from '@/modules/simulations/api'
 import type { Convergence, Measurement, Simulation, Stage } from '@/modules/simulations/api'
 import { rangeText, shownForce, shownMass, shownValue } from '@/modules/simulations/format'
 import { STAGE_LABELS, shownDuration } from '@/modules/simulations/labels'
-import { effortPeak, reactionPeak, shownUnit } from '@/modules/simulations/multibody'
+import { effortIsForce, effortPeak, reactionPeak, shownUnit } from '@/modules/simulations/multibody'
 import { isHarmonic, isMultibody, isRandom, isStatic } from '@/modules/simulations/ResultPanel'
 import type { AnyResult } from '@/modules/simulations/ResultPanel'
 import { StatusBadge } from '@/shared/components/StatusBadge'
@@ -60,15 +60,21 @@ export function headline(simulation: Simulation, result: AnyResult | null): Stat
   if (result && isMultibody(result)) {
     // **다물체는 메시가 없다** — 풀이를 믿어도 되는지 가르는 둘(자유도 · 일률 균형), 그리고 이력의
     // 대표 숫자 — 가장 큰 구동 토크 · 가장 큰 조인트 반력(스터디 비교 값과 같은 규칙, `multibody.ts`).
+    // 미끄럼 구동의 힘(N)은 토크(N·mm)와 견주지 않는다 — 회전 구동이 없을 때만 「구동 힘 최대」로 보인다.
     const { dof, redundant, power_balance_pct: power } = result.checks
-    const torques = result.histories.flatMap((one) =>
-      one.type === 'driver_effort' ? [{ name: one.driver, size: effortPeak(one, redundant), unit: one.unit }] : [],
+    const efforts = result.histories.flatMap((one) =>
+      one.type === 'driver_effort'
+        ? [{ name: one.driver, size: effortPeak(one, redundant), unit: one.unit, force: effortIsForce(one) }]
+        : [],
     )
     const forces = result.histories.flatMap((one) =>
       one.type === 'joint_reaction' ? [{ name: one.joint, size: reactionPeak(one, redundant, 'force') }] : [],
     )
-    const torque = torques.filter((one) => one.size !== null).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
-    const force = forces.filter((one) => one.size !== null).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
+    const largest = <T extends { size: number | null }>(rows: T[]): T | undefined =>
+      rows.filter((one) => one.size !== null).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
+    const torque = largest(efforts.filter((one) => !one.force))
+    const push = largest(efforts.filter((one) => one.force))
+    const force = largest(forces)
     return [
       {
         label: '자유도',
@@ -84,7 +90,15 @@ export function headline(simulation: Simulation, result: AnyResult | null): Stat
               hint: torque.name,
             },
           ]
-        : []),
+        : push
+          ? [
+              {
+                label: '구동 힘 최대',
+                value: shownValue(push.size, shownUnit(push.unit ?? result.units.force)),
+                hint: push.name,
+              },
+            ]
+          : []),
       ...(force
         ? [{ label: '반력 최대', value: shownForce(force.size, shownUnit(result.units.force)), hint: force.name }]
         : []),

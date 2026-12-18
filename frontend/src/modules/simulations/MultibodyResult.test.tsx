@@ -122,7 +122,7 @@ describe('다물체 동역학 결과', () => {
     expect(screen.getByText(/「크랭크」 에 붙어 함께 도는 조인트 좌표계 「핀B」의 성분/)).toBeDefined()
   })
 
-  it('구동이 걸린 조인트는 Z 모멘트가 구동 토크 이력에 있다고 말하고 그리로 넘어간다', async () => {
+  it('구동이 걸린 조인트는 Z 모멘트가 구동 토크 이력에 있다고 말하고 그리로 넘어간다(옛 결과의 이름 하나)', async () => {
     const driven: MultibodyResultData = {
       ...crank,
       checks: { ...crank.checks, redundant: 0 },
@@ -143,10 +143,11 @@ describe('다물체 동역학 결과', () => {
     }
     render(<MultibodyResult result={driven} />)
     expect(screen.getByText(/전역에 선 조인트 좌표계 「회전축」의 성분/)).toBeDefined()
-    expect(screen.getByText(/Z 모멘트는 그 구동의 토크라 이 반력에서는 0/)).toBeDefined()
+    expect(screen.getByText(/구동 「모터」 가 이 조인트의 Z 모멘트 성분을 정합니다/)).toBeDefined()
+    expect(screen.getByText(/값은 그 구동의 토크 이력에 있습니다/)).toBeDefined()
     await userEvent.click(screen.getByRole('button', { name: '모멘트' }))
     expect(screen.getByText('10 N·mm')).toBeDefined()
-    await userEvent.click(screen.getByRole('button', { name: '그 이력 보기' }))
+    await userEvent.click(screen.getByRole('button', { name: '「모터」 이력 보기' }))
     expect(screen.getByRole('button', { name: '구동 힘·토크 · 모터' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('img', { name: '구동 모터 토크 시간 이력' })).toBeDefined()
     expect(screen.getByText('16.9 N·mm')).toBeDefined()
@@ -163,7 +164,46 @@ describe('다물체 동역학 결과', () => {
       />,
     )
     expect(screen.getByText(/그 이력은 남기지 않았습니다/)).toBeDefined()
-    expect(screen.queryByRole('button', { name: '그 이력 보기' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '「모터」 이력 보기' })).toBeNull()
+  })
+
+  it('원통의 구동 둘은 성분마다 그 구동을 말하고, 미끄럼 구동은 힘(N)으로 그린다', async () => {
+    const cylinder: MultibodyResultData = {
+      ...crank,
+      units: { ...crank.units, force: 'N', moment: 'N*mm' },
+      checks: { ...crank.checks, redundant: 0, initial_velocity: { projected: true, changed: ['몸통'] } },
+      histories: [
+        {
+          type: 'joint_reaction',
+          joint: '원통',
+          frame: '원통축',
+          base: 'ground',
+          on: '몸통',
+          force: { x: [0.2, 0.2, 0.2], y: [0, 0, 0], z: [0, 0, 0] },
+          moment: { x: [55, 55, 55], y: [0, 0, 0], z: [0, 0, 0] },
+          undetermined: [],
+          driven_by: { 'moment.z': '돌림', 'force.z': '올림' },
+        },
+        {
+          type: 'driver_effort',
+          driver: '올림',
+          joint: '원통',
+          quantity: 'force',
+          unit: 'N',
+          value: [2.91, 2.91, 2.77],
+          undetermined: false,
+        },
+      ],
+    }
+    render(<MultibodyResult result={cylinder} />)
+    expect(screen.getByText(/구동 「돌림」 가 이 조인트의 Z 모멘트 성분을 정합니다/)).toBeDefined()
+    expect(screen.getByText(/구동 「올림」 가 이 조인트의 Z 힘 성분을 정합니다/)).toBeDefined()
+    // 「돌림」 의 이력은 남기지 않았다 — 「올림」 만 넘어갈 수 있다.
+    expect(screen.queryByRole('button', { name: '「돌림」 이력 보기' })).toBeNull()
+    expect(screen.getByText('조인트에 맞게 덜어 냄 — 「몸통」')).toBeDefined()
+    await userEvent.click(screen.getByRole('button', { name: '「올림」 이력 보기' }))
+    expect(screen.getByRole('img', { name: '구동 올림 힘 시간 이력' })).toBeDefined()
+    expect(screen.getByText('2.91 N')).toBeDefined()
   })
 
   it('값이 없는 시각은 0 으로 메우지 않는다', () => {

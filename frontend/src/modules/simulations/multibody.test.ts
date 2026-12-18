@@ -6,7 +6,14 @@
 import { describe, expect, it } from 'vitest'
 
 import type { DriverEffortHistory, JointReactionHistory } from '@/modules/simulations/api'
-import { effortPeak, reactionPeak, shownUnit, targetOf } from '@/modules/simulations/multibody'
+import {
+  drivenOf,
+  effortIsForce,
+  effortPeak,
+  reactionPeak,
+  shownUnit,
+  targetOf,
+} from '@/modules/simulations/multibody'
 
 const PIN: JointReactionHistory = {
   type: 'joint_reaction',
@@ -50,6 +57,21 @@ describe('다물체 크기 최대', () => {
     expect(effortPeak({ ...TORQUE, undetermined: null }, 3)).toBeNull()
     expect(effortPeak({ ...TORQUE, undetermined: undefined }, 0)).toBe(4)
     expect(effortPeak({ ...TORQUE, value: [null, null] }, 0)).toBeNull()
+  })
+
+  it('구동이 정하는 성분은 성분 → 구동, 옛 결과의 이름 하나는 Z 모멘트다', () => {
+    expect(drivenOf({ ...PIN, driven_by: { 'moment.z': '돌림', 'force.z': '올림' } })).toEqual({
+      'moment.z': '돌림',
+      'force.z': '올림',
+    })
+    expect(drivenOf({ ...PIN, driven_by: '모터' })).toEqual({ 'moment.z': '모터' })
+    expect(drivenOf(PIN)).toEqual({})
+  })
+
+  it('미끄럼 구동은 힘이다 — 옛 결과(칸 없음)는 토크', () => {
+    expect(effortIsForce({ ...TORQUE, quantity: 'force', unit: 'N' })).toBe(true)
+    expect(effortIsForce(TORQUE)).toBe(false)
+    expect(effortIsForce({ ...TORQUE, quantity: undefined })).toBe(false)
   })
 
   it('단위 · 이름을 화면 글자로', () => {

@@ -107,6 +107,8 @@ describe('정적 · 조화 DOE', () => {
       joint_force_n: { '크랭크 핀': torque / 30 },
       driver_torque_nmm: { 모터: torque },
       driver_torque_rms_nmm: { 모터: torque / 3.5 },
+      driver_force_n: { 밀기: torque / 10 },
+      driver_force_rms_n: { 밀기: torque / 20 },
       motion_displacement_mm: { 피스톤: length * 2 },
     })
     const study: Study = {
@@ -121,6 +123,8 @@ describe('정적 · 조화 DOE', () => {
       'joint-force:크랭크 핀',
       'driver-torque:모터',
       'driver-torque-rms:모터',
+      'driver-force:밀기',
+      'driver-force-rms:밀기',
       'motion:피스톤',
     ])
     render(
@@ -129,6 +133,8 @@ describe('정적 · 조화 DOE', () => {
       </MemoryRouter>,
     )
     expect(screen.getByText('구동 모터 토크 최대 (N·mm)')).toBeDefined()
+    // 미끄럼 구동은 힘(N) — 토크 칸에 섞지 않는다(서버 `driver_force_n`).
+    expect(screen.getByText('구동 밀기 힘 최대 (N)')).toBeDefined()
     expect(screen.getByRole('img', { name: /크랭크 길이 대 조인트 크랭크 핀 반력 최대/ })).toBeDefined()
     expect(screen.getByText(/값은 이력마다 크기의 시간 최대입니다/)).toBeDefined()
   })

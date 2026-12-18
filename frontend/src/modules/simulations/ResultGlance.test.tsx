@@ -79,6 +79,25 @@ describe('한눈에 보기 줄', () => {
     expect(stats[3]).toMatchObject({ value: '5 N', hint: '크랭크 핀' })
   })
 
+  it('미끄럼 구동의 힘은 토크와 견주지 않는다 — 회전 구동이 없을 때만 구동 힘 최대', () => {
+    const zero = { x: [0, 0], y: [0, 0], z: [0, 0] }
+    const reaction = { type: 'joint_reaction', joint: '레일', force: zero, moment: zero, undetermined: [] }
+    const push = { type: 'driver_effort', driver: '밀기', unit: 'N', quantity: 'force', value: [0, 250] }
+    const turn = { type: 'driver_effort', driver: '돌림', unit: 'N*mm', quantity: 'torque', value: [0, -12] }
+    const glance = (histories: unknown[]) =>
+      headline(SIM, {
+        recipe: 'multibody',
+        units: { force: 'N', moment: 'N*mm' },
+        time: [0, 1],
+        histories,
+        checks: { dof: 0, redundant: 0, steps: 10, step_s: 0.1, power_balance_pct: 0.01 },
+        warnings: [],
+      } as unknown as AnyResult)
+    // 250 N 이 12 N·mm 보다 「크다」고 고르지 않는다 — 단위가 다르다.
+    expect(glance([reaction, push, turn])[2]).toMatchObject({ label: '구동 토크 최대', value: '12 N·mm', hint: '돌림' })
+    expect(glance([reaction, push])[2]).toMatchObject({ label: '구동 힘 최대', value: '250 N', hint: '밀기' })
+  })
+
   it('메시 수렴과 실측을 한 마디로', () => {
     expect(convergenceWord(null).text).toBe('점검 안 함')
     const levels = [{ status: 'done' }, { status: 'done' }]

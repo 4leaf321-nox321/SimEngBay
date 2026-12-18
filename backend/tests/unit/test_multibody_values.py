@@ -2,9 +2,9 @@
 
 스터디 비교 · CSV · 다변수 분석 · MCP `/values` 가 같은 값을 본다. 여기서 못 박는 것:
 
-- 이력마다 크기의 시간 최대 — 조인트 반력(힘 N · 모멘트 N·mm), 구동 토크(최대 · RMS, N·mm),
-  바디 운동(변위 mm · 속도 mm/s · 가속도 mm/s²). 결과의 단위(SI 로 내보낸 점이면 m · N*m)를
-  옮긴다 — 모르는 단위면 비운다.
+- 이력마다 크기의 시간 최대 — 조인트 반력(힘 N · 모멘트 N·mm), 구동 토크(회전 구동, 최대 ·
+  RMS, N·mm) · 구동 힘(미끄럼 구동, 최대 · RMS, N — M-4a), 바디 운동(변위 mm · 속도 mm/s ·
+  가속도 mm/s²). 결과의 단위(SI 로 내보낸 점이면 m · N*m)를 옮긴다 — 모르는 단위면 비운다.
 - **정해지지 않은 성분**(중복 구속)은 빼고 잰다. 남은 성분이 내내 0 이면(자유 축뿐) 모름이다.
   성분을 가리지 못한 결과(`undetermined` 가 없음)는 중복 구속이 있으면 그 조인트를 비운다.
 - 값이 빈 시각(`null` — Mechanical 은 0 s 의 반력 · 가속도를 모른다)은 건너뛴다.
@@ -78,7 +78,7 @@ DRIVEN = {
     "force": _vector([0.0, 0.1, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
     "moment": _vector([3.0, 0.0, -6.0], [4.0, 0.0, 8.0], [0.0, 0.0, 0.0]),
     "undetermined": [],
-    "driven_by": "모터",
+    "driven_by": {"moment.z": "모터"},
 }
 TORQUE = {
     "type": "driver_effort",
@@ -177,6 +177,46 @@ def test_빈_시각은_건너뛰고_남는_시각이_없으면_비운다() -> No
     # 성분의 길이가 어긋난 이력은 읽지 않는다(망가진 파일 — 짐작하지 않는다).
     broken = {**PIN, "force": _vector([1.0, 2.0], [1.0, 2.0, 3.0], [0.0])}
     assert values.read(_result([broken])).joint_force_n == {}
+
+
+def test_미끄럼_구동은_힘으로_따로_꺼낸다() -> None:
+    """미끄럼 구동의 `driver_effort` 는 `quantity: force`(N) — 토크 칸에 섞지 않는다."""
+    push = {
+        "type": "driver_effort",
+        "driver": "구동",
+        "joint": "미끄럼",
+        "quantity": "force",
+        "unit": "N",
+        "value": [3.0, -4.0, 0.0],
+        "undetermined": False,
+    }
+    found = values.read(_result([TORQUE, push], checks={"dof": 0, "redundant": 0}))
+    assert found.driver_torque_nmm == {"모터": 4.0}
+    assert found.driver_force_n == {"구동": 4.0}
+    assert math.isclose(found.driver_force_rms_n["구동"], math.sqrt(25 / 3))
+    assert "구동" not in found.driver_torque_nmm
+    # SI 로 내보낸 점도 힘은 N 그대로, 모르는 힘 단위면 비운다.
+    si = values.read(_result([push], units=SI, checks={"dof": 0, "redundant": 0}))
+    assert si.driver_force_n == {"구동": 4.0}
+    odd = values.read(_result([{**push, "unit": "lbf"}], units={**MM, "force": "lbf"}))
+    assert odd.driver_force_n == {} and odd.driver_force_rms_n == {}
+    # 정해지지 않은 구동 힘은 비운다.
+    stuck = values.read(_result([{**push, "undetermined": True}]))
+    assert stuck.driver_force_n == {}
+    # 스터디 표의 열 — `driver-force:<구동>` · `driver-force-rms:<구동>`(N).
+    points = [
+        _point(1, 40, driver_force_n={"구동": 3.34}, driver_force_rms_n={"구동": 3.3}),
+        _point(2, 50, driver_force_n={"구동": 3.05}, driver_force_rms_n={"구동": 2.9}),
+    ]
+    columns = analysis.columns_of(_study(points))
+    assert [(one.key, one.label, one.unit) for one in columns if one.kind == "result"] == [
+        ("driver-force:구동", "구동 구동 힘 최대", "N"),
+        ("driver-force-rms:구동", "구동 구동 힘 RMS", "N"),
+    ]
+    head, rows = services.study_table(_study(points))
+    at = head.index("구동 구동 힘 최대 (N)")
+    assert head[at + 1] == "구동 구동 힘 RMS (N)"
+    assert [row[at] for row in rows] == ["3.34", "3.05"]
 
 
 def test_바디_운동은_고른_점이_있으면_바디_at_좌표계로_적는다() -> None:

@@ -1,6 +1,8 @@
-"""다물체 동역학(`multibody`)을 받는 길(ADR 0017 의 M-1 · M-2 · M-5) — **미리 보기는 기구를
-보이고, 작업은 Exudyn 으로(대조는 Mechanical 로) 건다.** 레시피 · 솔버 짝이 안 맞으면 만들기
-전에 까닭으로 막는다(SIMULATIONS-47).
+"""다물체 동역학(`multibody`)을 받는 길(ADR 0017 의 M-1 · M-2 · M-5 · M-4a) — **미리 보기는
+기구를 보이고, 작업은 Exudyn 으로(대조는 Mechanical 로) 건다.** 레시피 · 솔버 짝이 안 맞으면
+만들기 전에 까닭으로 막는다(SIMULATIONS-47). Mechanical 대조가 아직 받지 않는 종류(원통
+조인트 · 힘 요소 · 바디 외력 · 처음 속도 …)도 만들기 전에 막는다(SIMULATIONS-30, 사용자 결정
+U2).
 
 전에는 미리 보기가 `multibody` 를 모달로 폈다 — 진자가 조인트 · 구동 · 이력이 다 사라진 「구속
 없는 강체 모달」 로 보였다(2026-12-18). 픽스처는 CompCore v0.37.0 의 「동역학_*」 셋이다.
@@ -27,6 +29,8 @@ from tests.api.conftest import Signed
 DOE = Path(__file__).resolve().parents[1] / "fixtures" / "doe"
 PENDULUM = DOE / "동역학_진자"
 CRANK = DOE / "동역학_슬라이더크랭크"
+SPRING = DOE / "동역학_스프링예하중"
+CYLINDER = DOE / "동역학_원통구동둘"
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 
 
@@ -134,6 +138,109 @@ def test_미리보기는_크랭크의_구동을_rpm_과_rad_s_로_보인다(
     ]
     joints = [one["detail"] for one in body["conditions"]["lines"] if one["kind"] == "joint"]
     assert joints[-1] == "미끄럼 · 바닥 → 「피스톤」 · 좌표계 「미끄럼축」"
+
+
+def test_미리보기는_나머지_칸을_기구_줄로_보인다(client: TestClient, member: Signed) -> None:
+    """M-4a — 힘 요소 · 바디 외력 · 처음 속도 · 미끄럼 구동도 줄 하나씩, 값은 내보내기 계의
+    단위 그대로(구동은 SI 를 곁들인다)."""
+
+    def lines(folder: str, kinds: set[str]) -> list[tuple[str, str, str]]:
+        raw = (DOE / folder / "points" / "p0001.json").read_bytes()
+        found = _preview(client, member, raw)["conditions"]["lines"]
+        assert all(one["status"] == "applied" for one in found), found
+        return [
+            (one["label"], one["detail"], one["why"]) for one in found if one["kind"] in kinds
+        ]
+
+    assert lines("동역학_스프링예하중", {"force_element"}) == [
+        (
+            "스프링-댐퍼 「누름 스프링」",
+            "바닥 → 「블록」 · 좌표계 「바닥끝」 → 「블록끝」 · 강성 0.4 N/mm"
+            " · 감쇠 0.005 N.s/mm · 예하중 2 N",
+            "",
+        )
+    ]
+    assert lines("동역학_부싱", {"force_element"}) == [
+        (
+            "부싱 「고무」",
+            "「팔」 → 「추」 · 좌표계 「부싱」 · 강성 (4, 1, 4) N/mm · 감쇠 (0.022, 0.011,"
+            " 0.022) N.s/mm · 회전 강성 (2000, 2000, 2000) N*mm/rad · 회전 감쇠 (4, 4, 4)"
+            " N*mm*s/rad",
+            "",
+        )
+    ]
+    assert lines("동역학_외부토크", {"body_load"}) == [
+        (
+            "외부 토크 「비틀기」",
+            "2 N*mm · 파트 「막대」 · 좌표계 「토크축」 원점 · 방향 (0, 0, 1)(공간에 고정)",
+            "",
+        )
+    ]
+    assert lines("동역학_처음속도진자", {"initial"}) == [
+        (
+            "처음 속도 「전체」",
+            "(500, 0, 0) mm/s · 파트 「막대」 · 조인트와 맞지 않는 성분은 덜어 냅니다",
+            "",
+        )
+    ]
+    assert lines("동역학_원통구동둘", {"joint", "driver"}) == [
+        ("조인트 「원통」", "원통 · 바닥 → 「몸통」 · 좌표계 「원통축」", ""),
+        ("구동 「돌림」", "각속도 6 rad/s · 조인트 「원통」 · 시간별 배율 2점", ""),
+        ("구동 「올림」", "속도 200 mm/s (0.2 m/s) · 조인트 「원통」 · 시간별 배율 2점", ""),
+    ]
+    (angle,) = lines("동역학_회전각진자", {"driver"})
+    assert angle[1] == "회전각 90 deg (1.5708 rad) · 조인트 「피벗」 · 시간별 배율 2점"
+    assert "자리 구동의 시간 배율이 꺾이는 곳마다" in angle[2]
+
+
+def test_Mechanical_대조가_받지_않는_종류는_만들기_전에_막는다(
+    client: TestClient, member: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """사용자 결정 U2 — Mechanical 대조는 1차(M-5)의 종류만. 작업 만들기는 까닭으로 막고,
+    DOE 가져오기는 그 사슬만 까닭과 함께 건너뛴다. Exudyn 으로는 걸린다."""
+    topology = (SPRING / "points" / "p0001.json").read_bytes()
+    refused = _create(
+        client, member, {"recipe": "multibody", "solver": "ansys", "case": "놓기"}, topology
+    )
+    assert refused.status_code == 400, refused.text
+    error = refused.json()["error"]
+    assert error["code"] == code("SIMULATIONS", 30)
+    assert error["message"] == (
+        "Mechanical 대조로는 걸 수 없는 조건이 있습니다: 스프링-댐퍼 「누름 스프링」 —"
+        " 스프링-댐퍼은(는) Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019"
+        " 으로 푸십시오."
+    )
+    made = _create(client, member, {"recipe": "multibody", "case": "놓기"}, topology)
+    assert made.status_code == 201, made.text
+    assert (made.json()["spec"]["solver"], made.json()["status"]) == ("exudyn", "done")
+
+    folder = _fresh(CYLINDER, tmp_path, monkeypatch)
+    imported = client.post(
+        "/api/simulations/doe/import",
+        json={
+            "path": str(folder),
+            "spec": {"recipe": "multibody", "solver": "ansys"},
+            "workspace_slug": member.workspace,
+        },
+        headers=member.headers,
+    )
+    assert imported.status_code == 201, imported.text
+    body = imported.json()
+    assert body["created"] == []
+    skipped = {one["case"]: one["skip_reason"] for one in body["skipped"]}
+    assert set(skipped) == {"구동 둘", "돌리며 떨어뜨리기"}
+    assert skipped["구동 둘"] == (
+        "Mechanical 대조로는 걸 수 없는 조건이 있습니다: 조인트 「원통」 — 원통 조인트은(는)"
+        " Mechanical 대조가 아직 받지 않습니다. 솔버 \u2018exudyn\u2019 으로 푸십시오. · 구동"
+        " 「올림」 — 속도 구동은(는) Mechanical 대조가 아직 받지 않습니다. 솔버"
+        " \u2018exudyn\u2019 으로 푸십시오."
+    )
+    # 같은 폴더를 Exudyn 으로 가져오면 케이스마다 작업 하나씩 끝까지 돈다.
+    folder = _fresh(CYLINDER, tmp_path / "exudyn", monkeypatch)
+    assert _imported_solvers(client, member, folder, {"recipe": "multibody"}) == [
+        "exudyn",
+        "exudyn",
+    ]
 
 
 def test_DOE_미리보기도_기구를_보인다(client: TestClient, member: Signed) -> None:

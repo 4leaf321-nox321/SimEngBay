@@ -3,13 +3,14 @@
 정답을 모르는 운영 점에서도 설정 · 질량 · 기구 실수를 잡으려는 것이다(구조 쪽 `mass_warning`
 과 같은 자리). 셋이다.
 
-- **일률 점검**(`power_balance`) — Σ 구동 일률 + 중력 일률 = d(운동 에너지)/dt. 운동 에너지는
-  속도에서, 미분은 출력 시각의 중앙 차분으로 셈한다 — 가속도로 셈하면 항등식이라 ρ∞ 실수를 못
-  잡는다(크랭크에서 ρ∞ = 1 이면 102 % 어긋난다, 0.8 이면 0.02 % 아래). 구동 시간 표의 꺾인 점
-  옆은 뺀다(가속도가 뛰어 차분이 틀린다).
-- **구속 잔차**(`residual`) — 풀이 뒤 조인트의 두 틀이 정말 붙어 있나(자리 · 축 · 구동 각).
-  과구속이면 Exudyn 이 특이 야코비안을 무시하고 푸는데(`ignoreSingularJacobian`), 진짜로 모순된
-  조인트(축이 어긋난 둘)도 그렇게 「풀린」 것처럼 지나간다 — 여기서 잡는다.
+- **일률 점검**(`power_balance`) — Σ 들어온 일률 = d(운동 에너지)/dt. 들어온 일률은 중력 ·
+  구동(힘 · 토크 x 구동 빠르기) · 스프링 · 부싱 · 바디 외력 · 외부 토크다(`supplied`, M-4 설계
+  2.2 - 2.4). 운동 에너지는 속도에서, 미분은 출력 시각의 중앙 차분으로 셈한다 — 가속도로 셈하면
+  항등식이라 ρ∞ 실수를 못 잡는다(크랭크에서 ρ∞ = 1 이면 102 % 어긋난다, 0.8 이면 0.02 %
+  아래). 구동 · 외력 시간 표의 꺾인 점 옆은 뺀다(가속도가 뛰어 차분이 틀린다).
+- **구속 잔차**(`residual`) — 풀이 뒤 조인트의 두 틀이 정말 붙어 있나(자리 · 축 · 구동 각 ·
+  구동 거리). 과구속이면 Exudyn 이 특이 야코비안을 무시하고 푸는데(`ignoreSingularJacobian`),
+  진짜로 모순된 조인트(축이 어긋난 둘)도 그렇게 「풀린」 것처럼 지나간다 — 여기서 잡는다.
 - **정해지지 않는 성분**(`undetermined`) — 중복 구속이 있으면 그 고리를 도는 힘은
   하나로 정해지지 않는다. 처음 자세에서 반력 성분 → 바디 무게중심의 힘 · 모멘트 사상의
   영공간으로 가린다(그 성분들을 어떻게 나눠도 바디는 같은 힘을 받는다). 그 차원이 중복
@@ -27,25 +28,36 @@ from app.core.multibody import deck as deck_io
 
 #: 반력 성분의 이름 — 조인트 좌표계 [x y z] 의 힘 · 모멘트.
 COMPONENTS = ("force.x", "force.y", "force.z", "moment.x", "moment.y", "moment.z")
-#: 조인트 종류 → 묶는 성분(번호는 `COMPONENTS`). 구동이 걸린 회전 조인트는 Z 모멘트도 묶는다.
-HELD = {"revolute": (0, 1, 2, 3, 4), "translational": (0, 1, 3, 4, 5)}
-DRIVEN_HELD = (0, 1, 2, 3, 4, 5)
+#: 조인트 종류 → 묶는 성분(번호는 `COMPONENTS`). 구동이 걸리면 그 축도 묶는다(`held`).
+HELD = {
+    "fixed": (0, 1, 2, 3, 4, 5),
+    "revolute": (0, 1, 2, 3, 4),
+    "translational": (0, 1, 3, 4, 5),
+    "cylindrical": (0, 1, 3, 4),
+    "spherical": (0, 1, 2),
+}
 #: 영공간을 가를 때의 특이값 문턱(가장 큰 값의 비율).
 RANK_TOLERANCE = 1e-9
 #: 일률 점검이 이 비율(%)을 넘으면 알린다.
 POWER_WARNING_PCT = 1.0
-#: 구동 시간 표의 꺾인 점(가속도가 뛰는 곳 — 0 s 포함) 뒤 일률 점검에서 빼는 걸음 수.
-#: generalized-α(ρ∞ 0.8)는 그 뒤 몇십 걸음 동안 라그랑주 승수(반력 · 구동 토크)를 흔든다 —
+#: 구동 · 외력 시간 표의 꺾인 점(가속도가 뛰는 곳 — 0 s 포함) 뒤 일률 점검에서 빼는 걸음
+#: 수. generalized-α(ρ∞ 0.8)는 그 뒤 몇십 걸음 동안 라그랑주 승수(반력 · 구동 토크)를 흔든다 —
 #: 실측(회전체 · 크랭크): 꺾인 점 뒤 30 걸음 2 %, 50 걸음 0.07 %, 60 걸음 0.01 % 아래.
 SETTLE_STEPS = 60
+#: 자리 구동의 꺾인 점 뒤 빼는 걸음 수 — 빠르기가 튀어 충격이 0.1 s(1 ms 걸음 100) 남짓
+#: 간다(M-4 설계 2.2, 진자 90°/1 s 실측).
+POSITION_SETTLE_STEPS = 100
 #: 구속 잔차의 문턱 — 자리 1 µm, 각 1 µrad. 풀이가 맞으면 1e-10 언저리다(세 픽스처 실측).
 RESIDUAL_POSITION_M = 1e-6
 RESIDUAL_ANGLE_RAD = 1e-6
 
 
-def held(joint: dict[str, Any]) -> tuple[int, ...]:
-    """조인트가 묶는 반력 성분(번호는 `COMPONENTS`)."""
-    return DRIVEN_HELD if joint.get("driver") else HELD[joint["kind"]]
+def held(deck: dict[str, Any], joint: dict[str, Any]) -> tuple[int, ...]:
+    """조인트가 묶는 반력 성분(번호는 `COMPONENTS`) — 종류의 것에 구동 축(회전 구동의 Z
+    모멘트, 미끄럼 구동의 Z 힘)을 더한다."""
+    found = set(HELD[joint["kind"]])
+    found.update(deck_io.component(one) for one in deck_io.drivers_of(deck, joint))
+    return tuple(sorted(found))
 
 
 def equilibrium(deck: dict[str, Any]) -> tuple[np.ndarray, list[tuple[str, int]]]:
@@ -60,7 +72,7 @@ def equilibrium(deck: dict[str, Any]) -> tuple[np.ndarray, list[tuple[str, int]]
     for joint in deck["joints"]:
         axes = np.asarray(joint["axes"], dtype=float)  # 행이 x · y · z
         origin = np.asarray(joint["origin"], dtype=float)
-        for component in held(joint):
+        for component in held(deck, joint):
             column = np.zeros(6 * len(bodies))
             direction = axes[component % 3]
             for side, sign in ((joint["action"], 1.0), (joint["base"], -1.0)):
@@ -93,8 +105,9 @@ def rank_of(matrix: np.ndarray, largest: float | None = None) -> int:
 
 
 def undetermined(deck: dict[str, Any]) -> tuple[int, dict[str, list[str]]]:
-    """(중복 구속 수, 조인트 → 하나로 정해지지 않는 성분). 구동이 걸린 회전 조인트의 Z 모멘트는
-    반력이 아니라 구동 토크라 목록에 `moment.z` 로 남는다(구동 이력이 그것을 본다)."""
+    """(중복 구속 수, 조인트 → 하나로 정해지지 않는 성분). 구동이 정하는 성분(회전 구동의
+    `moment.z`, 미끄럼 구동의 `force.z`)은 반력이 아니라 구동 토크 · 힘이라 목록에 그대로
+    남는다 — 추출이 그 성분을 구동 이력으로 가른다(`extract`)."""
     matrix, owners = equilibrium(deck)
     if not owners:
         return 0, {}
@@ -114,7 +127,7 @@ def freedom(deck: dict[str, Any]) -> dict[str, int]:
     Exudyn 은 조립해서 같은 값을 낸다(`exudyn_adapter._freedom`). Mechanical 대조 · 가짜
     실행기는 이것을 적는다."""
     redundant, _ = undetermined(deck)
-    constraints = sum(len(held(one)) for one in deck["joints"])
+    constraints = sum(len(held(deck, one)) for one in deck["joints"])
     return {
         "dof": 6 * len(deck["bodies"]) - constraints + redundant,
         "redundant": redundant,
@@ -139,39 +152,88 @@ def kinetic_energy(deck: dict[str, Any], arrays: dict[str, Any]) -> np.ndarray:
     return total
 
 
+def supplied(deck: dict[str, Any], arrays: dict[str, Any]) -> list[np.ndarray]:
+    """들어온 일률(W)의 항들 — 중력 · 구동 · 스프링 · 부싱 · 바디 외력 · 외부 토크(M-4 설계
+    2.2 - 2.4). 힘 요소 · 외력 항은 어댑터가 남긴 `element.*` · `load.*` 을 읽는다
+    (`histories`)."""
+    time = np.asarray(arrays["time"], dtype=float)
+    gravity = np.asarray((deck.get("gravity") or {}).get("vector") or [0.0, 0.0, 0.0])
+    parts: list[np.ndarray] = []
+    for index, body in enumerate(deck["bodies"]):
+        parts.append(float(body["mass"]) * arrays[f"body.{index}.velocity"] @ gravity)
+    for index, driver in enumerate(deck["drivers"]):
+        # 구동 빠르기 — 회전은 rad/s, 미끄럼은 m/s(배율 표의 닫힌 꼴, `deck.drive`).
+        speed = np.array([deck_io.drive(driver, float(one))[1] for one in time])
+        parts.append(arrays[f"driver.{index}.effort"] * speed)
+    for index, element in enumerate(deck.get("force_elements") or []):
+        key = f"element.{index}"
+        if element["kind"] == "spring_damper":
+            length = np.asarray(arrays[f"{key}.length"], dtype=float)
+            stretch = np.einsum(
+                "ij,ij->i", arrays[f"{key}.displacement"], arrays[f"{key}.velocity"]
+            )
+            rate = np.divide(stretch, length, out=np.zeros_like(length), where=length > 0)
+            # 당김(+) x 늘어나는 빠르기 만큼 바디가 일을 잃는다.
+            parts.append(-np.asarray(arrays[f"{key}.force"], dtype=float) * rate)
+        else:
+            parts.append(
+                -(
+                    np.einsum("ij,ij->i", arrays[f"{key}.force"], arrays[f"{key}.velocity"])
+                    + np.einsum(
+                        "ij,ij->i", arrays[f"{key}.moment"], arrays[f"{key}.angular_velocity"]
+                    )
+                )
+            )
+    bodies = {one["name"]: index for index, one in enumerate(deck["bodies"])}
+    for index, load in enumerate(deck.get("body_loads") or []):
+        body = bodies[load["body"]]
+        vector = arrays[f"load.{index}.vector"]
+        spin = arrays[f"body.{body}.angular_velocity"]
+        if load["kind"] == "force":
+            turn = arrays[f"body.{body}.rotation"].reshape(-1, 3, 3)
+            arm = turn @ (
+                np.asarray(load["origin"], dtype=float)
+                - np.asarray(deck["bodies"][body]["center"], dtype=float)
+            )
+            moving = arrays[f"body.{body}.velocity"] + np.cross(spin, arm)
+            parts.append(np.einsum("ij,ij->i", vector, moving))
+        else:
+            parts.append(np.einsum("ij,ij->i", vector, spin))
+    return parts
+
+
 def power_balance(deck: dict[str, Any], arrays: dict[str, Any]) -> float | None:
-    """일률 어긋남(%) — max |dKE/dt - (구동 + 중력 일률)| / 그 크기의 최대. 아무것도 움직이지
+    """일률 어긋남(%) — max |dKE/dt - 들어온 일률| / 그 크기의 최대. 아무것도 움직이지
     않으면(일률이 다 0) `None`."""
     time = np.asarray(arrays["time"], dtype=float)
     if time.size < 3:
         return None
     energy = kinetic_energy(deck, arrays)
-    gravity = np.asarray((deck.get("gravity") or {}).get("vector") or [0.0, 0.0, 0.0])
-    parts: list[np.ndarray] = []
-    for index, body in enumerate(deck["bodies"]):
-        parts.append(float(body["mass"]) * arrays[f"body.{index}.velocity"] @ gravity)
-    breaks: list[float] = []
-    for index, driver in enumerate(deck["drivers"]):
-        speed = np.array([deck_io.angular_speed(driver, float(one)) for one in time])
-        parts.append(arrays[f"driver.{index}.effort"] * speed)
-        breaks += [0.0, *(float(pair[0]) for pair in driver.get("table") or [])]
-    supplied = np.sum(parts, axis=0) if parts else np.zeros_like(time)
+    parts = supplied(deck, arrays)
+    total = np.sum(parts, axis=0) if parts else np.zeros_like(time)
     change = (energy[2:] - energy[:-2]) / (time[2:] - time[:-2])
     inner = np.arange(1, time.size - 1)
-    # 꺾인 점을 걸친 차분과, 그 뒤 승수가 가라앉는 동안(`SETTLE_STEPS`)은 뺀다. 모르는 값(NaN —
-    # Mechanical 대조의 0 s 구동 토크, `ansys_map`)이 낀 줄도 뺀다.
-    settle = SETTLE_STEPS * float(deck["time"]["step"])
+    # 꺾인 점을 걸친 차분과, 그 뒤 승수가 가라앉는 동안(`SETTLE_STEPS` — 자리 구동이면
+    # `POSITION_SETTLE_STEPS`)은 뺀다. 모르는 값(NaN — Mechanical 대조의 0 s 구동 토크,
+    # `ansys_map`)이 낀 줄도 뺀다.
+    step = float(deck["time"]["step"])
+    cuts: list[tuple[float, float]] = [(0.0, SETTLE_STEPS * step)]
+    for driver in deck["drivers"]:
+        steps = POSITION_SETTLE_STEPS if deck_io.positional(driver) else SETTLE_STEPS
+        cuts += [(one, steps * step) for one in deck_io.breaks(driver)]
+    for load in deck.get("body_loads") or []:
+        cuts += [(one, SETTLE_STEPS * step) for one in deck_io.breaks(load)]
     keep = np.array(
-        [not any(time[i] - settle <= one <= time[i + 1] for one in breaks) for i in inner]
+        [not any(time[i] - settle <= at <= time[i + 1] for at, settle in cuts) for i in inner]
     )
-    keep &= np.isfinite(change) & np.isfinite(supplied[inner])
+    keep &= np.isfinite(change) & np.isfinite(total[inner])
     if not keep.any():
         return None
     size = np.abs(np.asarray(parts)).sum(axis=0)[inner] if parts else np.zeros(inner.size)
     scale = float(np.max(np.maximum(size, np.abs(change))[keep]))
     if scale <= 0 or not math.isfinite(scale):
         return None
-    mismatch = np.abs(change - supplied[inner])[keep]
+    mismatch = np.abs(change - total[inner])[keep]
     return float(np.max(mismatch) / scale * 100.0)
 
 
@@ -179,7 +241,7 @@ def pose(
     deck: dict[str, Any], arrays: dict[str, Any], name: str
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(무게중심 (M,3), 회전 (M,3,3), 처음 무게중심 (3,)) — 바닥이면 제자리 · 단위 행렬.
-    Mechanical 대조가 조인트 모멘트를 base 쪽 점으로 옮길 때도 쓴다(`ansys_map`)."""
+    Exudyn 반력을 계약의 틀 · 점으로 옮길 때도 쓴다(`exudyn_adapter._to_contract`)."""
     count = len(arrays["time"])
     if deck_io.is_ground(name):
         return np.zeros((count, 3)), np.broadcast_to(np.eye(3), (count, 3, 3)), np.zeros(3)
@@ -194,10 +256,10 @@ def pose(
 def residual(deck: dict[str, Any], arrays: dict[str, Any]) -> dict[str, Any]:
     """조인트마다 두 틀의 어긋남 최대 — `{"joints": {이름: (자리 m, 각 rad)}, "worst": 이름}`.
 
-    회전: 원점이 붙고 Z 축이 나란한가(구동이 걸렸으면 Z 둘레 각이 구동 각인가). 미끄럼: base 의
-    Z 축 밖으로 벗어나지 않고 돌지 않았나."""
+    자리: 원점이 붙었나(미끄럼 · 원통은 base 의 Z 축 밖으로 벗어났나). 각: 회전 · 원통은 Z 축이
+    나란한가, 미끄럼 · 고정은 돌지 않았나, 구면은 보지 않는다. 구동이 걸렸으면 그 축의 자리도
+    본다 — 회전 구동은 Z 둘레 각, 미끄럼 구동은 Z 거리가 구동의 것인가(`deck.drive`)."""
     time = np.asarray(arrays["time"], dtype=float)
-    drivers = {one["name"]: one for one in deck["drivers"]}
     found: dict[str, tuple[float, float]] = {}
     for joint in deck["joints"]:
         frame = np.asarray(joint["axes"], dtype=float).T  # 열이 x · y · z(전역)
@@ -210,25 +272,31 @@ def residual(deck: dict[str, Any], arrays: dict[str, Any]) -> dict[str, Any]:
         act_frame = act_turn @ frame
         relative = np.transpose(base_frame, (0, 2, 1)) @ act_frame
         gap = act_point - base_point
-        if joint["kind"] == "translational":
-            axis = base_frame[:, :, 2]
-            along = np.einsum("ij,ij->i", gap, axis)[:, None] * axis
-            position = np.linalg.norm(gap - along, axis=1)
-            trace = np.clip((np.trace(relative, axis1=1, axis2=2) - 1.0) / 2.0, -1.0, 1.0)
-            angle = np.arccos(trace)
+        axis = base_frame[:, :, 2]
+        along = np.einsum("ij,ij->i", gap, axis)
+        kind = joint["kind"]
+        if kind in ("translational", "cylindrical"):
+            position = np.linalg.norm(gap - along[:, None] * axis, axis=1)
         else:
             position = np.linalg.norm(gap, axis=1)
-            tilt = np.cross(base_frame[:, :, 2], act_frame[:, :, 2])
+        if kind in ("translational", "fixed"):
+            trace = np.clip((np.trace(relative, axis1=1, axis2=2) - 1.0) / 2.0, -1.0, 1.0)
+            angle = np.arccos(trace)
+        elif kind == "spherical":
+            angle = np.zeros(time.size)
+        else:
+            tilt = np.cross(axis, act_frame[:, :, 2])
             angle = np.arctan2(
-                np.linalg.norm(tilt, axis=1),
-                np.einsum("ij,ij->i", base_frame[:, :, 2], act_frame[:, :, 2]),
+                np.linalg.norm(tilt, axis=1), np.einsum("ij,ij->i", axis, act_frame[:, :, 2])
             )
-            if joint.get("driver") in drivers:
-                driver = drivers[joint["driver"]]
+        for driver in deck_io.drivers_of(deck, joint):
+            wanted = np.array([deck_io.drive(driver, float(t))[0] for t in time])
+            if deck_io.turns(driver):
                 turned = np.arctan2(relative[:, 1, 0], relative[:, 0, 0])
-                wanted = np.array([deck_io.angle_integral(driver, float(t)) for t in time])
                 off = np.abs((turned - wanted + math.pi) % (2 * math.pi) - math.pi)
                 angle = np.maximum(angle, off)
+            else:
+                position = np.maximum(position, np.abs(along - wanted))
         found[joint["name"]] = (float(np.max(position)), float(np.max(angle)))
     worst = max(
         found,

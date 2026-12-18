@@ -137,7 +137,8 @@ class Values:
     전단 이음이면 이것이 미끄럼이다. 크기만 보면 두 판이 함께 밀린 것과 서로 미끄러진 것이
     구별되지 않는다."""
     joint_force_n: dict[str, float] = field(default_factory=dict)
-    """다물체 — 조인트 → 반력(힘) 크기의 시간 최대(N). 정해지지 않은 성분은 빼고 잰다."""
+    """다물체 — 조인트 → 반력(힘) 크기의 시간 최대(N). 정해지지 않은 성분은 빼고 잰다.
+    미끄럼 구동이 걸린 축(Z 힘)은 0 이다(그 값은 구동 힘)."""
     joint_moment_nmm: dict[str, float] = field(default_factory=dict)
     """다물체 — 조인트 → 반력 모멘트 크기의 시간 최대(N·mm). 구동이 걸린 축은 0 이다(그
     값은 구동 토크)."""
@@ -145,6 +146,11 @@ class Values:
     """다물체 — 구동 → 토크 `|값|` 의 시간 최대(N·mm)."""
     driver_torque_rms_nmm: dict[str, float] = field(default_factory=dict)
     """다물체 — 구동 → 토크 RMS(N·mm, 출력 시각마다 같은 무게)."""
+    driver_force_n: dict[str, float] = field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 `|값|` 의 시간 최대(N). 토크와 칸을 나눈다(N 과 N·mm 를
+    섞지 않는다)."""
+    driver_force_rms_n: dict[str, float] = field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 RMS(N, 출력 시각마다 같은 무게)."""
     motion_displacement_mm: dict[str, float] = field(default_factory=dict)
     """다물체 — 바디 운동(바디 · 「바디 @ 좌표계」) → 변위 크기의 시간 최대(mm)."""
     motion_velocity_mm_s: dict[str, float] = field(default_factory=dict)
@@ -323,19 +329,23 @@ def _multibody(result: dict[str, Any], made: Values) -> None:
             )
         elif kind == "driver_effort":
             name = str(row.get("driver") or "")
-            # 힘(미끄럼 구동)은 아직 없다(M-4) — 오면 칸을 따로 둔다(N 과 N·mm 를 섞지 않는다).
-            if not name or row.get("quantity") != "torque":
+            quantity = row.get("quantity")
+            # 회전 구동은 토크(N·mm), 미끄럼 구동은 힘(N) — 칸을 나눈다(섞지 않는다).
+            if not name or quantity not in ("torque", "force"):
                 continue
             if not _determined(row.get("undetermined"), redundant):
                 continue
-            scale = _factor(_TO_NMM, row.get("unit") or units.get("moment"))
+            if quantity == "torque":
+                scale = _factor(_TO_NMM, row.get("unit") or units.get("moment"))
+                peak, rms = made.driver_torque_nmm, made.driver_torque_rms_nmm
+            else:
+                scale = _factor(_TO_N, row.get("unit") or units.get("force"))
+                peak, rms = made.driver_force_n, made.driver_force_rms_n
             samples = _numbers(row.get("value"))
             if scale is None or not samples:
                 continue
-            made.driver_torque_nmm[name] = max(abs(one) for one in samples) * scale
-            made.driver_torque_rms_nmm[name] = (
-                math.sqrt(sum(one * one for one in samples) / len(samples)) * scale
-            )
+            peak[name] = max(abs(one) for one in samples) * scale
+            rms[name] = math.sqrt(sum(one * one for one in samples) / len(samples)) * scale
         elif kind == "body_motion":
             name = motion_name(row)
             if not name:

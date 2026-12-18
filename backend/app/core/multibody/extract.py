@@ -10,8 +10,17 @@
 자리 `start` 에서의 변위 · 속도 · 가속도, 바디의 각속도 · 각가속도).
 
 점검(`checks`)도 여기서 셈한다 — 자유도 · 중복 구속 · 일률 어긋남(1 % 넘으면 경고) · 구속 잔차
-(문턱을 넘으면 `mechanism_invalid` 로 멈춘다) · 걸음 수. 중복 구속으로 하나로 정해지지 않는
-반력 성분은 그 이력의 `undetermined` 에 적는다(화면이 흐리게 그린다).
+(문턱을 넘으면 `mechanism_invalid` 로 멈춘다) · 걸음 수 · 처음 속도 투영. 중복 구속으로 하나로
+정해지지 않는 반력 성분은 그 이력의 `undetermined` 에 적는다(화면이 흐리게 그린다).
+
+구동이 정하는 성분(회전 구동의 `moment.z`, 미끄럼 구동의 `force.z`)은 반력에서 0 이고 구동
+이력(`driver_effort`)에 있다 — 반력 이력의 `driven_by` 가 성분 → 구동 이름을 적는다(M-4a 부터
+사전, M-2 · M-3 의 결과는 구동 이름 글자 하나 = `{"moment.z": 이름}`). 구동 이력의 `quantity`
+는 회전 구동이면 `torque`(내보내기 moment 단위), 미끄럼 구동이면 `force`(force 단위)다.
+
+알림(M-4 설계 2.3 · 2.5): 처음 속도를 조인트에 맞춰 바꿨으면(0 s 의 바디 속도가 준 값과
+`INITIAL_TOLERANCE_M_S` 넘게 다름), 부싱의 상대 회전이 `BUSHING_ROTATION_RAD` 를 넘으면,
+스프링 길이가 자유 길이의 `SPRING_SHORT_RATIO` 아래로 줄면.
 """
 
 from __future__ import annotations
@@ -54,6 +63,12 @@ UNIT_NAMES: dict[str, dict[str, str]] = {
     },
 }
 _AXES = ("x", "y", "z")
+#: 처음 속도가 바뀌었다고 볼 문턱(m/s) — 0 s 의 바디 속도 대 준 값.
+INITIAL_TOLERANCE_M_S = 1e-6
+#: 부싱의 상대 회전 알림 문턱(rad, 약 5.7°) — 부싱은 작은 회전(Tait-Bryan 각)만 맞다(Q5).
+BUSHING_ROTATION_RAD = 0.1
+#: 스프링 길이가 자유 길이의 이 비율 아래로 줄면 알린다 — 두 끝이 겹치면 방향이 뒤집힌다.
+SPRING_SHORT_RATIO = 0.01
 
 
 class _Scale:
@@ -107,6 +122,7 @@ def build_result(
         if kind == "joint_reaction":
             joint = deck["joints"][joints[target]]
             index = joints[target]
+            driven = _driven(deck, joint)
             row: dict[str, Any] = {
                 "type": kind,
                 "joint": target,
@@ -115,30 +131,34 @@ def build_result(
                 "on": joint["action"],
                 "force": _vector(arrays[f"joint.{index}.force"], scale.force),
                 "moment": _vector(arrays[f"joint.{index}.moment"], scale.moment),
+                # 구동이 정하는 성분은 반력이 아니다 — 그 구동의 이력에 있다.
                 "undetermined": (
-                    [one for one in loose.get(target, []) if not _drive_torque(joint, one)]
+                    [one for one in loose.get(target, []) if one not in driven]
                     if trusted
                     else None
                 ),
             }
-            if joint.get("driver"):
-                # Z 모멘트는 구동 토크다 — 그 구동의 이력에 있다.
-                row["driven_by"] = joint["driver"]
+            if driven:
+                row["driven_by"] = driven
             out.append(row)
         elif kind == "driver_effort":
             index = drivers[target]
             driver = deck["drivers"][index]
-            joint = deck["joints"][joints[driver["joint"]]]
+            turning = deck_io.turns(driver)
+            component = mechanism_checks.COMPONENTS[deck_io.component(driver)]
             out.append(
                 {
                     "type": kind,
                     "driver": target,
                     "joint": driver["joint"],
-                    "quantity": "torque",
-                    "unit": names["moment"],
-                    "value": _series(arrays[f"driver.{index}.effort"], scale.moment),
+                    "quantity": "torque" if turning else "force",
+                    "unit": names["moment"] if turning else names["force"],
+                    "value": _series(
+                        arrays[f"driver.{index}.effort"],
+                        scale.moment if turning else scale.force,
+                    ),
                     "undetermined": (
-                        "moment.z" in loose.get(joint["name"], []) if trusted else None
+                        component in loose.get(driver["joint"], []) if trusted else None
                     ),
                 }
             )
@@ -175,6 +195,14 @@ def build_result(
             f"중복 구속 {meta.get('redundant')}개 — 하나로 정해지지 않는 반력 성분을 가리지 "
             f"못했습니다(우리 셈 {redundant}개)."
         )
+    initial = _initial(deck, arrays, meta)
+    if initial is not None and initial["changed"]:
+        shown = " · ".join(f"「{one}」" for one in initial["changed"])
+        warnings.append(
+            "처음 속도가 조인트와 맞지 않아 맞는 성분만 남겼습니다(운동 에너지가 가장 작은 쪽)"
+            f" — 파트 {shown}. 0 s 의 속도는 바디 운동 이력에 있습니다."
+        )
+    warnings += _element_warnings(deck, arrays, scale, names)
     return {
         "recipe": "multibody",
         "solver": meta.get("solver", "exudyn"),
@@ -215,6 +243,7 @@ def build_result(
                 "angle_rad": significant(tilt, 3),
             },
             **_released(meta),
+            **({} if initial is None else {"initial_velocity": initial}),
         },
         "warnings": warnings,
     }
@@ -234,14 +263,66 @@ def _released(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _drive_torque(joint: dict[str, Any], component: str) -> bool:
-    """구동이 걸린 회전 조인트의 Z 모멘트 — 반력이 아니라 구동 토크다."""
-    return bool(joint.get("driver")) and component == "moment.z"
+def _driven(deck: dict[str, Any], joint: dict[str, Any]) -> dict[str, str]:
+    """구동이 정하는 반력 성분 → 구동 이름(회전 구동 `moment.z`, 미끄럼 구동 `force.z`)."""
+    return {
+        mechanism_checks.COMPONENTS[deck_io.component(one)]: one["name"]
+        for one in deck_io.drivers_of(deck, joint)
+    }
+
+
+def _initial(
+    deck: dict[str, Any], arrays: dict[str, Any], meta: dict[str, Any]
+) -> dict[str, Any] | None:
+    """처음 속도 투영의 결과 — 처음 속도 줄이 있을 때만(`initial.project`). `changed` 는 0 s 의
+    바디 속도가 준 값과 다른 파트(투영이 바꿨다), `projected` 는 솔버가 투영을 했나다."""
+    if not (deck.get("initial") or {}).get("project"):
+        return None
+    changed: list[str] = []
+    for index, body in enumerate(deck["bodies"]):
+        given = np.asarray(body.get("velocity") or [0.0, 0.0, 0.0], dtype=float)
+        start = np.asarray(arrays[f"body.{index}.velocity"], dtype=float)[0]
+        if np.all(np.isfinite(start)) and float(np.max(np.abs(start - given))) > (
+            INITIAL_TOLERANCE_M_S
+        ):
+            changed.append(str(body["name"]))
+    found = meta.get("initial_velocities_projected")
+    return {"projected": None if found is None else bool(found), "changed": changed}
+
+
+def _element_warnings(
+    deck: dict[str, Any], arrays: dict[str, Any], scale: _Scale, names: dict[str, str]
+) -> list[str]:
+    """힘 요소의 알림 — 부싱의 큰 상대 회전(작은 회전 전제를 넘음), 스프링이 너무 줄어듦."""
+    out: list[str] = []
+    for index, element in enumerate(deck.get("force_elements") or []):
+        name = element["name"]
+        if element["kind"] == "bushing":
+            turned = np.asarray(arrays.get(f"element.{index}.rotation", []), dtype=float)
+            largest = float(np.nanmax(np.abs(turned))) if turned.size else 0.0
+            if largest > BUSHING_ROTATION_RAD:
+                out.append(
+                    f"부싱 「{name}」 의 상대 회전이 {largest:.3g} rad"
+                    f"({math.degrees(largest):.3g}°)까지 커졌습니다. 부싱은 작은 회전"
+                    f"({BUSHING_ROTATION_RAD:g} rad 아래)만 맞습니다 — 강성 · 하중을"
+                    " 확인하세요."
+                )
+            continue
+        length = np.asarray(arrays.get(f"element.{index}.length", []), dtype=float)
+        free = float(element["free_length"])
+        if length.size and float(np.nanmin(length)) < SPRING_SHORT_RATIO * free:
+            least = float(np.nanmin(length)) / scale.length
+            out.append(
+                f"스프링 「{name}」 의 길이가 자유 길이의 {SPRING_SHORT_RATIO:.0%} 아래로"
+                f" 줄었습니다(최소 {least:.3g} {names['length']}). 두 끝이 겹치면 힘의 방향이"
+                " 뒤집힙니다 — 강성 · 자유 길이를 확인하세요."
+            )
+    return out
 
 
 def _energy_warning(power: float) -> str:
     return (
-        f"일률이 {power:.3g} % 어긋납니다(구동 · 중력 일률 ≠ 운동 에너지 변화). 질량 · 관성의"
+        f"일률이 {power:.3g} % 어긋납니다(들어온 일률 ≠ 운동 에너지 변화). 질량 · 관성의"
         " 단위나 최대 시간 간격을 확인하세요."
     )
 

@@ -10,7 +10,8 @@
 - 결과 — 모달은 **추적한 모드** `mode:<기준 차수>`(MAC 로 이은 것 — 순번이 아니다. 치수가
   바뀌면 모드 순서가 뒤바뀐다), 정적 · 조화는 견줄 값(`max_mm` · `max_mpa` ·
   `reaction:<영역>` · `bolt:<볼트>` · `probe:<이름>` …), 다물체는 이력마다 크기의 시간 최대
-  (`joint-force:<조인트>` · `driver-torque:<구동>` · `motion:<바디>` … — `MULTIBODY_RESULTS`),
+  (`joint-force:<조인트>` · `driver-torque:<구동>` · `driver-force:<구동>` · `motion:<바디>` …
+  — `MULTIBODY_RESULTS`),
   그리고 `mass_kg`(모델 전체)와 바디마다 `mass:<파트>`. 값은 서버가 맞춘 단위(mm · MPa · N ·
   Hz · kg, 다물체는 N·mm · mm/s · mm/s² 도)다.
 - **끝난 점만** — 실패 · 대기 점의 빈 값이 0 으로 섞이지 않게.
@@ -84,6 +85,13 @@ MULTIBODY_RESULTS: tuple[
         "구동 {name} 토크 RMS",
         "N·mm",
         lambda one: one.driver_torque_rms_nmm,
+    ),
+    ("driver-force", "구동 {name} 힘 최대", "N", lambda one: one.driver_force_n),
+    (
+        "driver-force-rms",
+        "구동 {name} 힘 RMS",
+        "N",
+        lambda one: one.driver_force_rms_n,
     ),
     ("motion", "바디 {name} 변위 최대", "mm", lambda one: one.motion_displacement_mm),
     ("motion-velocity", "바디 {name} 속도 최대", "mm/s", lambda one: one.motion_velocity_mm_s),

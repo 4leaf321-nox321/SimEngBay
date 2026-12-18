@@ -1,5 +1,6 @@
-"""다물체를 푸는 길의 **Exudyn 없이 보는 부분**(ADR 0017 의 M-2) — 기구 덱 · 시간 간격 ·
-구동 각 · 중복 구속 · 구속 잔차 · `result.json` 의 모양 · 가짜 실행기 · 솔버 짝 규칙.
+"""다물체를 푸는 길의 **Exudyn 없이 보는 부분**(ADR 0017 의 M-2 · M-4a) — 기구 덱(판 2) ·
+시간 간격 · 구동의 자리와 빠르기 · 중복 구속 · 구속 잔차 · `result.json` 의 모양 · 가짜
+실행기 · 솔버 짝 규칙 · Mechanical 대조가 아직 받지 않는 종류의 뒤 받침.
 
 Exudyn 으로 실제로 풀어 손셈과 견주는 것은 `tests/multibody/`(`-m multibody`)다. 여기는 그 앞뒤
 — 덱이 점 파일을 SI 로 옮겼나, 추출이 틀을 지켰나, 틀린 기구가 까닭으로 멈추나 — 를 CI 의 기본
@@ -41,17 +42,20 @@ DOE = Path(__file__).resolve().parents[1] / "fixtures" / "doe"
 STEP = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 
 
-def _view(folder: str, point: int = 1) -> dict[str, Any]:
+def _view(folder: str, point: int = 1, case: str | None = None) -> dict[str, Any]:
     raw = json.loads((DOE / folder / "points" / f"p{point:04d}.json").read_text("utf-8"))
     found, broken = cases.chains(raw)
-    assert not broken and len(found) == 1
-    viewed = cases.view(raw, found[0])
-    assert viewed is not None
-    return viewed
+    assert not broken and (len(found) == 1 or case is not None)
+    for chain in found:
+        viewed = cases.view(raw, chain)
+        assert viewed is not None
+        if case is None or viewed["conditions"]["case"]["name"] == case:
+            return viewed
+    raise AssertionError(f"케이스 「{case}」 가 없다")
 
 
-def _deck(folder: str, point: int = 1) -> dict[str, Any]:
-    return deck_io.build(read(_view(folder, point)), export_units="mm_n_tonne")
+def _deck(folder: str, point: int = 1, case: str | None = None) -> dict[str, Any]:
+    return deck_io.build(read(_view(folder, point, case)), export_units="mm_n_tonne")
 
 
 # --- 시간 간격 · 구동 각 ------------------------------------------------------------------
@@ -79,11 +83,39 @@ def test_구동_각은_README_의_θ_t_다() -> None:
     assert (driver["unit"], driver["written"]) == ("rpm", 60.0)
     omega = 2 * math.pi
     for t in (0.0, 0.05, 0.2):
-        assert deck_io.angle_integral(driver, t) == pytest.approx(omega * t * t / 0.4)
+        assert deck_io.drive(driver, t)[0] == pytest.approx(omega * t * t / 0.4)
     for t in (0.2, 0.7, 2.2):
-        assert deck_io.angle_integral(driver, t) == pytest.approx(omega * (t - 0.1))
-    assert deck_io.angular_speed(driver, 0.1) == pytest.approx(omega / 2)
-    assert deck_io.angular_speed(driver, 1.0) == pytest.approx(omega)
+        assert deck_io.drive(driver, t)[0] == pytest.approx(omega * (t - 0.1))
+    assert deck_io.drive(driver, 0.1)[1] == pytest.approx(omega / 2)
+    assert deck_io.drive(driver, 1.0)[1] == pytest.approx(omega)
+
+
+@pytest.mark.parametrize(
+    ("case", "at", "place", "speed"),
+    [
+        # 가속도 2000 mm/s² 상수 — 정지에서: y = a t² / 2, v = a t.
+        ("가속도", 0.5, 0.25, 1.0),
+        # 속도 500 mm/s 를 0.5 s 동안 올림 — y(0.5) = 125 mm, 그 뒤 500 mm/s.
+        ("속도", 0.25, 0.03125, 0.25),
+        ("속도", 1.0, 0.375, 0.5),
+        # 변위 100 mm x [[0, 0], [1, 1]] — 자리는 값 x 배율, 빠르기는 그 기울기.
+        ("변위", 0.5, 0.05, 0.1),
+        ("변위", 1.5, 0.1, 0.0),
+    ],
+)
+def test_미끄럼_구동의_자리와_빠르기는_처음_자세_정지에서_잰다(
+    case: str, at: float, place: float, speed: float
+) -> None:
+    """README ⑧ — 덱의 구동 값은 SI(m · m/s · m/s²)다(M-4 설계 2장, CompCore Q3)."""
+    driver = _deck("동역학_연직피스톤", case=case)["drivers"][0]
+    assert deck_io.drive(driver, at) == pytest.approx((place, speed))
+
+
+def test_각가속도_구동은_정지에서_두_번_적분한다() -> None:
+    """README ⑥ 「돌리며 떨어뜨리기」 — 4 rad/s² 상수: θ = 2 t², ω = 4 t."""
+    driver = _deck("동역학_원통구동둘", case="돌리며 떨어뜨리기")["drivers"][0]
+    for t in (0.0, 0.25, 0.5):
+        assert deck_io.drive(driver, t) == pytest.approx((2 * t * t, 4 * t))
 
 
 # --- 기구 덱 --------------------------------------------------------------------------------
@@ -113,7 +145,141 @@ def test_막힌_기구는_덱을_짓지_않는다() -> None:
     with pytest.raises(StageFailure) as caught:
         deck_io.build(read(payload), export_units="mm_n_tonne")
     assert caught.value.code == "mechanism_invalid"
-    assert "조인트가 하나도 없습니다" in caught.value.message
+    assert "조인트도 힘 요소도 하나도 없습니다" in caught.value.message
+
+
+def test_덱_판_2_는_구동_힘_요소_바디_외력_처음_속도를_SI_로_싣는다() -> None:
+    cylinder = _deck("동역학_원통구동둘", case="구동 둘")
+    # 판 2 — 앞 이름은 플랫폼 이름이라 시험에 박지 않는다(`test_boundaries`).
+    assert cylinder["format"] == deck_io.FORMAT and deck_io.FORMAT.endswith(".mechanism/2")
+    assert cylinder["joints"][0]["drivers"] == ["돌림", "올림"]
+    assert [
+        (one["kind"], one["value"], one["unit"], one["written"]) for one in cylinder["drivers"]
+    ] == [
+        ("angular_velocity", 6.0, "rad/s", 6.0),
+        ("velocity", pytest.approx(0.2), "mm/s", 200.0),
+    ]
+    assert cylinder["initial"] == {"project": False}
+    # 스프링 — 자유 길이를 비우면 처음 거리(40 mm)로 채운다. 예하중은 N.
+    (spring,) = _deck("동역학_스프링예하중")["force_elements"]
+    assert spring["free_length"] == pytest.approx(0.04)
+    assert (spring["preload"], spring["stiffness"], spring["damping"]) == (
+        2.0,
+        pytest.approx(400.0),
+        pytest.approx(5.0),
+    )
+    assert spring["base_point"] == pytest.approx([0.0, 0.0, 0.0])
+    assert spring["action_point"] == pytest.approx([0.04, 0.0, 0.0])
+    # 부싱 — 틀은 base(팔)에 붙는다, 축마다 강성 · 감쇠.
+    (bushing,) = _deck("동역학_부싱")["force_elements"]
+    assert (bushing["base"], bushing["action"]) == ("팔", "추")
+    assert bushing["stiffness"] == pytest.approx([4000.0, 1000.0, 4000.0])
+    assert bushing["axes"][0] == pytest.approx([0.866025, 0.5, 0.0])
+    # 바디 외력 — 전역에 고정한 벡터(N)와 거는 자리(m).
+    (load,) = _deck("동역학_바디외력")["body_loads"]
+    assert (load["kind"], load["body"]) == ("force", "막대")
+    assert load["vector"] == pytest.approx([0.0, 2.0, 0.0])
+    assert load["origin"] == pytest.approx([0.18, 0.0, 0.005])
+    # 처음 속도 — 파트마다 전역 병진 속도, 투영을 켠다.
+    initial = _deck("동역학_처음속도진자")
+    assert initial["bodies"][0]["velocity"] == pytest.approx([0.5, 0.0, 0.0])
+    assert initial["initial"] == {"project": True}
+
+
+@pytest.mark.parametrize(
+    ("folder", "case"),
+    [
+        ("동역학_원통구동둘", "구동 둘"),
+        ("동역학_연직피스톤", "변위"),
+        ("동역학_회전각진자", None),
+    ],
+)
+def test_구동이_정하는_성분은_중복_구속도_반력도_아니다(folder: str, case: str | None) -> None:
+    """구동은 그 축을 묶는다 — 자유도 0 · 중복 0, 반력의 그 성분은 0 이고 구동 이력에 있다
+    (`driven_by`)."""
+    deck = _deck(folder, case=case)
+    assert mechanism_checks.undetermined(deck) == (0, {})
+    assert mechanism_checks.freedom(deck)["dof"] == 0
+    result = mechanism_extract.build_result(
+        deck, history_io.still(deck), {"redundant": 0, "dof": 0}
+    )
+    turning = {one["name"]: deck_io.turns(one) for one in deck["drivers"]}
+    reaction = next(one for one in result["histories"] if one["type"] == "joint_reaction")
+    assert reaction["driven_by"] == {
+        ("moment.z" if turns else "force.z"): name for name, turns in turning.items()
+    }
+    assert reaction["undetermined"] == []
+    for effort in (one for one in result["histories"] if one["type"] == "driver_effort"):
+        assert (effort["quantity"], effort["unit"]) == (
+            ("torque", "N*mm") if turning[effort["driver"]] else ("force", "N")
+        )
+
+
+def test_처음_속도를_투영했으면_결과에_적고_알린다() -> None:
+    deck = _deck("동역학_처음속도진자")
+    arrays = history_io.still(deck)
+    meta = {"redundant": 0, "initial_velocities_projected": True}
+    result = mechanism_extract.build_result(deck, arrays, meta)
+    # 제자리 이력의 0 s 속도는 0 — 준 값(0.5 m/s)과 다르니 투영이 바꾼 파트다.
+    assert result["checks"]["initial_velocity"] == {"projected": True, "changed": ["막대"]}
+    assert any(one.startswith("처음 속도가 조인트와 맞지 않아") for one in result["warnings"])
+    # 처음 속도 줄이 없으면 칸째 없다.
+    plain = _deck("동역학_진자")
+    result = mechanism_extract.build_result(plain, history_io.still(plain), {"redundant": 0})
+    assert "initial_velocity" not in result["checks"]
+
+
+def test_속도_구동이_0_이_아닌_값에서_시작하면_결과의_경고에_실린다() -> None:
+    """CompCore 의 답(Q3 덧붙임) — 막지 않고 알린다. 읽기의 알림이 덱 · 결과까지 간다."""
+    payload = _view("동역학_연직피스톤", case="속도")
+    payload["conditions"]["drivers"][0]["time_table"] = []
+    deck = deck_io.build(read(payload), export_units="mm_n_tonne")
+    said = (
+        "구동 「구동」 — 0 이 아닌 속도에서 시작합니다. 구동은 정지에서 출발하므로 첫 순간에"
+        " 큰 힘이 생깁니다(시간 곡선을 0 에서 올리기를 권합니다)."
+    )
+    assert deck["warnings"] == [said]
+    result = mechanism_extract.build_result(deck, history_io.still(deck), {"redundant": 0})
+    assert said in result["warnings"]
+
+
+def test_부싱의_큰_상대_회전과_스프링이_너무_줄면_알린다() -> None:
+    deck = _deck("동역학_부싱")
+    arrays = history_io.still(deck)
+    arrays["element.0.rotation"] = arrays["element.0.rotation"] + np.array([0.0, 0.0, 0.2])
+    result = mechanism_extract.build_result(deck, arrays, {"redundant": 0})
+    assert any("부싱 「고무」 의 상대 회전이 0.2 rad" in one for one in result["warnings"])
+
+    deck = _deck("동역학_스프링예하중")
+    arrays = history_io.still(deck)
+    arrays["element.0.length"] = arrays["element.0.length"] * 0.005
+    result = mechanism_extract.build_result(deck, arrays, {"redundant": 0})
+    assert any("스프링 「누름 스프링」 의 길이가" in one for one in result["warnings"])
+
+
+@pytest.mark.parametrize(
+    ("folder", "case", "kinds"),
+    [
+        ("동역학_스프링예하중", None, ["force_element"]),
+        ("동역학_원통구동둘", "구동 둘", ["driver", "joint"]),
+        ("동역학_처음속도진자", None, ["initial"]),
+    ],
+)
+def test_Mechanical_대조의_모델링은_받지_않는_종류를_까닭으로_멈춘다(
+    tmp_path: Path, folder: str, case: str | None, kinds: list[str]
+) -> None:
+    """작업 만들기 · DOE 가져오기가 먼저 막는다 — 덱 짓기는 뒤 받침이다(가짜 실행기도 같다)."""
+    (tmp_path / mechanism_build.TOPOLOGY_NAME).write_text(
+        json.dumps(_view(folder, case=case), ensure_ascii=False), encoding="utf-8"
+    )
+    with pytest.raises(StageFailure) as caught:
+        mechanism_build.make_deck(tmp_path, solver="ansys")
+    assert caught.value.code == "mechanism_invalid"
+    assert "Mechanical 대조가 아직 받지 않습니다" in caught.value.message
+    assert caught.value.details == {"solver": "ansys", "kinds": kinds}
+    assert not (tmp_path / deck_io.DECK_NAME).exists()
+    # Exudyn 으로는 짓는다.
+    assert mechanism_build.make_deck(tmp_path)["format"] == deck_io.FORMAT
 
 
 # --- 중복 구속 · 구속 잔차 ------------------------------------------------------------------
@@ -276,16 +442,20 @@ def _material() -> dict[str, Any]:
     }
 
 
-def test_덱을_다시_지어도_같은_바이트다(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "folder",
+    ["동역학_비대칭회전체", "동역학_부싱", "동역학_스프링예하중", "동역학_처음속도진자"],
+)
+def test_덱을_다시_지어도_같은_바이트다(tmp_path: Path, folder: str) -> None:
     """같은 점 → 같은 덱(재현성의 앞쪽 반). 풀이의 반은 `tests/multibody` 가 본다."""
-    payload = _view("동역학_비대칭회전체")
+    payload = _view(folder)
     for name in ("a", "b"):
-        folder = tmp_path / name
-        folder.mkdir()
-        (folder / mechanism_build.TOPOLOGY_NAME).write_text(
+        made = tmp_path / name
+        made.mkdir()
+        (made / mechanism_build.TOPOLOGY_NAME).write_text(
             json.dumps(copy.deepcopy(payload), ensure_ascii=False), encoding="utf-8"
         )
-        mechanism_build.make_deck(folder)
+        mechanism_build.make_deck(made)
     assert (tmp_path / "a" / deck_io.DECK_NAME).read_bytes() == (
         tmp_path / "b" / deck_io.DECK_NAME
     ).read_bytes()

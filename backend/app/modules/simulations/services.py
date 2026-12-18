@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -528,10 +529,10 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
             )
         )
     for driver in found.drivers:
-        unit = driver.unit or "rad/s"
-        size = f"{driver.value:g} {unit}"
-        if unit != "rad/s":
-            size += f" ({driver.value_si:.6g} rad/s)"
+        size = f"{driver.value:g} {driver.unit}"
+        si = _DRIVER_SI[driver.kind]
+        if driver.unit != si:
+            size += f" ({driver.value_si:.6g} {si})"
         ramp = f" · 시간별 배율 {len(driver.table)}점" if driver.table else ""
         lines.append(
             ConditionLine(
@@ -540,6 +541,49 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
                 detail=(
                     f"{multibody.DRIVER_LABELS[driver.kind]} {size} · 조인트 "
                     f"「{driver.joint}」{ramp}"
+                ),
+            )
+        )
+    for element in found.force_elements:
+        ends = (
+            f"좌표계 「{element.base_at}」 → 「{element.action_at}」"
+            if element.kind == "spring_damper"
+            else f"좌표계 「{element.frame}」"
+        )
+        lines.append(
+            ConditionLine(
+                kind="force_element",
+                label=f"{multibody.FORCE_ELEMENT_LABELS[element.kind]} 「{element.name}」",
+                detail=(
+                    f"{_part_word(element.base)} → {_part_word(element.action)} · {ends} · "
+                    f"{element.written}"
+                ),
+            )
+        )
+    for load in found.body_loads:
+        ramp = f" · 시간별 배율 {len(load.table)}점" if load.table else ""
+        x, y, z = load.vector_si
+        norm = math.sqrt(x * x + y * y + z * z) or 1.0
+        direction = (x / norm, y / norm, z / norm)
+        lines.append(
+            ConditionLine(
+                kind="body_load",
+                label=f"{multibody.BODY_LOAD_LABELS[load.kind]} 「{load.name}」",
+                detail=(
+                    f"{load.magnitude:g} {load.unit} · 파트 「{load.body}」 · 좌표계"
+                    f" 「{load.frame}」 원점 · 방향 {_axis(direction)}(공간에 고정){ramp}"
+                ),
+            )
+        )
+    for row in found.initial:
+        lines.append(
+            ConditionLine(
+                kind="initial",
+                label=f"{multibody.INITIAL_LABELS['velocity']} 「{row.on}」",
+                detail=(
+                    f"{_axis(row.vector)} {row.unit} · 파트 "
+                    + ", ".join(f"「{one}」" for one in row.bodies)
+                    + " · 조인트와 맞지 않는 성분은 덜어 냅니다"
                 ),
             )
         )
@@ -569,7 +613,7 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
             )
         )
     for flag in found.warnings:
-        # 그 조건의 줄에 단다 — 없으면(받지 않아 줄이 없는 것) 따로 한 줄.
+        # 그 조건의 줄에 단다(둘이면 잇는다) — 없으면(받지 않아 줄이 없는 것) 따로 한 줄.
         note = f"주의 — {flag.why}"
         index = next(
             (number for number, line in enumerate(lines) if line.label == flag.what), None
@@ -577,7 +621,10 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
         if index is None:
             lines.append(ConditionLine(kind=flag.kind, label=flag.what, why=note))
         else:
-            lines[index] = lines[index].model_copy(update={"why": note})
+            before = lines[index].why
+            lines[index] = lines[index].model_copy(
+                update={"why": f"{before} {note}" if before else note}
+            )
     for flag in found.skipped:
         lines.append(
             ConditionLine(kind=flag.kind, label=flag.what, status="skipped", why=flag.why)
@@ -589,6 +636,15 @@ def _mechanism_lines(payload: dict[str, Any]) -> ConditionsOut:
     return ConditionsOut(lines=lines, unit_system=system)
 
 
+#: 구동 종류 → SI 단위(조건 줄이 적힌 단위와 다르면 함께 보인다).
+_DRIVER_SI = {
+    "angle": "rad",
+    "angular_velocity": "rad/s",
+    "angular_acceleration": "rad/s^2",
+    "displacement": "m",
+    "velocity": "m/s",
+    "acceleration": "m/s^2",
+}
 #: 이력 요청 → 무엇을 시간별로 남기나(조건 줄).
 _HISTORY_WORDS = {
     "joint_reaction": "힘 · 모멘트",
@@ -1024,6 +1080,8 @@ def values_of(db: Session, *, user: User, simulation_id: uuid.UUID) -> ValuesOut
         joint_moment_nmm=found.joint_moment_nmm,
         driver_torque_nmm=found.driver_torque_nmm,
         driver_torque_rms_nmm=found.driver_torque_rms_nmm,
+        driver_force_n=found.driver_force_n,
+        driver_force_rms_n=found.driver_force_rms_n,
         motion_displacement_mm=found.motion_displacement_mm,
         motion_velocity_mm_s=found.motion_velocity_mm_s,
         motion_acceleration_mm_s2=found.motion_acceleration_mm_s2,
@@ -2076,15 +2134,24 @@ def conditions_gap(spec: AnySpec, payload: dict[str, Any] | None) -> str | None:
     CAD 조건을 안 읽는다.
 
     다물체는 CAD 조건이 곧 기구라 늘 읽는다(`multibody.read` — 미리 보기의 「막음」 과 같은
-    줄).
+    줄). 읽기가 받은 것 중 **그 솔버가 아직 받지 않는 종류**(Mechanical 대조의 원통 조인트 ·
+    힘 요소 · 처음 속도 …, `multibody.beyond`)도 여기서 막는다 — 작업 만들기 · DOE 가져오기가
+    같은 까닭을 낸다(M-4a, 사용자 결정 U2).
     """
     if isinstance(spec, MultibodySpec):
-        flags = multibody.read(payload).refused
-        if not flags:
-            return None
-        return "CAD 가 보낸 조건 중 걸 수 없는 것이 있습니다: " + " · ".join(
-            f"{one.what} — {one.why}" for one in flags
-        )
+        made = multibody.read(payload)
+        flags = made.refused
+        if flags:
+            return "CAD 가 보낸 조건 중 걸 수 없는 것이 있습니다: " + " · ".join(
+                f"{one.what} — {one.why}" for one in flags
+            )
+        beyond = multibody.beyond(made, spec.solver)
+        if beyond:
+            word = multibody.SOLVER_WORDS.get(spec.solver, spec.solver)
+            return f"{word}로는 걸 수 없는 조건이 있습니다: " + " · ".join(
+                f"{one.what} — {one.why}" for one in beyond
+            )
+        return None
     if spec.conditions_from == "spec" or not payload:
         return None
     given = condition_model.read(payload, recipe=spec.recipe)
@@ -2797,6 +2864,8 @@ def _study_point(simulation: Simulation, loaded: dict[str, Any]) -> StudyPointOu
         joint_moment_nmm=found.joint_moment_nmm if found else {},
         driver_torque_nmm=found.driver_torque_nmm if found else {},
         driver_torque_rms_nmm=found.driver_torque_rms_nmm if found else {},
+        driver_force_n=found.driver_force_n if found else {},
+        driver_force_rms_n=found.driver_force_rms_n if found else {},
         motion_displacement_mm=found.motion_displacement_mm if found else {},
         motion_velocity_mm_s=found.motion_velocity_mm_s if found else {},
         motion_acceleration_mm_s2=found.motion_acceleration_mm_s2 if found else {},

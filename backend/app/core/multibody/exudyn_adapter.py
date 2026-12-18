@@ -16,23 +16,40 @@
 ## 대응(설계 초안 2.4, 픽스처 셋으로 실측)
 
 - 바디: `CreateRigidBody` — 처음 자리 = 무게중심, 회전 없음, 관성은 **무게중심 기준
-  텐서를 부호 그대로**(비대각 -∫, 뒤집으면 비대칭 회전체의 모멘트가 63 % 어긋난다).
+  텐서를 부호 그대로**(비대각 -∫, 뒤집으면 비대칭 회전체의 모멘트가 63 % 어긋난다). 처음
+  속도(덱의 `velocity`)는 `initialVelocity` 로 주고, 처음 속도 줄이 있을 때만
+  `projectInitialVelocities` 로 조인트에 맞춘다(최소 운동 에너지 투영 — M-4 설계 1.3).
 - 조인트: base · action 에 `MarkerBodyRigid` 를 **좌표계 축으로 직접** 세운다 — 편의
   함수(`CreateRevoluteJoint`)는 축만 받고 x · y 를 스스로 고른다(축 Z 면 조인트 x =
-  전역 -Y, 실측). 그러면 반력 성분이 돌아 나온다. 객체는 모두 `ObjectJointGeneric`
-  이다 — 회전 `[1,1,1,1,1,0]`, 미끄럼 `[1,1,0,1,1,1]`(Z 자유), 구동이 걸린 회전 `[1]*6`
-  + `offsetUserFunction` 으로 각을 준다(각속도 구동은 배율 표를 해석적으로 적분 —
-  `deck.angle_integral`; Exudyn 의 `offsetUserFunction_t` 는 아직 없다).
-- 반력: `ForceLocal` · `TorqueLocal` 은 **base(marker 0)에 걸리는 힘, marker 0 틀
-  성분**이다(실측: 매단 막대, 중력 -Y 에서 Exudyn 값이 -mg) → 부호를 바꿔 action 쪽으로
-  낸다(CompCore ADR 0014 의 12 — base 에 붙어 도는 조인트 좌표계 성분). 구동 토크 =
-  -`TorqueLocal.z`.
+  전역 -Y, 실측). 그러면 반력 성분이 돌아 나온다. 객체는 모두 `ObjectJointGeneric` 이고
+  묶음은 `AXES` 다. 회전 구동은 그 조인트의 Z 회전을 묶고 `offsetUserFunction` 으로 각을
+  준다. **미끄럼 구동은 z' 한 성분만 묶는 Generic 을 따로 둔다**(`[0,0,1,0,0,0]`, offset
+  `[0, 0, s, 0, 0, 0]`) — 한 객체에 `[1]*6` 으로 묶으면 이동 offset 이 전역 벡터라(1.14.6
+  실측) base 가 돌 때 base 가 받는 모멘트에서 (p1 - p0) x F 가 빠진다(도는 팔의 구동 토크
+  31 %). 구동의 자리는 배율 표의 닫힌 꼴이다(`deck.drive`). Exudyn 의 `offsetUserFunction_t`
+  는 아직 없어(주면 처음 점검 · 투영이 꺼진다) 주지 않는다 — 구동은 정지에서 출발한다.
+- 반력: `ForceLocal` · `TorqueLocal` 은 **base(marker 0)에 걸리는 힘**이다(실측: 매단 막대,
+  중력 -Y 에서 Exudyn 값이 -mg) → 부호를 바꿔 action 쪽으로 낸다. 틀 · 점은 묶음마다 다르다
+  (1.14.6 실측, M-4 설계 1.2) — `[1,1,0,1,1,1]`(미끄럼, 원통 + 회전 구동)이면 `ForceLocal` 이
+  action 쪽 틀(J1)이라 base 쪽 틀(J0)로 돌리고, 미끄럼 축이 풀린 묶음이면 `TorqueLocal` 이
+  base 쪽 점 p0 둘레라 **action 쪽 점 p1 둘레로 옮긴다**(CompCore 에 청한 Q1, `_to_contract`).
+  구동 토크 = 조인트 Z 모멘트, 구동 힘 = 따로 둔 z' 구속의 Z 힘.
+- 힘 요소: 스프링 `ObjectConnectorSpringDamper`(두 끝 = 좌표계 원점, `force = -예하중` —
+  Exudyn 은 당김이 +, 계약은 밀어냄이 +), 부싱 `ObjectConnectorRigidBodySpringDamper`(틀 =
+  좌표계, marker 0 = base). Exudyn 의 부싱 감쇠는 A0ᵀ(v1 - v0) 라 base 가 돌면 굳은 채 같이
+  돌아도 끌린다(실측 15.9 %) — **base 가 바닥이 아니면** 사용자 함수로 base 틀의 변형 빠르기
+  Δv - ω0 x Δp 에 건다(사용자 결정 U1, 파이썬 콜백이라 그 작업만 느려진다).
+- 바디 외력 · 외부 토크: `LoadForceVector` · `LoadTorqueVector`(`bodyFixed=False` — 방향이
+  공간에 고정, 거는 점은 파트를 따라 움직인다), 배율 표는 사용자 함수.
 - 과구속: 조립 뒤 `ComputeSystemDegreeOfFreedom` → 중복 구속이 **있을 때만**
   `EigenDense` + `ignoreSingularJacobian`(늘 켜면 진짜로 모순된 조인트까지 「풀린」 것처럼
   지나간다 — 풀이 뒤 구속 잔차를 추출이 잰다, `checks.residual`).
 - 적분: generalized-α, **ρ∞ = 0.8 고정**(`SPECTRAL_RADIUS` — 코드 상수, 사용자 결정).
   ρ∞ = 1 이면 과구속 크랭크의 토크가 17 배로 튄다(설계 초안 5.3). 간격은 고정이다
   (`adaptiveStep` 끔 — 재현성).
+
+판(1.14.6)을 올리면 위 실측이 바뀔 수 있다 — 시험의 음성 대조(`UNDO` 의 고침을 하나씩 끈
+풀이가 판정을 넘어야 한다)가 먼저 깨진다(`tests/multibody/test_mechanism_items.py`).
 """
 
 from __future__ import annotations
@@ -58,12 +75,29 @@ PINNED = "1.14.6"
 SPECTRAL_RADIUS = 0.8
 #: 자식 환경 — 선형대수 스레드를 하나로(워커 묶음이 코어를 나눠 쓴다, ADR 0012).
 CHILD_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
-#: 조인트 종류 → Generic 의 묶는 축 [x y z rx ry rz](조인트 좌표계).
+#: 조인트 종류 → Generic 의 묶는 축 [x y z rx ry rz](조인트 좌표계). 원통 = Z 이동 · Z 회전
+#: 자유. 회전 구동은 rz 를, 미끄럼 구동은 따로 둔 구속(`SLIDE_AXES`)이 z 를 묶는다.
 AXES = {
+    "fixed": [1, 1, 1, 1, 1, 1],
     "revolute": [1, 1, 1, 1, 1, 0],
     "translational": [1, 1, 0, 1, 1, 1],
+    "cylindrical": [1, 1, 0, 1, 1, 0],
+    "spherical": [1, 1, 1, 0, 0, 0],
 }
-DRIVEN_AXES = [1, 1, 1, 1, 1, 1]
+SLIDE_AXES = [0, 0, 1, 0, 0, 0]
+#: `ForceLocal` 이 action 쪽 틀(J1)로 나오는 묶음(1.14.6 실측 — 미끄럼만 풀림).
+J1_FORCE = [1, 1, 0, 1, 1, 1]
+#: 음성 대조로 끌 수 있는 고침 — **시험만** 쓴다(`solve(…, undo=…)`). 판을 올려 실측이
+#: 바뀌면 고침을 끈 풀이가 판정을 넘지 못해 먼저 드러난다(M-4 설계 5.3).
+UNDO = frozenset(
+    {
+        "frames",  # 반력의 틀 · 모멘트 점 고침(`_to_contract`)
+        "split_slide",  # 미끄럼 구동을 따로 둔 z' 구속 대신 조인트 객체에 [1]*6 으로
+        "preload_sign",  # 스프링 force = +예하중(Exudyn 의 당김 + 그대로)
+        "fixed_direction",  # 바디 외력이 파트를 따라 돈다(bodyFixed=True)
+        "objective_bushing",  # 부싱 감쇠를 Exudyn 내장(A0ᵀ(v1 - v0)) 그대로
+    }
+)
 #: 걸음 결과가 출력 시각에 떨어졌나 볼 때의 허용(걸음의 비율).
 TIME_TOLERANCE = 1e-6
 
@@ -99,6 +133,14 @@ class _Built:
         """덱 차례의 바디 객체 번호."""
         self.joints: list[int] = []
         """덱 차례의 조인트 객체 번호."""
+        self.patterns: list[list[int]] = []
+        """덱 차례의 조인트 묶음(구동 축까지) — 반력의 틀 · 점 고침이 본다."""
+        self.slides: dict[int, int] = {}
+        """조인트 차례 → 미끄럼 구동의 z' 구속 객체 번호."""
+        self.elements: list[int] = []
+        """덱 차례의 힘 요소 객체 번호."""
+        self.loads: list[int] = []
+        """덱 차례의 바디 외력 번호."""
         self.names: dict[int, str] = {}
         """객체 번호 → 사람의 이름(「조인트 「…」」 · 「파트 「…」」) — 오류 문장을 바꾼다."""
         self.sensors: dict[str, int] = {}
@@ -115,9 +157,12 @@ def _columns(axes: list[list[float]]) -> list[list[float]]:
     return [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
 
 
-def _build(deck: dict[str, Any], *, sensors: bool) -> _Built:
+def _build(
+    deck: dict[str, Any], *, sensors: bool, undo: frozenset[str] = frozenset()
+) -> _Built:
     exu = _exudyn()
     kit = _exudyn("exudyn.utilities")
+    import numpy as np
 
     built = _Built()
     container = exu.SystemContainer()
@@ -130,106 +175,155 @@ def _build(deck: dict[str, Any], *, sensors: bool) -> _Built:
     places: dict[str, tuple[int, list[float]]] = {GROUND: (ground, [0.0, 0.0, 0.0])}
     for body in deck["bodies"]:
         center = [float(one) for one in body["center"]]
-        made = mbs.CreateRigidBody(
-            inertia=kit.RigidBodyInertia(
+        options: dict[str, Any] = {
+            "inertia": kit.RigidBodyInertia(
                 mass=float(body["mass"]),
                 inertiaTensor=_tensor(body["inertia"]),
                 com=[0.0, 0.0, 0.0],
                 inertiaTensorAtCOM=True,
             ),
-            referencePosition=center,
-            gravity=[float(one) for one in gravity],
-        )
+            "referencePosition": center,
+            "gravity": [float(one) for one in gravity],
+        }
+        velocity = [float(one) for one in body.get("velocity") or [0.0, 0.0, 0.0]]
+        if any(velocity):
+            options["initialVelocity"] = velocity
+        made = mbs.CreateRigidBody(**options)
         number = int(made)
         built.bodies.append(number)
         built.names[number] = f"파트 「{body['name']}」"
         places[body["name"]] = (number, center)
 
-    drivers = {one["name"]: one for one in deck["drivers"]}
-    for joint in deck["joints"]:
-        rotation = _columns(joint["axes"])
+    def rigid(side: str, origin: list[float], axes: list[list[float]]) -> int:
+        """그 파트에 좌표계 축 · 원점의 마커 — 바디는 회전 없이 시작하므로 바디 틀 = 전역
+        틀(Generic 의 `rotationMarker0/1` 은 1.12.244 부터 버려질 칸이라 마커의 localHT 로
+        준다)."""
+        number, center = places[side]
+        return int(
+            mbs.AddMarker(
+                kit.MarkerBodyRigid(
+                    bodyNumber=number,
+                    localHT=exu.HT().Set(
+                        rotation=_columns(axes),
+                        translation=[float(origin[k]) - center[k] for k in range(3)],
+                    ),
+                )
+            )
+        )
+
+    for index, joint in enumerate(deck["joints"]):
         origin = [float(one) for one in joint["origin"]]
-        markers = []
-        for side in (joint["base"], joint["action"]):
-            number, center = places[side]
-            # 마커의 틀 = 좌표계 축(바디는 회전 없이 시작하므로 바디 틀 = 전역 틀) — Generic 의
-            # `rotationMarker0/1` 은 1.12.244 부터 버려질 칸이라 마커의 localHT 로 준다.
-            markers.append(
-                mbs.AddMarker(
-                    kit.MarkerBodyRigid(
-                        bodyNumber=number,
-                        localHT=exu.HT().Set(
-                            rotation=rotation,
-                            translation=[origin[k] - center[k] for k in range(3)],
-                        ),
+        markers = [
+            rigid(joint["base"], origin, joint["axes"]),
+            rigid(joint["action"], origin, joint["axes"]),
+        ]
+        mine = deck_io.drivers_of(deck, joint)
+        turning = [one for one in mine if deck_io.turns(one)]
+        sliding = [one for one in mine if not deck_io.turns(one)]
+        pattern = list(AXES[joint["kind"]])
+        if turning:
+            pattern[5] = 1
+        if sliding and "split_slide" in undo:
+            pattern[2] = 1
+        options = {"markerNumbers": markers, "constrainedAxes": pattern}
+        joined = turning + (sliding if "split_slide" in undo else [])
+        if joined:
+            options["offsetUserFunction"] = _offset(
+                joined, joint, places[joint["base"]][0] if joint["base"] != GROUND else None
+            )
+        number = int(mbs.AddObject(kit.ObjectJointGeneric(**options)))
+        built.joints.append(number)
+        built.patterns.append(pattern)
+        built.names[number] = f"조인트 「{joint['name']}」"
+        if sliding and "split_slide" not in undo:
+            # 미끄럼 구동 — z' 한 성분만 묶는 Generic 을 따로 둔다(머리말). 이동이 하나라도
+            # 풀린 Generic 의 offset 은 조인트 틀 성분이라 [0, 0, s] 다(1.14.6 실측).
+            slide = int(
+                mbs.AddObject(
+                    kit.ObjectJointGeneric(
+                        markerNumbers=markers,
+                        constrainedAxes=SLIDE_AXES,
+                        offsetUserFunction=_slide_offset(sliding[0]),
                     )
                 )
             )
-        driver = drivers.get(joint["driver"]) if joint.get("driver") else None
-        options: dict[str, Any] = {
-            "markerNumbers": markers,
-            "constrainedAxes": DRIVEN_AXES if driver else AXES[joint["kind"]],
-        }
-        if driver is not None:
-            options["offsetUserFunction"] = _offset(driver)
-        number = int(mbs.AddObject(kit.ObjectJointGeneric(**options)))
-        built.joints.append(number)
-        built.names[number] = f"조인트 「{joint['name']}」"
+            built.slides[index] = slide
+            built.names[slide] = f"구동 「{sliding[0]['name']}」"
+
+    for element in deck.get("force_elements") or []:
+        if element["kind"] == "spring_damper":
+            ends = []
+            for side, point in (
+                (element["base"], element["base_point"]),
+                (element["action"], element["action_point"]),
+            ):
+                number, center = places[side]
+                ends.append(
+                    mbs.AddMarker(
+                        kit.MarkerBodyPosition(
+                            bodyNumber=number,
+                            localPosition=[float(point[k]) - center[k] for k in range(3)],
+                        )
+                    )
+                )
+            preload = float(element.get("preload") or 0.0)
+            number = int(
+                mbs.AddObject(
+                    kit.ObjectConnectorSpringDamper(
+                        markerNumbers=ends,
+                        referenceLength=float(element["free_length"]),
+                        stiffness=float(element["stiffness"]),
+                        damping=float(element.get("damping") or 0.0),
+                        # Exudyn 의 force 는 > 0 이 당김 — 계약의 예하중은 > 0 이 밀어냄.
+                        force=preload if "preload_sign" in undo else -preload,
+                    )
+                )
+            )
+        else:
+            origin = [float(one) for one in element["origin"]]
+            stiffness = [*element["stiffness"], *element["rotational_stiffness"]]
+            damping = [*element["damping"], *element["rotational_damping"]]
+            options = {
+                "markerNumbers": [
+                    rigid(element["base"], origin, element["axes"]),
+                    rigid(element["action"], origin, element["axes"]),
+                ],
+                "stiffness": np.diag([float(one) for one in stiffness]),
+                "damping": np.diag([float(one) for one in damping]),
+            }
+            if element["base"] != GROUND and "objective_bushing" not in undo:
+                options["springForceTorqueUserFunction"] = _objective(
+                    places[element["base"]][0], element["axes"]
+                )
+            number = int(mbs.AddObject(kit.ObjectConnectorRigidBodySpringDamper(**options)))
+        built.elements.append(number)
+        built.names[number] = f"힘 요소 「{element['name']}」"
+
+    for load in deck.get("body_loads") or []:
+        number, center = places[load["body"]]
+        marker = mbs.AddMarker(
+            kit.MarkerBodyRigid(
+                bodyNumber=number,
+                localPosition=[float(load["origin"][k]) - center[k] for k in range(3)],
+            )
+        )
+        kind = kit.LoadForceVector if load["kind"] == "force" else kit.LoadTorqueVector
+        built.loads.append(
+            int(
+                mbs.AddLoad(
+                    kind(
+                        markerNumber=marker,
+                        loadVector=[float(one) for one in load["vector"]],
+                        # 거짓 = 방향이 공간에 고정(계약 — 따라 돌지 않는 힘).
+                        bodyFixed="fixed_direction" in undo,
+                        loadVectorUserFunction=_scaled(load),
+                    )
+                )
+            )
+        )
 
     if sensors:
-        kinds = {
-            "position": exu.OutputVariableType.Position,
-            "velocity": exu.OutputVariableType.Velocity,
-            "acceleration": exu.OutputVariableType.Acceleration,
-            "angular_velocity": exu.OutputVariableType.AngularVelocity,
-            "angular_acceleration": exu.OutputVariableType.AngularAcceleration,
-            "rotation": exu.OutputVariableType.RotationMatrix,
-        }
-        for index, number in enumerate(built.bodies):
-            for key, kind in kinds.items():
-                built.sensors[f"body.{index}.{key}"] = mbs.AddSensor(
-                    kit.SensorBody(
-                        bodyNumber=number,
-                        outputVariableType=kind,
-                        storeInternal=True,
-                        writeToFile=False,
-                    )
-                )
-        for index, number in enumerate(built.joints):
-            for key, kind in (
-                ("force", exu.OutputVariableType.ForceLocal),
-                ("moment", exu.OutputVariableType.TorqueLocal),
-            ):
-                built.sensors[f"joint.{index}.{key}"] = mbs.AddSensor(
-                    kit.SensorObject(
-                        objectNumber=number,
-                        outputVariableType=kind,
-                        storeInternal=True,
-                        writeToFile=False,
-                    )
-                )
-        names = {one["name"]: index for index, one in enumerate(deck["bodies"])}
-        for index, history in enumerate(deck["histories"]):
-            place = history.get("at") if history["kind"] == "body_motion" else None
-            if not place:
-                continue
-            number, center = places[history["target"]]
-            local = [float(place["origin"][k]) - center[k] for k in range(3)]
-            assert history["target"] in names
-            for key, kind in (
-                ("position", exu.OutputVariableType.Position),
-                ("velocity", exu.OutputVariableType.Velocity),
-                ("acceleration", exu.OutputVariableType.Acceleration),
-            ):
-                built.sensors[f"point.{index}.{key}"] = mbs.AddSensor(
-                    kit.SensorBody(
-                        bodyNumber=number,
-                        localPosition=local,
-                        outputVariableType=kind,
-                        storeInternal=True,
-                        writeToFile=False,
-                    )
-                )
+        _sensors(deck, built, places, exu, kit)
     try:
         mbs.Assemble()
     except Exception as failure:  # Exudyn 은 RuntimeError 하나로 던진다
@@ -239,13 +333,183 @@ def _build(deck: dict[str, Any], *, sensors: bool) -> _Built:
     return built
 
 
-def _offset(driver: dict[str, Any]) -> Any:
-    """구동 조인트의 어긋남 — Z 둘레 각만 준다(각속도 구동의 적분)."""
+def _sensors(
+    deck: dict[str, Any],
+    built: _Built,
+    places: dict[str, tuple[int, list[float]]],
+    exu: Any,
+    kit: Any,
+) -> None:
+    """걸음마다 남길 값 — 이력 파일의 열쇠 그대로(`histories` 머리말)."""
+    mbs = built.mbs
+    kind = exu.OutputVariableType
+
+    def body(name: str, number: int, output: Any, **extra: Any) -> None:
+        built.sensors[name] = mbs.AddSensor(
+            kit.SensorBody(
+                bodyNumber=number,
+                outputVariableType=output,
+                storeInternal=True,
+                writeToFile=False,
+                **extra,
+            )
+        )
+
+    def item(name: str, number: int, output: Any) -> None:
+        built.sensors[name] = mbs.AddSensor(
+            kit.SensorObject(
+                objectNumber=number,
+                outputVariableType=output,
+                storeInternal=True,
+                writeToFile=False,
+            )
+        )
+
+    motions = {
+        "position": kind.Position,
+        "velocity": kind.Velocity,
+        "acceleration": kind.Acceleration,
+        "angular_velocity": kind.AngularVelocity,
+        "angular_acceleration": kind.AngularAcceleration,
+        "rotation": kind.RotationMatrix,
+    }
+    for index, number in enumerate(built.bodies):
+        for key, output in motions.items():
+            body(f"body.{index}.{key}", number, output)
+    for index, number in enumerate(built.joints):
+        item(f"joint.{index}.force", number, kind.ForceLocal)
+        item(f"joint.{index}.moment", number, kind.TorqueLocal)
+    for index, number in built.slides.items():
+        item(f"slide.{index}.force", number, kind.ForceLocal)
+    for index, (number, element) in enumerate(
+        zip(built.elements, deck.get("force_elements") or [], strict=True)
+    ):
+        outputs = (
+            (
+                ("force", kind.ForceLocal),
+                ("length", kind.Distance),
+                ("displacement", kind.Displacement),
+                ("velocity", kind.Velocity),
+            )
+            if element["kind"] == "spring_damper"
+            else (
+                ("force", kind.ForceLocal),
+                ("moment", kind.TorqueLocal),
+                ("displacement", kind.DisplacementLocal),
+                ("rotation", kind.Rotation),
+                ("velocity", kind.VelocityLocal),
+                ("angular_velocity", kind.AngularVelocityLocal),
+            )
+        )
+        for key, output in outputs:
+            item(f"element.{index}.{key}", number, output)
+    for index, number in enumerate(built.loads):
+        built.sensors[f"load.{index}.vector"] = mbs.AddSensor(
+            kit.SensorLoad(loadNumber=number, storeInternal=True, writeToFile=False)
+        )
+    names = {one["name"]: index for index, one in enumerate(deck["bodies"])}
+    for index, history in enumerate(deck["histories"]):
+        place = history.get("at") if history["kind"] == "body_motion" else None
+        if not place:
+            continue
+        number, center = places[history["target"]]
+        local = [float(place["origin"][k]) - center[k] for k in range(3)]
+        assert history["target"] in names
+        for key in ("position", "velocity", "acceleration"):
+            body(f"point.{index}.{key}", number, motions[key], localPosition=local)
+
+
+def _offset(joined: list[dict[str, Any]], joint: dict[str, Any], base: int | None) -> Any:
+    """구동 조인트의 어긋남 — 회전 구동은 Z 둘레 각(offset 5, J0 축 둘레). 미끄럼 구동을 이
+    객체에 넣는 것은 음성 대조뿐이다(`UNDO` 의 split_slide): 이동 셋이 다 묶인 Generic 의
+    offset 은 전역 벡터라 base 의 지금 회전으로 z' 를 돌려 준다."""
+    import numpy as np
+
+    exu = _exudyn()
+    axis = np.asarray(_columns(joint["axes"]), dtype=float)[:, 2]
 
     def offset(mbs: Any, t: float, item: int, parameters: Any) -> list[float]:
-        return [0.0, 0.0, 0.0, 0.0, 0.0, deck_io.angle_integral(driver, t)]
+        out = [0.0] * 6
+        for driver in joined:
+            place = deck_io.drive(driver, t)[0]
+            if deck_io.turns(driver):
+                out[5] = place
+                continue
+            now = axis
+            if base is not None:
+                turn = np.asarray(
+                    mbs.GetObjectOutputBody(
+                        base,
+                        exu.OutputVariableType.RotationMatrix,
+                        [0.0, 0.0, 0.0],
+                        exu.ConfigurationType.Current,
+                    )
+                ).reshape(3, 3)
+                now = turn @ axis
+            out[0], out[1], out[2] = (float(place * one) for one in now)
+        return out
 
     return offset
+
+
+def _slide_offset(driver: dict[str, Any]) -> Any:
+    """따로 둔 z' 구속의 어긋남 — 조인트 틀 성분 [0, 0, s(t)]."""
+
+    def offset(mbs: Any, t: float, item: int, parameters: Any) -> list[float]:
+        return [0.0, 0.0, deck_io.drive(driver, t)[0], 0.0, 0.0, 0.0]
+
+    return offset
+
+
+def _objective(base: int, axes: list[list[float]]) -> Any:
+    """부싱의 객관 감쇠 — 병진 감쇠를 base 틀에서 본 변형 빠르기 Δv - ω0 x Δp 에 건다
+    (ω0 = base 각속도의 부싱 틀 성분). 회전 감쇠는 이미 상대 각속도라 그대로다."""
+    import numpy as np
+
+    exu = _exudyn()
+    frame = np.asarray(_columns(axes), dtype=float)
+
+    def force(
+        mbs: Any,
+        t: float,
+        item: int,
+        displacement: Any,
+        rotation: Any,
+        velocity: Any,
+        angular_velocity: Any,
+        stiffness: Any,
+        damping: Any,
+        rotation_j0: Any,
+        rotation_j1: Any,
+        offset: Any,
+    ) -> list[float]:
+        spin = frame.T @ np.asarray(
+            mbs.GetObjectOutputBody(
+                base,
+                exu.OutputVariableType.AngularVelocityLocal,
+                [0.0, 0.0, 0.0],
+                exu.ConfigurationType.Current,
+            )
+        )
+        rate = np.asarray(velocity) - np.cross(spin, np.asarray(displacement))
+        out = np.asarray(stiffness) @ np.concatenate([displacement, rotation]) + np.asarray(
+            damping
+        ) @ np.concatenate([rate, angular_velocity])
+        return [float(one) for one in out]
+
+    return force
+
+
+def _scaled(load: dict[str, Any]) -> Any:
+    """바디 외력의 그 시각 벡터 — 덱의 벡터 x 배율."""
+    vector = [float(one) for one in load["vector"]]
+    table = load.get("table") or []
+
+    def now(mbs: Any, t: float, given: Any) -> list[float]:
+        scale = deck_io.factor(table, t)
+        return [one * scale for one in vector]
+
+    return now
 
 
 def _named(message: str, built: _Built) -> str:
@@ -281,16 +545,22 @@ def assemble(deck: dict[str, Any]) -> dict[str, Any]:
 
 
 def solve(
-    deck: dict[str, Any], *, spectral_radius: float = SPECTRAL_RADIUS
+    deck: dict[str, Any],
+    *,
+    spectral_radius: float = SPECTRAL_RADIUS,
+    undo: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """풀고 (이력, meta) 를 낸다 — 이력은 `histories` 의 열쇠 · SI · 우리 부호다.
 
-    `spectral_radius` 는 **시험만** 바꾼다(음성 대조 ρ∞ = 1 — 판정이 실패해야 한다). 작업은 늘
-    `SPECTRAL_RADIUS` 다."""
+    `spectral_radius` · `undo` 는 **시험만** 바꾼다(음성 대조 — ρ∞ = 1 이나 고침을 끈 풀이는
+    판정이 실패해야 한다, `UNDO`). 작업은 늘 `SPECTRAL_RADIUS` 에 고침을 다 켠다."""
     import numpy as np
 
+    unknown = set(undo) - UNDO
+    if unknown:  # pragma: no cover - 시험의 오타
+        raise ValueError(f"모르는 음성 대조입니다: {sorted(unknown)}")
     exu = _exudyn()
-    built = _build(deck, sensors=True)
+    built = _build(deck, sensors=True, undo=undo)
     freedom = _freedom(built)
     plan = deck["time"]
     settings = exu.SimulationSettings()
@@ -300,6 +570,11 @@ def solve(
     settings.timeIntegration.verboseMode = 0
     settings.timeIntegration.generalizedAlpha.spectralRadius = spectral_radius
     settings.timeIntegration.newton.useModifiedNewton = False
+    project = bool((deck.get("initial") or {}).get("project"))
+    if project:
+        # 처음 속도를 속도 구속 위로 최소 운동 에너지 투영(자리는 그대로, M-4 설계 1.3) —
+        # 처음 속도 줄이 있을 때만 켠다(없으면 판 1 과 같은 풀이).
+        settings.timeIntegration.generalizedAlpha.projectInitialVelocities = True
     settings.solution.file.write = False
     # 걸음마다 적는다 — 출력 시각은 걸음 끝에서 골라낸다(`deck.time_plan`). **주기를
     # 걸음보다 짧게 두지 않는다**: Exudyn 은 적을 시각에 맞춰 걸음을 줄인다(실측 1.14.6 —
@@ -346,20 +621,29 @@ def solve(
 
     out: dict[str, Any] = {"time": np.asarray(every)}
     for key, value in picked.items():
-        if key.startswith("joint."):
+        # 한 값짜리(스프링의 당김 · 길이)는 (M,) 로 편다.
+        found = value[:, 0] if value.shape[1] == 1 else value
+        if key.startswith(("joint.", "slide.")):
             # Exudyn 은 base 쪽 힘이다 — action 쪽으로 부호를 바꾼다(머리말).
-            out[key] = -value
+            out[key] = -found
         else:
-            out[key] = value
+            out[key] = found
+    if "frames" not in undo:
+        _to_contract(deck, built, out)
     for index, joint in enumerate(deck["joints"]):
-        if not joint.get("driver"):
-            continue
-        driver = next(one for one in deck["drivers"] if one["name"] == joint["driver"])
-        number = deck["drivers"].index(driver)
-        moment = out[f"joint.{index}.moment"]
-        out[f"driver.{number}.effort"] = moment[:, 2].copy()
-        # 회전 조인트 자체는 Z 로 버티지 않는다 — 그 성분은 구동 토크로만 낸다.
-        moment[:, 2] = 0.0
+        for driver in deck_io.drivers_of(deck, joint):
+            number = deck_io.driver_index(deck, driver["name"])
+            if deck_io.turns(driver):
+                moment = out[f"joint.{index}.moment"]
+                out[f"driver.{number}.effort"] = moment[:, 2].copy()
+                # 조인트 자체는 Z 로 버티지 않는다 — 그 성분은 구동 토크로만 낸다.
+                moment[:, 2] = 0.0
+            elif f"slide.{index}.force" in out:
+                out[f"driver.{number}.effort"] = out[f"slide.{index}.force"][:, 2].copy()
+            else:  # 음성 대조(split_slide) — 조인트가 Z 힘을 진다
+                force = out[f"joint.{index}.force"]
+                out[f"driver.{number}.effort"] = force[:, 2].copy()
+                force[:, 2] = 0.0
     meta = {
         "solver": "exudyn",
         "solver_version": version(),
@@ -368,7 +652,53 @@ def solve(
         "step_s": float(plan["step"]),
         **freedom,
     }
+    if project:
+        meta.update(_initial_flags(built))
     return out, meta
+
+
+def _to_contract(deck: dict[str, Any], built: _Built, out: dict[str, Any]) -> None:
+    """반력을 계약 꼴로 — base 에 붙은 조인트 틀(J0) 성분, 모멘트는 action 쪽 조인트 점 p1
+    둘레(M-4 설계 1.2, 1.14.6 실측).
+
+    - 묶음이 `[1,1,0,1,1,1]`(미끄럼만 풀림)이면 `ForceLocal` 이 J1 성분이다 → F_J0 = A0ᵀA1 F
+      (A = 바디 회전 x 좌표계 축). 미끄럼이 묶이지 않아 두 틀이 같으면 바뀌지 않는다.
+    - 미끄럼 축이 풀린 묶음이면 `TorqueLocal` 이 base 쪽 점 p0 둘레다 → M_p1 = M_p0 -
+      (p1 - p0) x F(J0 성분). 회전 · 고정 · 구면은 p0 = p1 이라 그대로다. Z 성분(구동 토크)은
+      두 고침 모두에 바뀌지 않는다((p1 - p0) 가 Z 축을 따른다)."""
+    import numpy as np
+
+    from app.core.multibody import checks as mechanism_checks
+
+    for index, joint in enumerate(deck["joints"]):
+        pattern = built.patterns[index]
+        if pattern[2] == 1:
+            continue
+        frame = np.asarray(joint["axes"], dtype=float).T  # 열이 x · y · z(전역)
+        origin = np.asarray(joint["origin"], dtype=float)
+        base_at, base_turn, base_center = mechanism_checks.pose(deck, out, joint["base"])
+        act_at, act_turn, act_center = mechanism_checks.pose(deck, out, joint["action"])
+        a0 = base_turn @ frame
+        a1 = act_turn @ frame
+        force = out[f"joint.{index}.force"]
+        if pattern == J1_FORCE:
+            force = np.einsum("nji,njk,nk->ni", a0, a1, force)
+            out[f"joint.{index}.force"] = force
+        apart = (act_at + act_turn @ (origin - act_center)) - (
+            base_at + base_turn @ (origin - base_center)
+        )
+        gap = np.einsum("nji,nj->ni", a0, apart)  # (p1 - p0) 의 J0 성분
+        out[f"joint.{index}.moment"] = out[f"joint.{index}.moment"] - np.cross(gap, force)
+
+
+def _initial_flags(built: _Built) -> dict[str, Any]:
+    """투영 여부 · 처음 구속 잔차 — 1.14.6 은 `mbs.sys["dynamicSolver"].output` 에 있다."""
+    found = built.mbs.sys["dynamicSolver"].output
+    return {
+        "initial_velocities_projected": bool(found.initialVelocitiesProjected),
+        "initial_residual_velocity": float(found.initialConstraintsResidualVelocity),
+        "initial_residual_position": float(found.initialConstraintsResidualPosition),
+    }
 
 
 # --- 자식 프로세스 -----------------------------------------------------------------

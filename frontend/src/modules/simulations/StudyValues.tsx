@@ -79,6 +79,8 @@ const MULTIBODY_METRICS: [string, (name: string) => string, string, (point: Stud
   ['joint-moment', (name) => `조인트 ${name} 반력 모멘트 최대`, 'N·mm', (one) => one.joint_moment_nmm],
   ['driver-torque', (name) => `구동 ${name} 토크 최대`, 'N·mm', (one) => one.driver_torque_nmm],
   ['driver-torque-rms', (name) => `구동 ${name} 토크 RMS`, 'N·mm', (one) => one.driver_torque_rms_nmm],
+  ['driver-force', (name) => `구동 ${name} 힘 최대`, 'N', (one) => one.driver_force_n],
+  ['driver-force-rms', (name) => `구동 ${name} 힘 RMS`, 'N', (one) => one.driver_force_rms_n],
   ['motion', (name) => `바디 ${name} 변위 최대`, 'mm', (one) => one.motion_displacement_mm],
   ['motion-velocity', (name) => `바디 ${name} 속도 최대`, 'mm/s', (one) => one.motion_velocity_mm_s],
   ['motion-acceleration', (name) => `바디 ${name} 가속도 최대`, 'mm/s²', (one) => one.motion_acceleration_mm_s2],

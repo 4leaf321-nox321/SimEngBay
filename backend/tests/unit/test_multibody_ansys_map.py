@@ -2,7 +2,8 @@
 
 HHT-α 값 · 명령 조각, 좌표계(회전 변환 차례 · `LOCAL` 각) · 주축, 중복 구속을 풀 성분 고르기,
 짓는 계획(조인트 종류 · 미끄럼의 축 바꿈), Mechanical 이 쓴 입력 파일 읽기 · 확인 · 고치기,
-풀이 로그(HHT-α 되읽기 · 걸음 · 질량), POST26 CSV → 이력(부호 · 축 · 0 s 모름 · base 쪽 점).
+풀이 로그(HHT-α 되읽기 · 걸음 · 질량), POST26 CSV → 이력(부호 · 축 · 0 s 모름 · 모멘트는 MPC184
+가 잰 action 쪽 점 그대로 — M-4a, CompCore ADR 0014 의 12).
 
 실제로 Mechanical 로 풀어 손셈 · Exudyn 과 견주는 것은 `tests/ansys/test_multibody_ansys.py`
 (`-m ansys`)다. 입력 파일 · 풀이 로그는 Mechanical · MAPDL 2025 R2 가 쓴 줄을 줄여 흉내 낸다
@@ -173,7 +174,7 @@ def test_크랭크의_중복_구속_셋은_크랭크_핀의_힘_Z_모멘트_X_Y_
 
 def test_구동이_걸린_조인트끼리_겹친_중복_구속은_까닭으로_막는다() -> None:
     deck = _deck(ROTOR)
-    twin = {**deck["joints"][0], "name": "회전 둘", "driver": "모터 둘"}
+    twin = {**deck["joints"][0], "name": "회전 둘", "drivers": ["모터 둘"]}
     deck["joints"].append(twin)
     deck["drivers"].append({**deck["drivers"][0], "name": "모터 둘", "joint": "회전 둘"})
     with pytest.raises(StageFailure) as caught:
@@ -695,12 +696,12 @@ def test_진자의_CSV_는_전역_SI_우리_부호로_옮기고_0_s_는_처음_�
     assert result["solver"] == "ansys"
 
 
-def test_크랭크의_CSV_는_미끄럼의_축을_되돌리고_모멘트를_base_쪽_점으로_옮긴다(
+def test_크랭크의_CSV_는_미끄럼의_축을_되돌리고_모멘트는_action_쪽_점_그대로다(
     tmp_path: Path,
 ) -> None:
     """피스톤만 미끄럼 축(전역 X)으로 s(t) 움직인다. MPC184 는 action 쪽 점에서 모멘트를 잰다
-    — Exudyn(base 쪽 점)과 같게 (0, 0, s) x 힘을 더한다. 구동이 걸린 크랭크 축의 Z 모멘트는
-    구동 토크다."""
+    — 계약의 점(CompCore ADR 0014 의 12, Q1)이라 옮기지 않는다. M-5 는 그때 Exudyn 의 점(base
+    쪽)에 맞춰 (0, 0, s) x 힘을 더했다. 구동이 걸린 크랭크 축의 Z 모멘트는 구동 토크다."""
     deck = _deck(CRANK)
     _, saved = _saved(deck)
     t = np.asarray(deck_io.times(deck))[1:]
@@ -721,9 +722,8 @@ def test_크랭크의_CSV_는_미끄럼의_축을_되돌리고_모멘트를_base
     # 미끄럼(덱 차례 3): Mechanical 좌표계 (z, x, y) → 우리 (x, y, z) = -(S2, S3, S1).
     force = arrays["joint.3.force"][1:]
     assert np.allclose(force, np.tile([-2.0, -3.0, -1.0], (t.size, 1)))
-    moved = np.column_stack([3.0 * slide, -2.0 * slide, np.zeros_like(slide)])
     raw = np.array([-5.0, -6.0, -4.0])
-    assert np.allclose(arrays["joint.3.moment"][1:], raw + moved, atol=1e-12)
+    assert np.allclose(arrays["joint.3.moment"][1:], np.tile(raw, (t.size, 1)), atol=1e-12)
     # 구동이 걸린 크랭크 축: 구동 토크 = -S6, 반력의 Z 모멘트는 0.
     assert np.allclose(arrays["driver.0.effort"][1:], -6.0)
     assert np.isnan(arrays["driver.0.effort"][0])

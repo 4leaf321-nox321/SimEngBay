@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 
 import type { StudyPoint } from '@/modules/simulations/api'
 import { SOLVE_ON_LABELS, SOLVER_LABELS } from '@/modules/simulations/labels'
-import { PublishedBadge } from '@/modules/simulations/Publishing'
+import { AutoRunBadge, PublishedBadge } from '@/modules/simulations/Publishing'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { StatusBadge } from '@/shared/components/StatusBadge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/components/ui/table'
@@ -53,6 +53,7 @@ export function StudyPoints({
                 <span className="font-mono">p{String(point.number).padStart(4, '0')}</span>
               )}
               {point.published && <PublishedBadge className="ml-1" />}
+              {point.auto_run_id && <AutoRunBadge className="ml-1" />}
             </TableCell>
             {factors.map((one) => (
               <TableCell key={one} className="font-mono">

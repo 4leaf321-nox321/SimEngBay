@@ -36,6 +36,7 @@ import {
   Users,
   Waypoints,
   Webhook,
+  Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -229,6 +230,15 @@ export const NAV_GROUPS: NavGroup[] = [
         audience: 'system_admin',
       },
       { label: '서버', icon: Server, to: '/admin/server', audience: 'system_admin' },
+      // **바깥 엔진이 해석을 맡기는 자리**(ADR 0018) — HWAX 포털의 자동 파이프라인이 서비스 계정으로 스터디째
+      // 실행하고 끝나면 저절로 게시된다. 엔진이 지금 이 설치를 부를 수 있나(무엇이 빠졌나)와 엔진이 부르는
+      // profile 을 여기서 본다 — 엔진 쪽 화면에는 「막힘」 만 서고 까닭은 이 설치만 안다.
+      {
+        label: '자동 파이프라인',
+        icon: Workflow,
+        to: '/admin/autopipe',
+        audience: 'system_admin',
+      },
       // **이 설치가 그릴 수 있는 그림 전부.** 없으면 도메인을 얹는 사람이 차트
       // 라이브러리를 제 손으로 부르게 되고, 그때부터 축 색과 범례 규칙이 갈린다.
       {

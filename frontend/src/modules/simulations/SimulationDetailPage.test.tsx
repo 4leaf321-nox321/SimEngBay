@@ -402,4 +402,20 @@ describe('해석 작업 화면', () => {
     expect(await screen.findByRole('button', { name: /다시 실행/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /이 서버에서 다시 풀기/ })).toBeNull()
   })
+
+  it('자동 파이프라인이 건 작업은 머리에 「자동」 배지를 단다 — 손으로 건 작업에는 없다', async () => {
+    const hint = '자동 파이프라인이 실행한 작업 — 실행이 끝나면 자동으로 게시됩니다'
+    const { unmount } = show()
+    const plain = await screen.findByRole('heading', { level: 1 })
+    await waitFor(() => expect(plain).toHaveTextContent('측면가진'))
+    expect(within(plain).queryByTitle(hint)).toBeNull()
+    unmount()
+
+    const auto = { ...job('done'), auto_run_id: 'run-1' } as Simulation
+    vi.mocked(simulationApi.get).mockResolvedValue(auto)
+    vi.mocked(simulationApi.status).mockResolvedValue(auto)
+    show()
+    const heading = await screen.findByRole('heading', { level: 1 })
+    expect(await within(heading).findByTitle(hint)).toHaveTextContent('자동')
+  })
 })

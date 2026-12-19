@@ -39,6 +39,14 @@ export function solveOnOf(spec: Record<string, unknown> | null | undefined): Sol
   return spec?.solve_on === 'ste' ? 'ste' : 'local'
 }
 
+/**
+ * 「자동」 배지 — 자동 파이프라인(ADR 0018)이 건 작업(`auto_run_id`). 서비스 계정 명의라 게시할 사람이 없어,
+ * 그 실행이 끝나면 끝난 작업이 저절로 게시된다(ADR 0008 의 예외 하나). 작업 목록 줄 · 작업 상세 머리 · DOE 의
+ * 설계점 표가 같은 말을 단다(`Publishing.tsx` 의 `AutoRunBadge`).
+ */
+export const AUTO_RUN_LABEL = '자동'
+export const AUTO_RUN_HINT = '자동 파이프라인이 실행한 작업 — 실행이 끝나면 자동으로 게시됩니다'
+
 /** STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). */
 export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected'])
 

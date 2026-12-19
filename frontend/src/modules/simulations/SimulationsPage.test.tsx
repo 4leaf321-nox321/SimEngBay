@@ -262,4 +262,28 @@ describe('「해석」 목록', () => {
     expect(admin.getByRole('link', { name: /전체/ }).getAttribute('href')).toBe('/simulations?scope=all')
     expect(admin.getByRole('link', { current: 'page' }).textContent).toContain('개인 작업')
   })
+
+  it('자동 파이프라인이 건 작업에는 「자동」 배지 — 펼친 설계점에도, 손으로 건 작업에는 없다', async () => {
+    const hint = '자동 파이프라인이 실행한 작업 — 실행이 끝나면 자동으로 게시됩니다'
+    const mixed = [
+      ITEMS[0],
+      { kind: 'job', key: 'job:j1', job: job('j1', '측면가진 단품', { auto_run_id: 'run-1' }), study: null },
+      { kind: 'job', key: 'job:j2', job: job('j2', '손으로 건 해석', { auto_run_id: null }), study: null },
+    ]
+    serve({
+      'GET /simulations/items': { items: mixed, total: mixed.length, limit: 50, offset: 0 },
+      'GET /simulations/studies/st1': {
+        points: POINTS.map((one) => ({ ...one, auto_run_id: one.number === 1 ? 'run-1' : null })),
+      },
+    })
+    show()
+    const auto = (await screen.findByText('측면가진 단품')).closest('tr')!
+    expect(within(auto).getByTitle(hint)).toHaveTextContent('자동')
+    expect(within(screen.getByText('손으로 건 해석').closest('tr')!).queryByTitle(hint)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'ISO178 두께 훑기 설계점 펼치기' }))
+    const first = (await screen.findByRole('link', { name: 'p0001' })).closest('tr')!
+    expect(within(first).getByTitle(hint)).toHaveTextContent('자동')
+    expect(within(screen.getByRole('link', { name: 'p0002' }).closest('tr')!).queryByTitle(hint)).toBeNull()
+  })
 })

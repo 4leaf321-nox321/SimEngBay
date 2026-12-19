@@ -21,7 +21,7 @@ import { ConditionList } from '@/modules/simulations/ConditionList'
 import { ConvergencePanel } from '@/modules/simulations/ConvergencePanel'
 import { shownMass } from '@/modules/simulations/format'
 import { MeasurementsPanel } from '@/modules/simulations/MeasurementsPanel'
-import { PublishControl, PublishedBadge } from '@/modules/simulations/Publishing'
+import { AutoRunBadge, PublishControl, PublishedBadge } from '@/modules/simulations/Publishing'
 import { QueueNotice } from '@/modules/simulations/QueueNotice'
 import { ResultGlance } from '@/modules/simulations/ResultGlance'
 import { listPath } from '@/modules/simulations/SimulationsLayout'
@@ -570,6 +570,7 @@ function SimulationDetail({ id }: { id: string }) {
             {simulation.name}
             <StatusBadge kind="simulation" value={simulation.status} />
             {simulation.published_at && <PublishedBadge />}
+            {simulation.auto_run_id && <AutoRunBadge />}
           </span>
         }
         description={

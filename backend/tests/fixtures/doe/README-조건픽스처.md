@@ -869,7 +869,7 @@ gmsh · ccx, 점 파일 · STEP 을 그대로 `topology.json` · `input.step` �
   - `auto_profiles.json` 은 이 profile 한 줄만 남겼다.
 - 실패 답(`isError: true`, `{"error": <낱말>, "detail"}`)의 낱말은 ADR 0016 의 9 를 본다.
 - 스터디 id · 작업 id · 시각 · 서비스 계정 이메일은 뽑을 때마다 바뀐다. 폴더 이름에서 스터디 id 는 떼었다.
-- SimEngBay 쪽(2026-12-20, CompCore `ac05493` 에서 받음): `backend/tests/api/test_autopipe.py` 의
+- SimEngBay 쪽(2026-12-20, CompCore v0.39.0 — 시각을 UTC 로 고쳐 다시 뽑은 `419b84e` — 에서 받음): `backend/tests/api/test_autopipe.py` 의
   `test_CompCore_가_실제로_낸_폴더와_봉투로_확인_제출_결과까지_간다` 가 이 폴더를 공유 폴더에, 이 봉투를 앞 단계로
   받아 확인 → 제출 → 결과까지 돈다.
 

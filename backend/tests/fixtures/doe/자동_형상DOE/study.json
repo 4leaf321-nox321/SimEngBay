@@ -1,5 +1,5 @@
 {
-  "id": "c2858e97-14e3-4b9c-bb43-4d211abc3c75",
+  "id": "6207255d-df33-4bd0-9400-b5736fec3670",
   "name": "두바디 본딩 조립 · two-body-thickness",
   "compcore_version": "v0.38.2",
   "description": "자동 파이프라인 — 과제 FAKE-TASK-001 · profile two-body-thickness@1 · 작업 버전 1",
@@ -465,14 +465,14 @@
   },
   "owner": {
     "name": "autopipe",
-    "email": "autopipe-4d667a6d@example.local"
+    "email": "autopipe-0222f461@example.local"
   },
   "requested_by": null,
   "cloned_from": null,
   "ontology": {
     "tags": [
       {
-        "object_id": "89ebd47c-1c47-43a3-a9ea-f184df9a556b",
+        "object_id": "cbdb4864-f83e-47f6-ad85-97c8c95f4238",
         "key": "FAKE-TASK-001",
         "label": "가짜 과제(시험)",
         "type_slug": "plm_task",
@@ -481,8 +481,8 @@
     ],
     "links": []
   },
-  "work_id": "b444af4d-ec69-4c4a-858e-419548ac5a67",
-  "created_at": "2026-12-20T00:01:36.643142+09:00",
+  "work_id": "7598d944-b585-4162-8ed3-d828a9ac8ecb",
+  "created_at": "2026-12-19T15:35:32Z",
   "auto": {
     "profile": "two-body-thickness",
     "subject": {

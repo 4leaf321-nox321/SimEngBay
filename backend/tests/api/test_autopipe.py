@@ -1245,8 +1245,9 @@ def test_기준이_없으면_unknown_이고_공진_요구는_판정에_안_든�
 
 # --- CompCore 의 공식 픽스처 ---------------------------------------------------------------
 
-#: CompCore 가 엔진의 차례를 끝까지 돌려 실제로 내보낸 폴더와 그때의 답(CompCore `ac05493` 의
-#: `fixtures/simengbay/`, 2026-12-20 — README-조건픽스처.md 의 「자동_형상DOE」).
+#: CompCore 가 엔진의 차례를 끝까지 돌려 실제로 내보낸 폴더와 그때의 답(CompCore v0.39.0 의
+#: `fixtures/simengbay/` — 시각을 UTC 로 고쳐 다시 뽑은 `419b84e`, 2026-12-20 —
+#: README-조건픽스처.md 의 「자동_형상DOE」).
 CC_AUTO_FOLDER = Path(__file__).resolve().parents[1] / "fixtures" / "doe" / "자동_형상DOE"
 CC_AUTO_ANSWERS = CC_AUTO_FOLDER.parent / "자동_형상DOE_답"
 

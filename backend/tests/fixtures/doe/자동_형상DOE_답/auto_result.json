@@ -1,8 +1,8 @@
 {
-  "run_ref": "c2858e97-14e3-4b9c-bb43-4d211abc3c75",
+  "run_ref": "6207255d-df33-4bd0-9400-b5736fec3670",
   "subject": {
     "refs": {
-      "compcore": "b444af4d-ec69-4c4a-858e-419548ac5a67"
+      "compcore": "7598d944-b585-4162-8ed3-d828a9ac8ecb"
     },
     "project": "FAKE-TASK-001",
     "revision": "dv1"
@@ -33,13 +33,13 @@
   "artifacts": [
     {
       "kind": "compcore_study",
-      "location": "c2858e97-14e3-4b9c-bb43-4d211abc3c75"
+      "location": "6207255d-df33-4bd0-9400-b5736fec3670"
     }
   ],
   "inputs": [
     {
       "kind": "compcore_work",
-      "ref": "b444af4d-ec69-4c4a-858e-419548ac5a67@1",
+      "ref": "7598d944-b585-4162-8ed3-d828a9ac8ecb@1",
       "sha256": "0c58d9647fde9f94fd03b15f2c2846534f1f9ce90c47cb010e8f143fde812f5b"
     },
     {
@@ -50,7 +50,7 @@
   ],
   "notes": [
     "형상 생성 단계라 공학 합부를 판정하지 않는다",
-    "공유 폴더: 두바디_본딩_조립_·_two-body-thickness-c2858e97"
+    "공유 폴더: 두바디_본딩_조립_·_two-body-thickness-6207255d"
   ],
-  "finished_at": "2026-12-20T00:01:36.977438+09:00"
+  "finished_at": "2026-12-19T15:35:32Z"
 }

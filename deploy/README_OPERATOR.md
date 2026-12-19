@@ -920,10 +920,13 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST \
    토큰은 어느 것이든 자동 파이프라인 범위만 받는다.
 3. 부서 「자동 파이프라인」 을 slug `autopipe` 로 만들고 그 계정을 구성원으로 넣는다(앱이 저절로 만들지 않는다).
 4. `.env` 에 `AUTOPIPE_SERVICE_EMAIL=<그 이메일>`(부서 slug 를 달리 했으면 `AUTOPIPE_WORKSPACE_SLUG` 도) → `sudo ./deploy.sh
-   restart`. 위임 비밀(`HEAX_SSO_SECRET`)이 있어야 한다(9.1).
-5. 시스템 관리자가 자동 profile(해석 스펙 + 판정 기준 + 출처)을 만들고 켠다 — `POST /api/autopipe/profiles` ·
-   `POST /api/autopipe/profiles/<slug>/enable`(화면은 다음 판).
-6. `GET /api/autopipe/setup`(시스템 관리자)이 `service_identity: true` 와 빈 `problems` 를 답하는지 본다 — 거짓이면
-   `problems` 가 무엇이 빠졌는지 말한다.
+   restart`. 위임 비밀(`HEAX_SSO_SECRET`)이 있어야 한다(9.1). CompCore 의 `AUTO_SERVICE_EMAIL` 과 **같은 이메일**이다 —
+   엔진은 두 앱을 같은 게이트웨이 서비스 계정으로 부른다.
+5. 시스템 관리자가 자동 profile(해석 스펙 + 판정 기준 + 출처)을 만들고 켠다 — 화면은 관리 › 자동 파이프라인(창구는
+   `POST /api/autopipe/profiles` · `POST /api/autopipe/profiles/<slug>/enable`). 새 profile 은 꺼진 채로 생긴다.
+6. 같은 화면의 준비 상태가 「준비됨」 인지 본다(`GET /api/autopipe/setup` 이 `service_identity: true` 와 빈 `problems`) —
+   아니면 화면의 「빠진 것」 이 무엇이 빠졌는지 말한다.
+7. 포털 담당에게 이 설치의 도구 다섯(`auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result`)을
+   자동 파이프라인에 등록해 달라고 한다(요청서 5-5).
 
 끄려면 profile 을 끈다(새 제출만 막힌다). 통째로 끄려면 `AUTOPIPE_SERVICE_EMAIL` 을 비우고 restart.

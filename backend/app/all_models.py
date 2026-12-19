@@ -20,6 +20,7 @@ from app.database import Base
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
 from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
+from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.board.models import BoardComment, BoardPost
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
@@ -96,6 +97,9 @@ __all__ = [
     "Attachment",
     "AttachmentTicket",
     "AuditEntry",
+    "AutoProfile",
+    "AutoProfileVersion",
+    "AutoRun",
     "Base",
     "BoardComment",
     "BoardPost",

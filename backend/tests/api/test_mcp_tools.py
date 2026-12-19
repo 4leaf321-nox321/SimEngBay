@@ -75,6 +75,9 @@ def _load_server() -> Any:
     fake.Context = object  # type: ignore[attr-defined]
     fake_types = types.ModuleType("mcp.types")
     fake_types.ToolAnnotations = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
+    # 자동 파이프라인 도구의 실패(`isError: true`) — 결과 객체의 칸만 있으면 된다.
+    fake_types.CallToolResult = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
+    fake_types.TextContent = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
     for name in ("mcp", "mcp.server"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["mcp.server.fastmcp"] = fake

@@ -30,7 +30,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -275,6 +275,7 @@ def to_summary(db: Session, simulation: Simulation) -> SimulationSummaryOut:
         source_kind=simulation.source_kind,
         source_ref=simulation.source_ref,
         source_meta=simulation.source_meta,
+        auto_run_id=auto_run_of(simulation),
         solver=solver_of(simulation),
         solve_on=solve_on_of(simulation),
         owner_workspace_id=simulation.owner_workspace_id,
@@ -2278,41 +2279,30 @@ def _with_checks(topology: bytes, checks: dict[str, Any]) -> bytes:
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 
-def import_doe(
-    db: Session,
-    *,
-    user: User,
-    path_text: str,
-    spec_raw: dict[str, Any],
-    workspace_slug: str | None,
-    numbers: list[int] | None = None,
-    name: str | None = None,
-) -> DoeImportOut:
-    """폴더 한 벌 → 해석 작업 N 개.
+#: 자동 파이프라인(`autopipe`, ADR 0018)의 실행이 건 작업의 표시 — `source_meta` 의 이 칸에
+#: 실행 id(글자). 「자동」 배지(`SimulationSummaryOut.auto_run_id`)와, 실행이 자기 작업만 세는
+#: 자리(`run_jobs`)가 이것을 본다. 부르는 방향은 `autopipe → simulations` 하나다 — 이 모듈은
+#: 실행 표를 모른다.
+AUTO_RUN_KEY = "auto_run"
 
-    **모든 점에 같은 스펙을 쓴다.** 점마다 다른 것은 형상과 영역 지문이고, 물성 · 모드 수 ·
-    구속 영역 이름은 스터디 전체에 같다 — 그래야 결과를 견줄 수 있다(그러려고 DOE 를 돌린다).
 
-    걸 수 없는 점은 **걸지 않고 이유를 돌려준다.** 200개를 보내 놓고 「왜 절반이 실패했지」 를
-    로그에서 찾게 하지 않는다.
-    """
-    doe = _read_doe(path_text)
-    _refuse_solver(spec_raw)
-    spec_raw, spec = _with_cad_modes(doe, spec_raw)
-    wanted = set(numbers) if numbers else None
-    chosen = [one for one in doe.points if wanted is None or one.number in wanted]
-    if not chosen:
-        raise AppError(code("SIMULATIONS", 15), "고른 설계점이 폴더에 없습니다.", status=400)
+def _imported_keys(
+    db: Session, study_id: str
+) -> tuple[dict[tuple[int, str], Simulation], dict[tuple[int, str], list[Simulation]]]:
+    """그 스터디에서 이미 가져온 점 — (살아 있는 작업, 실패 · 취소로 다시 가져올 수 있는 작업).
 
-    # **이미 가져온 점은 다시 걸지 않는다.** 폴더를 두 번 가리키는 일은 흔하고(경로를 다시
-    # 붙여넣기), 그때 조용히 두 벌이 돌면 Mechanical 라이선스를 두 번 태운다. 다시 돌리려면
-    # 그 작업에서 재시도한다.
-    #
-    # **단, 앞선 작업이 실패 · 취소면 다시 가져온다.** 재시도는 가져올 때 복사한 옛 점 파일을
-    # 그대로 쓰므로, CompCore 가 고쳐 다시 내보낸 폴더(2026-10-05 「솔버 덱 함께」 — 엣지
-    # 지문을 면으로)를 쓸 길이 이것뿐이다. 옛 작업은 지우지 않고 기록으로 남기고, 새 작업이
-    # 그것을 가리킨다(`source_meta.previous`). 스터디는 점마다 마지막 작업으로 견준다
-    # (`_latest_per_point`).
+    **이미 가져온 점은 다시 걸지 않는다.** 폴더를 두 번 가리키는 일은 흔하고(경로를 다시
+    붙여넣기), 그때 조용히 두 벌이 돌면 Mechanical 라이선스를 두 번 태운다. 다시 돌리려면
+    그 작업에서 재시도한다.
+
+    **단, 앞선 작업이 실패 · 취소면 다시 가져온다.** 재시도는 가져올 때 복사한 옛 점 파일을
+    그대로 쓰므로, CompCore 가 고쳐 다시 내보낸 폴더(2026-10-05 「솔버 덱 함께」 — 엣지
+    지문을 면으로)를 쓸 길이 이것뿐이다. 옛 작업은 지우지 않고 기록으로 남기고, 새 작업이
+    그것을 가리킨다(`source_meta.previous`). 스터디는 점마다 마지막 작업으로 견준다
+    (`_latest_per_point`).
+
+    **누가 걸었든 센다** — 보이는 범위(`_visible`)로 거르지 않는다. 남의 게시 전 작업과
+    겹치면 누구 것인지 말하고 막는다(ADR 0008)."""
     already: dict[tuple[int, str], Simulation] = {}
     earlier: dict[tuple[int, str], list[Simulation]] = {}
     for one in db.scalars(
@@ -2320,24 +2310,51 @@ def import_doe(
         .where(
             Simulation.deleted_at.is_(None),
             Simulation.source_kind.in_(("doe_point", "design")),
-            Simulation.source_meta["study_id"].astext == doe.study_id,
+            Simulation.source_meta["study_id"].astext == study_id,
         )
         .order_by(Simulation.created_at)
     ):
         # **열쇠는 (점, 케이스)** — 판 2 의 점은 사슬마다 작업이 하나다. 판 1 의 작업은
-        # 케이스가
-        # 비어 있다.
+        # 케이스가 비어 있다.
         key = (int(one.source_meta.get("point") or 0), str(one.source_meta.get("case") or ""))
         if one.status in RETRYABLE_BY_IMPORT:
             earlier.setdefault(key, []).append(one)
         else:
             already[key] = one
+    return already, earlier
 
-    created: list[uuid.UUID] = []
-    # **한 번 재서 모든 점에** — 가져오는 사이 서버 설정이 바뀌어도 한 DOE 의 점들은 같은
-    # 값으로 푼다.
-    fixed = runtime.snapshot(db)
-    skipped: list[DoePointPreview] = []
+
+@dataclass(frozen=True)
+class _DoeTarget:
+    """가져오기가 걸 작업 하나 — 점 하나의 사슬 하나(판 1 이면 케이스가 빈 글자)."""
+
+    point: DoePoint
+    case: str
+    case_raw: dict[str, Any]
+    case_spec: AnySpec
+    topology: bytes | None
+    key: tuple[int, str]
+    chains: int
+    """그 점의 사슬 수 — 둘 이상이면 작업 이름 끝에 케이스를 붙인다."""
+
+
+def _doe_targets(
+    db: Session,
+    user: User,
+    doe: DoeFolder,
+    spec_raw: dict[str, Any],
+    spec: AnySpec,
+    chosen: list[DoePoint],
+    already: dict[tuple[int, str], Simulation],
+    skipped: list[DoePointPreview],
+    exclude: frozenset[tuple[int, str]] = frozenset(),
+) -> Iterator[_DoeTarget]:
+    """**걸 수 있는 것만** 하나씩 내고, 걸 수 없는 것은 까닭과 함께 `skipped` 에 모은다.
+
+    가져오기(`import_doe`)와 미리 셈(`plan_doe` — 자동 파이프라인의 `auto_check`)이 **이 하나를
+    지난다** — 둘이 다른 점을 고르면 「확인에서는 된다던 점이 걸 때 빠지는」 일이 생긴다.
+    `exclude` 의 (점, 케이스)는 말없이 건너뛴다 — 끊겼다 이어 가는 자동 실행이 자기가 이미 건
+    작업을 다시 세지 않게."""
     for point in chosen:
         if not point.usable:
             skipped.append(_preview_point(point))
@@ -2346,6 +2363,8 @@ def import_doe(
         raw_point = point.point_file.read_bytes() if point.point_file else None
         targets = _doe_cases(spec_raw, parse_topology(raw_point) if raw_point else None)
         for case, case_raw, viewed, why in targets:
+            if (point.number, case) in exclude:
+                continue
             key = (point.number, case)
             if (
                 key not in already
@@ -2378,13 +2397,11 @@ def import_doe(
             if topology is not None and doe.checks:
                 topology = _with_checks(topology, doe.checks)
             # **물성이 빠지거나 못 거는 조건이 있는 점은 걸지 않는다** — 재료를 훑는 DOE 는
-            # 점마다
-            # 붙는 재료가 다르고, 걸어 봐야 모델링에서 멈춘다.
+            # 점마다 붙는 재료가 다르고, 걸어 봐야 모델링에서 멈춘다.
             payload = parse_topology(topology) if topology is not None else None
             # **중간면도 여기서 본다** — `create` 가 점마다 커밋하므로, 여기서 안 거르면 앞
-            # 점들은
-            # 만들어지고 이 점에서 400 이 나 요약도 못 받는다(다시 가져오면 「이미 가져온 점」
-            # 이다).
+            # 점들은 만들어지고 이 점에서 400 이 나 요약도 못 받는다(다시 가져오면 「이미
+            # 가져온 점」 이다).
             gap = (
                 why
                 or not_runnable(case_spec.recipe)
@@ -2406,76 +2423,246 @@ def import_doe(
                     )
                 )
                 continue
-            meta = {
-                "study_id": doe.study_id,
-                "study_name": doe.name,
-                "point": point.number,
-                "params": point.params,
-                # **같은 STEP 을 가리키는 점들은 같은 형상이다**(CompCore 2026-09-24 계약).
-                # 조건만 훑는 DOE 는 형상 한 벌을 나눠 쓰므로, 이 값이 같으면 모델링 · 메시를
-                # 다시 할 이유가 없다.
-                "shape_key": point.shape_key,
-                "has_conditions": point.has_conditions,
-                # **CAD 가 선언한 계**. 모델링이 이 계로 세션을 세운다(2026-09-24 결정) — 비어
-                # 있으면 선언이 없었고, 그때는 SI 다.
-                "unit_system": point.unit_system,
-                "folder": str(doe.path),
-            }
-            if case:
-                meta["case"] = case
-            if doe.ontology.get("tags") or doe.ontology.get("links"):
-                # **대상 작업에 이은 기준정보** — 스터디는 행이 없으므로 점마다
-                # 싣는다(이름처럼).
-                meta["ontology"] = doe.ontology
-            if key in earlier:
-                # 앞선 시도(실패 · 취소) — 왜 다시 가져왔는지 그 작업에서 읽는다.
-                meta["previous"] = [str(one.id) for one in earlier[key]]
-            label = " · ".join(
-                f"{name} {value:g}" if isinstance(value, float) else f"{name} {value}"
-                for name, value in point.params.items()
+            yield _DoeTarget(
+                point=point,
+                case=case,
+                case_raw=case_raw,
+                case_spec=case_spec,
+                topology=topology,
+                key=key,
+                chains=len(targets),
             )
-            # **사슬이 여럿이면 이름 끝에 끝 케이스** — CompCore 화면의 케이스 이름 그대로다.
-            suffix = f" · {case}" if case and len(targets) > 1 else ""
-            with point.step.open("rb") as stream:
-                simulation = create(
-                    db,
-                    user=user,
-                    spec_raw=case_raw if case else spec_raw,
-                    workspace_slug=workspace_slug,
-                    # 이름을 줬으면 그것(설계점 하나를 고른 새 작업 창), 설계 하나면 폴더 이름.
-                    name=((name or "").strip() + suffix if (name or "").strip() else "")
-                    or (
-                        doe.name + suffix
-                        if doe.single
-                        else f"{doe.name} p{point.number:04d}"
-                        + (f" ({label})" if label else "")
-                        + suffix
-                    ),
-                    filename=point.step.name,
-                    stream=stream,
-                    # 점 파일 하나에 영역 · 바디 · 조건이 다 있다(판 2 면 그 사슬의 보기). 작업
-                    # 폴더에는 지금 이름(`topology.json`)으로 둔다 — 모델링이 `regions` 를 읽는
-                    # 자리라 그대로 맞는다.
-                    topology=topology,
-                    midsurface=point.mid_step.read_bytes() if point.mid_step else None,
-                    # **설계 하나는 스터디가 아니다** — 비교 · 스터디 목록에 섞이지 않게
-                    # 가른다.
-                    source_kind="design" if doe.single else "doe_point",
-                    source_ref=f"{doe.name}/p{point.number:04d}"
-                    + (f"/{case}" if case else ""),
-                    source_meta=meta,
-                    run_settings=fixed,
-                )
-            created.append(simulation.id)
-            if key in earlier:
-                # **옛 시도에는 대신한 작업을 적는다** — 안 적으면 홈의 「실패한 해석 작업」 에
-                # 영영 남고, 누가 옛 시도를 재시도하면 옛 점 파일로 다시 돌아 새 작업을 가린다.
-                for old in earlier[key]:
-                    old.source_meta = {
-                        **(old.source_meta or {}),
-                        "superseded_by": str(simulation.id),
-                    }
-                db.commit()
+
+
+@dataclass(frozen=True)
+class PlannedJob:
+    """미리 셈한 작업 하나 — 무엇으로 풀리나까지(다물체 사슬은 CAD 가 레시피 · 솔버를
+    정한다)."""
+
+    number: int
+    case: str
+    recipe: str
+    solver: str
+    solve_on: str
+
+
+@dataclass(frozen=True)
+class TakenPoint:
+    """이미 누가 건 (점, 케이스) — 살아 있는 작업(대기 · 도는 중 · 끝남)."""
+
+    number: int
+    case: str
+    requested_by_id: uuid.UUID | None
+    owner_name: str | None
+    auto_run: str | None
+
+
+@dataclass(frozen=True)
+class DoePlan:
+    """가져오기를 **하지 않고** 셈한 것(`plan_doe`)."""
+
+    study_id: str
+    name: str
+    path: Path
+    factors: list[str]
+    points: list[int]
+    """폴더의 설계점 번호 전부(manifest 의 줄) — CAD 가 못 만든 점도 든다."""
+    planned: list[PlannedJob]
+    skipped: list[DoePointPreview]
+    taken: list[TakenPoint]
+
+
+def plan_doe(db: Session, *, user: User, path_text: str, spec_raw: dict[str, Any]) -> DoePlan:
+    """가져오면 **무엇이 걸리고 무엇이 왜 빠지나** — 아무것도 쓰지 않는다.
+
+    `import_doe` 와 같은 길(`_read_doe` · `_with_cad_modes` · `_doe_targets`)을 지난다. 자동
+    파이프라인의 `auto_check` 가 「읽기만 한다」(계약 — DB · 큐 · 파일을 안 바꾼다)를 지키며
+    걸 수 있는 점을 미리 세는 자리다(ADR 0018). 스펙이 틀리면 가져오기와 같은 오류로 막는다."""
+    doe = _read_doe(path_text)
+    _refuse_solver(spec_raw)
+    spec_raw, spec = _with_cad_modes(doe, spec_raw)
+    already, _earlier = _imported_keys(db, doe.study_id)
+    skipped: list[DoePointPreview] = []
+    planned = [
+        PlannedJob(
+            number=one.point.number,
+            case=one.case,
+            recipe=one.case_spec.recipe,
+            solver=one.case_spec.solver,
+            solve_on=one.case_spec.solve_on,
+        )
+        for one in _doe_targets(
+            db, user, doe, spec_raw, spec, list(doe.points), already, skipped
+        )
+    ]
+    taken = [
+        TakenPoint(
+            number=key[0],
+            case=key[1],
+            requested_by_id=one.requested_by_id,
+            owner_name=_user_name(db, one.requested_by_id),
+            auto_run=_auto_run_text(one),
+        )
+        for key, one in already.items()
+    ]
+    return DoePlan(
+        study_id=doe.study_id,
+        name=doe.name,
+        path=doe.path,
+        factors=list(doe.factors),
+        points=[one.number for one in doe.points],
+        planned=planned,
+        skipped=skipped,
+        taken=taken,
+    )
+
+
+def cad_failed_points(path_text: str) -> dict[int, str]:
+    """**CompCore 가 형상을 못 만든 점**(번호 → 까닭) — 읽기만 한다. `folder_preview` ·
+    가져오기와 같은 폴더 읽기(`_read_doe`)이고, 판정은 `DoePoint.cad_failed` 하나다. 자동
+    파이프라인이 이 점을 해석 대상에서 뺀다(ADR 0018) — 걸지 못한 다른 점(물성 빠짐 · 중간면 ·
+    남이 이미 건 점)과 가르려고 공개 스키마(`DoePointPreview`)를 늘리지 않고 따로 묻는다."""
+    doe = _read_doe(path_text)
+    return {one.number: one.skip_reason for one in doe.points if one.cad_failed}
+
+
+def validate_spec(spec_raw: dict[str, Any]) -> AnySpec:
+    """작업을 걸 때와 같은 스펙 검사(SIMULATIONS-1 · 47) — 자동 profile 을 저장할 때 쓴다."""
+    _refuse_solver(spec_raw)
+    return _parsed_spec(spec_raw)
+
+
+def doe_folders(study_id: str) -> list[Path]:
+    """그 스터디 id(**전체**)와 똑같은 id 의 폴더들 — 이름 맞음 · 앞자리 맞음은 쓰지 않는다
+    (id 가 아니면 엉뚱한 스터디를 건다, MCP 의 `_find_folder` 와 같은 규칙). 공용 폴더 설정이
+    비었으면 가져오기와 같은 말(SIMULATIONS-19)로 막는다."""
+    _inside_roots(None)
+    wanted = study_id.strip().lower().replace("-", "")
+    try:
+        found, _truncated = find_studies(list(doe_roots()), study_id)
+    except ValueError as failure:
+        raise AppError(code("SIMULATIONS", 1), str(failure), status=400) from failure
+    return [
+        Path(one.path)
+        for one in found
+        if one.matched_by == "id" and one.study_id.lower().replace("-", "") == wanted
+    ]
+
+
+def import_doe(
+    db: Session,
+    *,
+    user: User,
+    path_text: str,
+    spec_raw: dict[str, Any],
+    workspace_slug: str | None,
+    numbers: list[int] | None = None,
+    name: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
+    exclude: frozenset[tuple[int, str]] = frozenset(),
+) -> DoeImportOut:
+    """폴더 한 벌 → 해석 작업 N 개.
+
+    **모든 점에 같은 스펙을 쓴다.** 점마다 다른 것은 형상과 영역 지문이고, 물성 · 모드 수 ·
+    구속 영역 이름은 스터디 전체에 같다 — 그래야 결과를 견줄 수 있다(그러려고 DOE 를 돌린다).
+
+    걸 수 없는 점은 **걸지 않고 이유를 돌려준다.** 200개를 보내 놓고 「왜 절반이 실패했지」 를
+    로그에서 찾게 하지 않는다.
+
+    `extra_meta` 는 만든 작업마다 `source_meta` 에 더한다(자동 실행의 표시 `AUTO_RUN_KEY`).
+    `exclude` 의 (점, 케이스)는 건너뛴다(`_doe_targets`).
+    """
+    doe = _read_doe(path_text)
+    _refuse_solver(spec_raw)
+    spec_raw, spec = _with_cad_modes(doe, spec_raw)
+    wanted = set(numbers) if numbers else None
+    chosen = [one for one in doe.points if wanted is None or one.number in wanted]
+    if not chosen:
+        raise AppError(code("SIMULATIONS", 15), "고른 설계점이 폴더에 없습니다.", status=400)
+
+    already, earlier = _imported_keys(db, doe.study_id)
+    created: list[uuid.UUID] = []
+    # **한 번 재서 모든 점에** — 가져오는 사이 서버 설정이 바뀌어도 한 DOE 의 점들은 같은
+    # 값으로 푼다.
+    fixed = runtime.snapshot(db)
+    skipped: list[DoePointPreview] = []
+    for target in _doe_targets(
+        db, user, doe, spec_raw, spec, chosen, already, skipped, exclude
+    ):
+        point, case, key = target.point, target.case, target.key
+        assert point.step is not None  # usable 이 보장한다
+        meta = {
+            "study_id": doe.study_id,
+            "study_name": doe.name,
+            "point": point.number,
+            "params": point.params,
+            # **같은 STEP 을 가리키는 점들은 같은 형상이다**(CompCore 2026-09-24 계약).
+            # 조건만 훑는 DOE 는 형상 한 벌을 나눠 쓰므로, 이 값이 같으면 모델링 · 메시를
+            # 다시 할 이유가 없다.
+            "shape_key": point.shape_key,
+            "has_conditions": point.has_conditions,
+            # **CAD 가 선언한 계**. 모델링이 이 계로 세션을 세운다(2026-09-24 결정) — 비어
+            # 있으면 선언이 없었고, 그때는 SI 다.
+            "unit_system": point.unit_system,
+            "folder": str(doe.path),
+        }
+        if case:
+            meta["case"] = case
+        if doe.ontology.get("tags") or doe.ontology.get("links"):
+            # **대상 작업에 이은 기준정보** — 스터디는 행이 없으므로 점마다
+            # 싣는다(이름처럼).
+            meta["ontology"] = doe.ontology
+        if key in earlier:
+            # 앞선 시도(실패 · 취소) — 왜 다시 가져왔는지 그 작업에서 읽는다.
+            meta["previous"] = [str(one.id) for one in earlier[key]]
+        if extra_meta:
+            # 자동 실행의 표시 — 그 실행이 자기 작업만 센다(`run_jobs`).
+            meta.update(extra_meta)
+        label = " · ".join(
+            f"{name} {value:g}" if isinstance(value, float) else f"{name} {value}"
+            for name, value in point.params.items()
+        )
+        # **사슬이 여럿이면 이름 끝에 끝 케이스** — CompCore 화면의 케이스 이름 그대로다.
+        suffix = f" · {case}" if case and target.chains > 1 else ""
+        with point.step.open("rb") as stream:
+            simulation = create(
+                db,
+                user=user,
+                spec_raw=target.case_raw if case else spec_raw,
+                workspace_slug=workspace_slug,
+                # 이름을 줬으면 그것(설계점 하나를 고른 새 작업 창), 설계 하나면 폴더 이름.
+                name=((name or "").strip() + suffix if (name or "").strip() else "")
+                or (
+                    doe.name + suffix
+                    if doe.single
+                    else f"{doe.name} p{point.number:04d}"
+                    + (f" ({label})" if label else "")
+                    + suffix
+                ),
+                filename=point.step.name,
+                stream=stream,
+                # 점 파일 하나에 영역 · 바디 · 조건이 다 있다(판 2 면 그 사슬의 보기). 작업
+                # 폴더에는 지금 이름(`topology.json`)으로 둔다 — 모델링이 `regions` 를 읽는
+                # 자리라 그대로 맞는다.
+                topology=target.topology,
+                midsurface=point.mid_step.read_bytes() if point.mid_step else None,
+                # **설계 하나는 스터디가 아니다** — 비교 · 스터디 목록에 섞이지 않게
+                # 가른다.
+                source_kind="design" if doe.single else "doe_point",
+                source_ref=f"{doe.name}/p{point.number:04d}" + (f"/{case}" if case else ""),
+                source_meta=meta,
+                run_settings=fixed,
+            )
+        created.append(simulation.id)
+        if key in earlier:
+            # **옛 시도에는 대신한 작업을 적는다** — 안 적으면 홈의 「실패한 해석 작업」 에
+            # 영영 남고, 누가 옛 시도를 재시도하면 옛 점 파일로 다시 돌아 새 작업을 가린다.
+            for old in earlier[key]:
+                old.source_meta = {
+                    **(old.source_meta or {}),
+                    "superseded_by": str(simulation.id),
+                }
+            db.commit()
     return DoeImportOut(
         study_id=doe.study_id,
         name=doe.name,
@@ -2754,6 +2941,82 @@ def get_study(db: Session, *, user: User, study_id: str, case: str | None = None
     if not points:
         raise NotFound(code("SIMULATIONS", 16), "그 DOE 를 찾을 수 없습니다.")
     every = _latest_per_point(_study_points(db, user, study_id, every=True))
+    return _study_out(db, study_id, points, every)
+
+
+def _auto_run_text(simulation: Simulation) -> str | None:
+    found = (simulation.source_meta or {}).get(AUTO_RUN_KEY)
+    return str(found) if found else None
+
+
+def auto_run_of(simulation: Simulation) -> uuid.UUID | None:
+    """그 작업을 건 자동 실행(ADR 0018) — 사람이 건 작업이면 None. 「자동」 배지가 읽는다."""
+    found = _auto_run_text(simulation)
+    if found is None:
+        return None
+    try:
+        return uuid.UUID(found)
+    except ValueError:
+        return None
+
+
+def run_jobs(db: Session, run_id: uuid.UUID) -> list[Simulation]:
+    """자동 실행 하나가 건 작업 전부(만든 차례) — **그 실행의 표시가 있는 것만.** 사람이 그
+    실행의 실패한 점을 다시 가져온 작업은 섞이지 않는다(`RETRYABLE_BY_IMPORT` 로 누구나 다시
+    가져올 수 있다). 보이는 범위로 거르지 않는다 — 부르는 쪽(`autopipe`)이 실행의 주인을
+    본다."""
+    return list(
+        db.scalars(
+            select(Simulation)
+            .where(
+                Simulation.deleted_at.is_(None),
+                Simulation.source_meta[AUTO_RUN_KEY].astext == str(run_id),
+            )
+            .order_by(Simulation.created_at)
+        )
+    )
+
+
+def latest_per_point(rows: list[Simulation]) -> list[Simulation]:
+    """`_latest_per_point` 그대로 — 자동 실행이 「같은 점을 다시 걸었으면 마지막 작업만」
+    센다."""
+    return _latest_per_point(rows)
+
+
+def study_of_jobs(
+    db: Session, study_id: str, jobs: list[Simulation], case: str | None = None
+) -> StudyOut:
+    """**주어진 작업들로** 스터디 표를 짓는다 — `get_study` 와 같은 길(`_study_out`)이다.
+
+    자동 실행의 판정(`autopipe`)이 그 실행이 건 작업만으로 `study_analyze` 와 같은 셈을 하는
+    자리다 — 화면과 자동 결과가 같은 표에서 나와야 둘이 갈리지 않는다(규격 SB-AP5 시험 6).
+    점마다 마지막 작업, 케이스로 나뉘었으면 한 케이스씩(`case`, 없으면 첫 사슬)."""
+    latest = _latest_per_point(jobs)
+    if not latest:
+        raise NotFound(code("SIMULATIONS", 16), "그 DOE 를 찾을 수 없습니다.")
+    names = study_cases(latest)
+    points = latest
+    if len(names) > 1:
+        chosen = case if case in names else names[0]
+        points = [one for one in latest if _case_of(one) == chosen]
+    return _study_out(db, study_id, points, latest)
+
+
+def analyze(
+    study: StudyOut,
+    *,
+    objective: str | None = None,
+    goal: Literal["min", "max"] = "min",
+    where: list[str] | None = None,
+) -> StudyAnalysisOut:
+    """`analyze_study` 의 셈 그대로(`analysis.analyze`) — 이미 지은 표로. 모르는 열 · 못 읽는
+    조건은 `ValueError`(부르는 쪽이 제 말로 바꾼다)."""
+    return study_analysis.analyze(study, objective=objective, goal=goal, where=where)
+
+
+def _study_out(
+    db: Session, study_id: str, points: list[Simulation], every: list[Simulation]
+) -> StudyOut:
     cases = [one for one in study_cases(every) if one]
     factors: list[str] = []
     for point in points:
@@ -2836,6 +3099,7 @@ def _study_point(simulation: Simulation, loaded: dict[str, Any]) -> StudyPointOu
         status=simulation.status,
         error_code=simulation.error_code,
         published=simulation.published_at is not None,
+        auto_run_id=auto_run_of(simulation),
         recipe=simulation.recipe,
         solver=solver_of(simulation),
         solve_on=solve_on_of(simulation),
@@ -5761,6 +6025,46 @@ def publish_study(db: Session, *, user: User, study_id: str) -> dict[str, int]:
         )
     db.commit()
     return {"points": len(done), "jobs": len(changed)}
+
+
+def publish_auto_run(db: Session, *, actor: User | None, run_id: uuid.UUID, label: str) -> int:
+    """**자동 실행이 끝나면 그 실행의 끝난 작업을 게시한다**(ADR 0008 의 예외 · ADR 0018,
+    사용자 결정 D3 — 2026-12-19). 자동 실행은 서비스 계정이 걸므로 게시하지 않으면 담당자가
+    결과를 못 연다. 새 열람 규칙을 두지 않고 지금의 공개 규칙(`published_at`)을 그대로 탄다 —
+    **끝난 작업만**(실패 · 취소는 남이 믿고 쓸 결과가 아니다), 메시 수렴 수준도 함께. 이미
+    게시된 것은 그대로 둔다. 커밋은 부르는 쪽이 한다(실행의 「끝남」 표시와 한 번에)."""
+    jobs = run_jobs(db, run_id)
+    if not jobs:
+        return 0
+    owner = actor
+    now = _now()
+    changed: list[Simulation] = []
+    for job in jobs:
+        if job.status != "done":
+            continue
+        group = _publish_group(db, owner, job) if owner is not None else [job]
+        changed.extend(
+            one for one in group if one.status == "done" and one.published_at is None
+        )
+    for one in changed:
+        one.published_at = now
+        one.published_by_id = actor.id if actor is not None else None
+    if changed:
+        audit.record(
+            db,
+            action=STUDY_PUBLISHED,
+            actor=actor,
+            target_table="simulations",
+            target_id=None,
+            target_label=label,
+            workspace_id=jobs[0].owner_workspace_id,
+            changes={
+                "study_id": str(jobs[0].source_meta.get("study_id") or ""),
+                "jobs": len(changed),
+                AUTO_RUN_KEY: str(run_id),
+            },
+        )
+    return len(changed)
 
 
 def unpublish_study(db: Session, *, user: User, study_id: str) -> dict[str, int]:

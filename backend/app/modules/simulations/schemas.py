@@ -50,6 +50,9 @@ class SimulationSummaryOut(BaseModel):
     source_ref: str
     source_meta: dict[str, Any]
     """DOE 면 스터디 · 점 번호 · 바꾼 변수. 비교 화면이 이것으로 묶는다."""
+    auto_run_id: uuid.UUID | None = None
+    """**자동 파이프라인이 건 작업**이면 그 실행 id(ADR 0018) — 화면이 「자동」 배지를 단다.
+    사람이 건 작업은 비어 있다. 자동 실행의 끝난 작업은 끝날 때 저절로 게시된다(D3)."""
     solver: str = "ansys"
     """스펙의 솔버 — 칸이 없는 옛 작업은 Ansys 다(`claim_next` 와 같다)."""
     solve_on: str = "local"
@@ -561,6 +564,9 @@ class StudyPointOut(BaseModel):
     status: str
     error_code: str | None = None
     published: bool = False
+    auto_run_id: uuid.UUID | None = None
+    """자동 파이프라인이 건 점이면 그 실행 id — 「자동」 배지(`SimulationSummaryOut` 과
+    같다)."""
     recipe: str = "modal"
     solver: str = "ansys"
     solve_on: str = "local"

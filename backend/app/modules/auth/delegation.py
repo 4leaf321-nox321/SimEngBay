@@ -44,6 +44,11 @@ Standard Platform 과 같은 계약).
 지운다 — 게이트웨이가 12시간마다 다시 받으므로 안 지우면 「내 정보」 의 토큰 목록이 하루 두
 줄씩 는다. 무엇을 언제 내줬나는 감사(`auth.gateway_delegated`)에 남는다(감사는 토큰을 id 가
 아니라 이름으로 적는다).
+
+**자동 파이프라인의 서비스 계정은 다르다**(ADR 0018, 규격 3.5) — 게이트웨이 서비스 계정의
+이메일(`AUTOPIPE_SERVICE_EMAIL`)로 오면 그 토큰은 자동 도구의 범위(`autopipe:read` ·
+`autopipe:submit`)**만** 받는다. `read` 도, 다른 쓰기도 없다 — 사람이 아닌 신원이 이 설치의
+모든 과제를 읽고 고치게 두지 않는다. 그 계정의 다른 토큰도 같은 범위로 잘린다(`clamped`).
 """
 
 from __future__ import annotations
@@ -61,7 +66,7 @@ from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog
 from app.modules.auth import security
@@ -73,6 +78,7 @@ from app.modules.auth.schemas import (
     GatewayRefusalOut,
 )
 from app.modules.auth.services import normalize_login_id
+from app.modules.autopipe import policy as autopipe_policy
 from app.modules.server import services as server_services
 from app.shared import audit, scopes
 from app.shared.access_log import GATEWAY_SSO, USER_ID_SCOPE_KEY
@@ -118,14 +124,32 @@ def token_name(client: str) -> str:
     return f"HWAX 게이트웨이({client})"
 
 
-def granted_scopes(db: Session) -> list[str]:
+def granted_scopes(db: Session, user: User | None = None) -> list[str]:
     """위임 토큰의 범위 — `read` + 등록된 쓰기 범위 전부(꺼진 확장의 것은 빼고).
 
-    관리 범위는 주지 않는다 — 지금 그런 범위는 없고(계정 · 부서 · 서버 관리는 어느 범위로도 안
-    열린다, `shared/auth.py` 의 「모르는 것은 막는다」), 누가 `…:admin` 같은 것을 등록하는
-    날에도 게이트웨이 너머의 AI 에게 저절로 가지 않게 이름으로 거른다."""
+    관리 범위는 주지 않는다 — 계정 · 부서 · 서버 관리는 어느 범위로도 안
+    열리고(`shared/auth.py` 의 「모르는 것은 막는다」), `…:admin` 으로 끝나는 범위(자동 profile
+    관리 `autopipe:admin`)는 게이트웨이 너머의 AI 에게 저절로 가지 않게 이름으로 거른다.
+
+    **자동 파이프라인의 서비스 계정이면 그 범위만**(ADR 0018 —
+    `autopipe_policy.SERVICE_SCOPES`)."""
+    if user is not None and is_service_account(user):
+        return list(autopipe_policy.SERVICE_SCOPES)
     live = scopes.write_scopes(server_services.enabled_names(db))
     return [scopes.READ, *(one for one in live if not _admin_like(one))]
+
+
+def is_service_account(user: User, settings: Settings | None = None) -> bool:
+    """설정이 가리키는 자동 파이프라인의 서비스 계정인가(이메일로)."""
+    return autopipe_policy.is_service_email(user.email, settings or get_settings())
+
+
+def clamped(user: User, token_scopes: list[str]) -> list[str]:
+    """서비스 계정의 토큰이면 자동 도구의 범위 밖을 뗀다 — 위임 토큰이 아닌 것(누가 그 계정으로
+    화면에서 만든 토큰)도 같다. 다른 사람의 토큰은 그대로다."""
+    if not is_service_account(user):
+        return token_scopes
+    return [one for one in token_scopes if one in autopipe_policy.SERVICE_SCOPES]
 
 
 def _admin_like(scope: str) -> bool:
@@ -434,7 +458,7 @@ def issue(db: Session, request: Request, settings: Settings) -> DelegatedTokenOu
             db.delete(one)
 
     raw, prefix, token_hash = security.new_pat()
-    granted = granted_scopes(db)
+    granted = granted_scopes(db, user)
     name = token_name(client)
     token = PersonalAccessToken(
         user_id=user.id,

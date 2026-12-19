@@ -908,3 +908,22 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST \
 | 포털의 Claude 가 「… (SSO 401: …)」 | 게이트웨이의 비밀과 `HEAX_SSO_SECRET` 이 다르다 — 포털 담당과 맞춘다 |
 | 포털의 Claude 에 이 설치의 도구가 없다 | 게이트웨이가 MCP 에 못 닿는다 — `MCP_HOST` 가 127.0.0.1 · 방화벽 `:<MCP 포트>` · `MCP_ALLOWED_HOSTS` 에 게이트웨이가 부르는 주소(포트까지)가 없다(421) |
 | 위임 토큰이 「내 정보」 에 「HWAX 게이트웨이(gateway)」 로 보인다 | 정상 — 게이트웨이가 다시 받으면 지난 것은 회수된다. 폐기해도 게이트웨이가 다시 받는다 — 사람을 끊는 것은 계정 정지 |
+
+### 9.3 자동 파이프라인 — 켤 때만
+
+포털의 자동 파이프라인 엔진이 `auto_*` 도구 다섯으로 「CompCore 형상 DOE → 이 설치의 해석 → 판정」 을 사람이 묻지 않고
+잇는다. 엔진은 **게이트웨이 서비스 계정**으로 부르고, 그 계정이 건 해석은 실행이 끝나면 저절로 게시된다. 결정과
+까닭은 `docs/adr/0018-자동-파이프라인-연결.md`. 안 켜면 아무 일도 없다 — 엔진은 이 단계를 `blocked` 로 세운다.
+
+1. 포털 담당에게서 게이트웨이 서비스 계정의 **이메일**을 받는다(요청서 5-5).
+2. 그 이메일로 계정을 만들어 **승인**한다 — 시스템 관리자로 두지 않는다. 그 계정은 화면으로 못 들어오고(AUTH-109),
+   토큰은 어느 것이든 자동 파이프라인 범위만 받는다.
+3. 부서 「자동 파이프라인」 을 slug `autopipe` 로 만들고 그 계정을 구성원으로 넣는다(앱이 저절로 만들지 않는다).
+4. `.env` 에 `AUTOPIPE_SERVICE_EMAIL=<그 이메일>`(부서 slug 를 달리 했으면 `AUTOPIPE_WORKSPACE_SLUG` 도) → `sudo ./deploy.sh
+   restart`. 위임 비밀(`HEAX_SSO_SECRET`)이 있어야 한다(9.1).
+5. 시스템 관리자가 자동 profile(해석 스펙 + 판정 기준 + 출처)을 만들고 켠다 — `POST /api/autopipe/profiles` ·
+   `POST /api/autopipe/profiles/<slug>/enable`(화면은 다음 판).
+6. `GET /api/autopipe/setup`(시스템 관리자)이 `service_identity: true` 와 빈 `problems` 를 답하는지 본다 — 거짓이면
+   `problems` 가 무엇이 빠졌는지 말한다.
+
+끄려면 profile 을 끈다(새 제출만 막힌다). 통째로 끄려면 `AUTOPIPE_SERVICE_EMAIL` 을 비우고 restart.

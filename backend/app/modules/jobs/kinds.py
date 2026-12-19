@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.accounts.models import User
+from app.modules.autopipe import policy as autopipe_policy
 from app.modules.bundles import export as bundle_export_service
 from app.modules.bundles import services as bundle_services
 from app.modules.bundles import undo as bundle_undo_service
@@ -1548,6 +1549,29 @@ register(
         alias_suggest,
         allow_system=True,
         admin_only=True,
+    )
+)
+
+
+def autopipe_import(work: Work) -> dict[str, Any]:
+    """자동 파이프라인의 가져오기(ADR 0018) — `auto_submit` 이 실행 줄과 함께 넣는다. 스터디
+    폴더의 설계점을 서비스 계정 명의로 건다(점마다 커밋 — 그 커밋마다 워커의 검사가 돈다).
+    멎어 다시 돌면 이 실행이 이미 건 점은 건너뛴다."""
+    # 자동 파이프라인이 작업을 넣느라 이 모듈을 부른다 — 서로 부르므로 여기서 늦게 읽는다.
+    from app.modules.autopipe import services as autopipe_services
+
+    return autopipe_services.run_import(work.db, _user(work), work.params, work.progress)
+
+
+# 자동 파이프라인 — 넣는 길은 `POST /api/autopipe/runs`(서비스 계정) 하나다. 일반 작업 API 로는
+# 못 넣는다(`public` 아님).
+register(
+    Kind(
+        autopipe_policy.IMPORT_JOB_KIND,
+        "자동 실행 설계점 가져오기",
+        False,
+        False,
+        autopipe_import,
     )
 )
 

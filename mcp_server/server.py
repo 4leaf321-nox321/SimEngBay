@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import html
+import json
 import os
 import re
 import time
@@ -38,7 +39,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import httpx
 import ontology  # SP 에서 옮긴 온톨로지 도구(`port_from_sp.py` 가 만든다)
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8070").rstrip("/")
 
@@ -80,6 +81,10 @@ INSTRUCTIONS = (
     "  서버가 돌고 있나 · 줄이 긴가       server_status\n"
     "  디스크를 비운다(중간 파일)         files_tidy      (사용자가 시킬 때만)\n"
     "  남에게 보이게 한다                job_publish · study_publish  (사용자가 시킬 때만)\n"
+    "\n"
+    "`auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result` 는 "
+    "**HWAX 포털의 자동 파이프라인 엔진**이 서비스 계정으로 부르는 도구다 — 사람과의 "
+    "대화에서 해석을 걸거나 읽으려고 부르지 않는다(대화에서는 위 표의 도구로).\n"
     "\n"
     "지켜야 할 셋:\n"
     "1. **걸기 전에 미리 본다.** `folder_preview` 의 `conditions.lines` 에 `refused` 가 "
@@ -465,6 +470,9 @@ def _slim_job(job: dict[str, Any]) -> dict[str, Any]:
         out["params"] = meta.get("params")
     if job.get("error_code"):
         out["error_code"] = job["error_code"]
+    if job.get("auto_run_id"):
+        # 자동 파이프라인이 건 작업(ADR 0018) — 실행이 끝나면 저절로 게시된다.
+        out["auto_run_id"] = job["auto_run_id"]
     if job.get("summary"):
         out["summary"] = job["summary"]
     return out
@@ -1384,6 +1392,163 @@ async def measurement_add(
     return await _post_file(
         ctx, path, (name, table.encode("utf-8"), "text/plain"), {"label": label}
     )
+
+
+# --------------------------------------------------------------------------- #
+# 자동 파이프라인 — HWAX 포털의 엔진이 서비스 신원으로 부른다(ADR 0018)
+# --------------------------------------------------------------------------- #
+
+#: 자동 파이프라인 도구 한 번이 백엔드를 기다리는 최대 초 — 계약의 110초보다 넉넉히 짧게.
+#: 오래 걸리는 일(설계점 STEP 복사)은 백엔드가 백그라운드 작업으로 돌리고 바로 답한다.
+AUTO_TIMEOUT = 100.0
+
+#: 백엔드가 낱말(`details.reason`)을 싣지 않은 오류의 HTTP 상태 → 계약의 `error` 낱말.
+_AUTO_ERROR_WORDS = {
+    400: "bad_request",
+    403: "permission",
+    404: "not_found",
+    409: "conflict",
+    422: "bad_request",
+}
+
+
+def _auto_failed(error: str, detail: str, **extra: Any) -> CallToolResult:
+    """계약의 실패 꼴 — `isError: true` 와 `{"error": <낱말>, "detail": <사람 글>}` 하나.
+
+    예외로 올리면 FastMCP 가 글 앞에 `Error executing tool <이름>: ` 를 붙인다(포털은 그것을
+    떼고 읽는다). 머리 없이 내는 쪽이 읽기 쉬워 결과로 낸다 — **`isError: false` 에 `error`
+    를 싣지 않는다**(포털은 `isError` 로 성공을 가른다)."""
+    payload = {"error": error, "detail": detail, **extra}
+    text = json.dumps(payload, ensure_ascii=False)
+    return CallToolResult(isError=True, content=[TextContent(type="text", text=text)])
+
+
+def _auto_refusal(response: httpx.Response) -> CallToolResult:
+    """백엔드의 오류 봉투 → 계약의 실패 꼴. 낱말은 백엔드가 `details.reason` 에 싣는다
+    (`not_ready` 면 `missing` 도) — 없으면 HTTP 상태로 고른다."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    details = error.get("details")
+    details = details if isinstance(details, dict) else {}
+    word = details.get("reason")
+    if not isinstance(word, str) or not word:
+        status = response.status_code
+        word = "infra" if status >= 500 else _AUTO_ERROR_WORDS.get(status, "bad_request")
+    said = error.get("message") or f"HTTP {response.status_code}"
+    tag = error.get("code")
+    detail = f"[{tag}] {said}" if tag else str(said)
+    extra: dict[str, Any] = {}
+    if word == "not_ready":
+        extra["missing"] = details.get("missing") or []
+    if word == "not_done" and details.get("state"):
+        extra["state"] = details["state"]
+    return _auto_failed(word, detail, **extra)
+
+
+async def _auto(
+    ctx: Context, method: str, path: str, body: dict[str, Any] | None = None
+) -> dict[str, Any] | CallToolResult:
+    """자동 파이프라인 도구의 한 길 — 백엔드를 한 번 부르고 계약의 꼴로 돌려준다.
+
+    - 성공은 백엔드의 JSON 그대로(객체 · `error` 칸 없음).
+    - 401 은 다른 도구와 같이 **예외로**(`BackendUnauthorized`) — 게이트웨이가 서비스 계정의
+      위임 토큰을 새로 받아 한 번 다시 부르는 신호다. 이 하나만 계약의 JSON 꼴이 아니다.
+    - 그 밖의 실패는 `isError: true` + `{"error", "detail"}`(`_auto_failed`)."""
+    try:
+        async with _client(AUTO_TIMEOUT) as client:
+            response = await client.request(
+                method, path, json=body, headers=_forward_headers(ctx)
+            )
+    except UnsafePath as refused:
+        return _auto_failed("bad_request", str(refused))
+    except httpx.TimeoutException:
+        return _auto_failed(
+            "infra", f"SimEngBay 백엔드가 {AUTO_TIMEOUT:.0f}초 안에 답하지 않았습니다."
+        )
+    except httpx.HTTPError as failed:
+        return _auto_failed(
+            "infra", f"SimEngBay 백엔드에 닿지 못했습니다({type(failed).__name__})."
+        )
+    if response.status_code == 401:
+        raise _rejected(response)
+    if response.status_code >= 400:
+        return _auto_refusal(response)
+    try:
+        got = response.json()
+    except ValueError:
+        return _auto_failed("infra", "SimEngBay 백엔드가 JSON 이 아닌 답을 주었습니다.")
+    if not isinstance(got, dict) or "error" in got:
+        return _auto_failed("infra", "SimEngBay 백엔드의 답이 계약의 꼴이 아닙니다.")
+    return got
+
+
+#: 제출 — 해석을 내지만 지우거나 되돌리지 않는다(계약 §3: `readOnlyHint` 없이 이것만).
+_SUBMIT = ToolAnnotations(destructiveHint=False)
+
+
+@tool(annotations=_READ)
+async def auto_profiles(ctx: Context) -> Any:
+    """**자동 파이프라인 엔진(HWAX 포털) 전용 — 대화에서 부르지 않는다.** 시스템 관리자가 켠
+    자동 profile(해석 스펙 · 판정 기준 · 출처)과 앱 판(`app_version`), 서비스 신원을 받을 수
+    있는지(`service_identity`)를 준다."""
+    return await _auto(ctx, "GET", "/api/autopipe/catalog")
+
+
+@tool(annotations=_READ)
+async def auto_check(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용.** 이 과제(`subject`)를 profile 로 걸 수 있나 — 제출하지
+    않고 읽기만 한다. 앞 단계(CompCore)의 결과 봉투를 `upstream` 으로 받아 그
+    `compcore_study` 의 스터디 폴더를 확인한다. 답은 `ready` · `missing[]` · `inputs[]`."""
+    return await _auto(
+        ctx,
+        "POST",
+        "/api/autopipe/check",
+        {"subject": subject, "profile": profile, "upstream": upstream},
+    )
+
+
+@tool(annotations=_SUBMIT)
+async def auto_submit(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    idem_key: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용.** 스터디의 설계점을 서비스 계정 명의로 건다. 같은
+    `idem_key`(64자 소문자 16진수)로 다시 부르면 새로 걸지 않고 같은 `run_ref` 를
+    `created: false` 로 준다. 입력이 안 갖춰졌으면 걸지 않고 `not_ready` 와 `missing` 으로
+    실패한다."""
+    return await _auto(
+        ctx,
+        "POST",
+        "/api/autopipe/runs",
+        {"subject": subject, "profile": profile, "idem_key": idem_key, "upstream": upstream},
+    )
+
+
+@tool(annotations=_READ)
+async def auto_status(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용.** 자동 실행 하나의 상태 — `queued` · `running` · `done` ·
+    `failed` · `cancelled` 와 진행률(끝난 작업 ÷ 전체)."""
+    return await _auto(ctx, "GET", f"/api/autopipe/runs/{_seg(run_ref)}/status")
+
+
+@tool(annotations=_READ)
+async def auto_result(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용.** 끝난 자동 실행의 결과 봉투 — 판정(`verdict`) · 값 ·
+    스터디 위치 · 입력 해시 · 메모. 숫자는 `study_analyze` 와 같은 셈이다. 끝나지 않았으면
+    `not_done` 으로 실패한다."""
+    return await _auto(ctx, "GET", f"/api/autopipe/runs/{_seg(run_ref)}/result")
 
 
 # --------------------------------------------------------------------------- #

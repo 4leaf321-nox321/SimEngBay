@@ -384,6 +384,57 @@ def _results(study: StudyOut, rows: list[StudyPointOut]) -> list[Column]:
     return made
 
 
+#: 레시피마다 **날 수 있는** 결과 열 — (열쇠, 단위). 열쇠가 `:` 로 끝나면 그 뒤에 이름이 붙는다
+#: (`probe:<이름>`). 정적이 아닌 다른 레시피를 모르면 정적의 것이다(`_results` 의 끝 갈래).
+#: 자동 파이프라인이 profile 의 기준 열을 **결과가 나오기 전에** 점검한다(`result_unit`,
+#: ADR 0018). `_results` 와 어긋나면 안 된다 — 시험이 견준다
+#: (`tests/unit/test_study_analysis.py` 의 `test_날_수_있는_열의_표가_실제_열과_같다`).
+RESULT_SHAPES: dict[str, tuple[tuple[str, str], ...]] = {
+    "modal": (("mode:", "Hz"), ("first_elastic_hz", "Hz")),
+    "random": (("max_mm", "mm"), ("max_mpa", "MPa"), ("probe-grms:", "g"), ("probe:", "mm")),
+    "multibody": tuple((f"{key}:", unit) for key, _label, unit, _pick in MULTIBODY_RESULTS),
+    "harmonic": (
+        ("peak_hz", "Hz"),
+        ("peak_mm", "mm"),
+        ("max_mpa", "MPa"),
+        ("probe:", "mm"),
+        ("probe-hz:", "Hz"),
+    ),
+    "static": (
+        ("max_mm", "mm"),
+        ("max_mpa", "MPa"),
+        ("max_peeq", ""),
+        ("reaction:", "N"),
+        ("bolt:", "N"),
+        ("probe:", "mm"),
+        ("relative:", "mm"),
+    ),
+}
+#: 어느 레시피에나 붙는 열 — 바디마다의 질량과 전체 질량(`columns_of`).
+COMMON_SHAPES: tuple[tuple[str, str], ...] = (("mass:", "kg"), ("mass_kg", "kg"))
+
+
+def result_unit(recipe: str, key: str) -> str | None:
+    """그 레시피의 결과에 이 열쇠의 열이 **날 수 있나** — 나면 그 단위(무차원은 빈 글자),
+    아니면 None. 설계 변수(`factor:`)는 보지 않는다(스터디의 변수 이름은 폴더가 안다).
+
+    나는지는 **결과가 있어야** 안다(값이 하나도 없는 열은 `columns_of` 가 뺀다) — 여기서는
+    「그 레시피로는 결코 안 나는 열」 만 가른다. 모달의 추적 모드는 `MAX_TRACKS` 까지다."""
+    for shape, unit in (*RESULT_SHAPES.get(recipe, RESULT_SHAPES["static"]), *COMMON_SHAPES):
+        if not shape.endswith(":"):
+            if key == shape:
+                return unit
+            continue
+        if not key.startswith(shape) or len(key) == len(shape):
+            continue
+        if shape == "mode:":
+            tail = key[len(shape) :]
+            if not re.fullmatch(r"[1-9][0-9]*", tail) or int(tail) > MAX_TRACKS:
+                return None
+        return unit
+    return None
+
+
 def columns_of(study: StudyOut) -> list[Column]:
     """설계 변수 다음에 결과, 그리고 질량. **값이 하나도 없는 열은 뺀다** — 고를 수 있으면
     빈 열은 「영향 없음」 으로 읽힌다."""

@@ -677,6 +677,22 @@ class Settings(BaseSettings):
     읽는 값이 하나라도 있으면 **전부 거절한다**(오타 하나로 제한이 풀리지 않게) — 서버 화면의
     「HWAX 포털 로그인」 이 그 값을 말한다."""
 
+    # ── HWAX 자동 파이프라인(ADR 0018) ────────────────────────────────────────────
+    # 포털의 자동 파이프라인 엔진이 `auto_*` 도구 다섯을 **서비스 신원**으로 부른다. 우리는
+    # 「사람별 위임 앱」 이라 그 호출은 게이트웨이 서비스 계정의 이메일로
+    # 위임(`/api/auth/sso`)을 받아 닿는다(계약 v1.3 §0.2). 바뀔 수 있는 나머지 결정은
+    # `app/modules/autopipe/policy.py` 한 곳에 있다.
+    autopipe_service_email: str = ""
+    """게이트웨이 서비스 계정의 이메일 — **비우면 자동 파이프라인을 받지 않는다**
+    (`auto_profiles` 의 `service_identity: false`). 포털 운영에게서 받는다. 이 이메일의 계정은
+    운영자가 **미리 만들어 승인하고** 전용 부서(`AUTOPIPE_WORKSPACE_SLUG`)에 넣는다 — 앱은
+    계정도 부서도 저절로 만들지 않는다. 시스템 관리자로 두지 않는다(규격 3.5). 이 계정의 위임
+    토큰은 자동 파이프라인 범위만 받는다(`autopipe:read` · `autopipe:submit`)."""
+    autopipe_workspace_slug: str = "autopipe"
+    """서비스 계정의 **전용 부서** slug(사용자 결정 2026-12-19 — 「자동 파이프라인」). 자동
+    실행이 건 작업의 부서 꼬리표다 — 목록 · 통계에서 사람의 작업과 섞이지 않는다. 누가 보는지는
+    부서가 아니라 게시가 정한다(ADR 0008)."""
+
     @model_validator(mode="after")
     def _derive_from_slug(self) -> Settings:
         """slug 를 검사하고, 비워 둔 것들을 slug 에서 채운다."""

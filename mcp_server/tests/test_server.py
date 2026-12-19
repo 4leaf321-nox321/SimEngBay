@@ -58,7 +58,15 @@ TOOLS = {
     "measurements_get",
     "measurement_add",
     "panel_data",
+    # 자동 파이프라인(ADR 0018) — HWAX 포털의 엔진이 계약(contract v1.3)의 이름 그대로 부른다.
+    "auto_profiles",
+    "auto_check",
+    "auto_submit",
+    "auto_status",
+    "auto_result",
 }
+#: 자동 파이프라인의 다섯 — 이름 · 표지 · 답의 꼴이 계약(HWAXPortal `docs/auto-pipeline`)이다.
+AUTO_TOOLS = {"auto_profiles", "auto_check", "auto_submit", "auto_status", "auto_result"}
 
 #: SP 에서 옮긴 온톨로지 도구(`ontology.py` — `port_from_sp.py` 가 만든다). 해석 도구와 겹치는
 #: 이름이 없어야 한다(겹치면 늦게 붙은 쪽이 앞의 것을 덮는다).
@@ -1078,3 +1086,146 @@ def test_해석_케이스로_나뉜_DOE_는_케이스를_골라_읽는다() -> N
     assert _run(server.study_get, "st", "외력")["case"] == "외력"
     _run(server.study_get, "st")
     assert [dict(one.url.params) for one in seen] == [{"case": "외력"}, {}]
+
+
+# --- 자동 파이프라인(ADR 0018 — HWAX 포털 엔진의 계약 v1.3) ---------------------------------
+
+_AUTO_BODY = {
+    "subject": {"project": "FAKE-TASK-001", "revision": "dv1"},
+    "profile": "modal-basic",
+    "idem_key": "a" * 64,
+}
+
+
+def _json_of(result: Any) -> Any:
+    """`isError` 결과의 글 — 머리 없이 JSON 하나여야 한다(계약 0.3)."""
+    return json.loads(_text(result))
+
+
+def test_자동_도구는_계약의_이름과_표지다() -> None:
+    """계약 3절 — `auto_submit` 만 `readOnlyHint` 가 없고(`destructiveHint: false`), 나머지는
+    읽기다. 게이트웨이는 이 표지로 사람에게 묻지 않고 부른다."""
+    listed = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
+    assert set(listed) >= AUTO_TOOLS and "auto_cancel" not in listed
+    for name in AUTO_TOOLS - {"auto_submit"}:
+        annotations = listed[name].annotations
+        assert annotations is not None and annotations.readOnlyHint is True, name
+    submit = listed["auto_submit"].annotations
+    assert submit is not None
+    assert not submit.readOnlyHint and submit.destructiveHint is False
+    assert {"subject", "profile", "idem_key", "upstream"} <= set(
+        listed["auto_submit"].inputSchema["properties"]
+    )
+
+
+def test_자동_도구의_실패는_isError_와_낱말_하나() -> None:
+    """**`isError: false` 에 오류를 싣지 않는다**(계약 0.3) — 백엔드의 낱말(`details.reason`)을
+    `error` 로, 입력 부족은 `missing` 까지."""
+    missing = [{"kind": "input", "name": "compcore_study", "why": "앞 단계 봉투에 없다"}]
+    seen = _serve(
+        lambda _r: httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "SEB-AUTOPIPE-0003",
+                    "message": "입력이 갖춰지지 않아 내지 않았습니다",
+                    "details": {"reason": "not_ready", "missing": missing},
+                }
+            },
+        )
+    )
+    got = _through_fastmcp("auto_submit", _AUTO_BODY, "Bearer t")
+    assert got.isError is True
+    body = _json_of(got)
+    assert body == {
+        "error": "not_ready",
+        "detail": "[SEB-AUTOPIPE-0003] 입력이 갖춰지지 않아 내지 않았습니다",
+        "missing": missing,
+    }
+    assert (seen[0].method, seen[0].url.path) == ("POST", "/api/autopipe/runs")
+    assert json.loads(seen[0].content) == {**_AUTO_BODY, "upstream": None}
+
+    # 끝나지 않은 결과 — not_done(지금 상태도 함께).
+    _serve(
+        lambda _r: httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "SEB-AUTOPIPE-0005",
+                    "message": "아직 done 이 아닙니다(running).",
+                    "details": {"reason": "not_done", "state": "running"},
+                }
+            },
+        )
+    )
+    got = _through_fastmcp("auto_result", {"run_ref": "r1"}, "Bearer t")
+    assert got.isError is True
+    assert _json_of(got)["error"] == "not_done" and _json_of(got)["state"] == "running"
+
+    # 낱말이 없는 오류는 HTTP 상태로 — 404 → not_found, 5xx → infra, 422 → bad_request.
+    for status, word in ((404, "not_found"), (500, "infra"), (422, "bad_request")):
+        _serve(
+            lambda _r, status=status: httpx.Response(
+                status, json={"error": {"code": "SEB-X-0001", "message": "안 됩니다"}}
+            )
+        )
+        got = _through_fastmcp("auto_status", {"run_ref": "r1"}, "Bearer t")
+        assert got.isError is True, status
+        assert _json_of(got) == {"error": word, "detail": "[SEB-X-0001] 안 됩니다"}, status
+
+
+def test_자동_도구의_성공에는_error_칸이_없다() -> None:
+    """계약 4절 시험 3 — 성공은 백엔드의 답 그대로(객체), `error` 칸이 없다."""
+    status = {"state": "running", "progress": 0.5, "detail": "4개 중 2개 끝"}
+    seen = _route(
+        {
+            ("GET", "/api/autopipe/runs/r-1/status"): status,
+            ("GET", "/api/autopipe/catalog"): {
+                "app_version": "abc12345",
+                "service_identity": False,
+                "profiles": [],
+            },
+        }
+    )
+    got = _through_fastmcp("auto_status", {"run_ref": "r-1"}, "Bearer t")
+    assert got.isError is False
+    assert json.loads(_text(got)) == status and "error" not in json.loads(_text(got))
+    got = _through_fastmcp("auto_profiles", {}, "Bearer t")
+    assert got.isError is False and json.loads(_text(got))["app_version"] == "abc12345"
+    assert all(one.headers["authorization"] == "Bearer t" for one in seen)
+
+    # 백엔드가 `error` 칸을 실은 성공을 주면 그대로 흘리지 않는다 — 실패로.
+    _serve(lambda _r: httpx.Response(200, json={"error": "x"}))
+    got = _through_fastmcp("auto_status", {"run_ref": "r-1"}, "Bearer t")
+    assert got.isError is True and _json_of(got)["error"] == "infra"
+
+
+def test_자동_도구의_401_은_게이트웨이가_다시_받는_모양이다() -> None:
+    """서비스 계정의 위임 토큰도 하루짜리다 — 401 은 다른 도구와 같은 꼴이라야 게이트웨이가
+    새로 받아 한 번 다시 부른다."""
+    _serve(
+        lambda _r: httpx.Response(
+            401,
+            json={"error": {"code": "SEB-AUTH-0101", "message": "토큰이 유효하지 않습니다."}},
+        )
+    )
+    got = _through_fastmcp("auto_check", {"subject": {}, "profile": "p"}, "Bearer old")
+    assert got.isError is True
+    assert GATEWAY_TOKEN_REJECTED.match(_text(got)), _text(got)
+    assert _text(got).startswith("Error executing tool auto_check: POST /api/autopipe/check")
+
+
+def test_자동_도구는_닿지_못하면_infra_이고_인자로_경로를_바꾸지_못한다() -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("연결 거부", request=request)
+
+    _serve(down)
+    got = _through_fastmcp("auto_profiles", {}, "Bearer t")
+    assert got.isError is True and _json_of(got)["error"] == "infra"
+
+    seen = _serve(lambda _r: httpx.Response(200, json={}))
+    for run_ref in ("../catalog", "r1/../../catalog", "..", "."):
+        got = _through_fastmcp("auto_result", {"run_ref": run_ref}, "Bearer t")
+        assert got.isError is True, run_ref
+        assert _json_of(got)["error"] == "bad_request", run_ref
+    assert seen == [], "막힌 인자는 백엔드에 닿지 않는다"

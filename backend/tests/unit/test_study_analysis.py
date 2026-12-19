@@ -127,3 +127,88 @@ def test_모르는_열과_못_읽는_조건은_쓸_수_있는_열을_말한다()
         analysis.parse_condition("max_mpa<=많이")
     # 범주 변수는 같음으로 고른다.
     assert analysis.parse_condition("factor:재료=SS400").holds("SS400")
+
+
+def _every_result(number: int, recipe: str) -> StudyPointOut:
+    """레시피가 무엇이든 **모든 결과 칸을 채운** 점 — 이름이 붙는 열은 「a」 하나."""
+    named = {"a": 1.0}
+    return _point(
+        number,
+        {"두께": number, "폭": 1},
+        recipe=recipe,
+        first_elastic_hz=100.0,
+        mass_kg=0.5,
+        mass_by_body={"a": 0.25},
+        frequencies=[100.0, 200.0],
+        max_displacement_mm=1.0,
+        max_von_mises_mpa=10.0,
+        max_equivalent_plastic_strain=0.01,
+        peak_hz=50.0,
+        peak_displacement_mm=0.5,
+        reactions_n={"a": [1.0, 0.0, 0.0]},
+        bolts_n=named,
+        probes_mm=named,
+        probe_peaks_hz=named,
+        probe_grms=named,
+        relative_mm={"a": [0.1, 0.0, 0.0]},
+        joint_force_n=named,
+        joint_moment_nmm=named,
+        driver_torque_nmm=named,
+        driver_torque_rms_nmm=named,
+        driver_force_n=named,
+        driver_force_rms_n=named,
+        motion_displacement_mm=named,
+        motion_velocity_mm_s=named,
+        motion_acceleration_mm_s2=named,
+    )
+
+
+def test_날_수_있는_열의_표가_실제_열과_같다() -> None:
+    """자동 파이프라인(ADR 0018)은 profile 의 기준 열을 **결과가 나오기 전에** 점검한다
+    (`result_unit` — 표 `RESULT_SHAPES`). 표가 실제 열(`columns_of`)과 어긋나면 날 열을 막거나
+    안 날 열을 받아, 엔진은 몇 시간 뒤에야 「그런 열이 없다」 를 듣는다."""
+    for recipe, shapes in analysis.RESULT_SHAPES.items():
+        studies = [_study([_every_result(1, recipe), _every_result(2, recipe)], recipe=recipe)]
+        if recipe == "modal":
+            # 모드를 추적했으면 `mode:<기준 차수>`, 못 했으면 `first_elastic_hz` — 둘 다 날 수
+            # 있다.
+            track = ModeTrackOut(reference=1, numbers={1: 1, 2: 1}, confidence={1: 1, 2: 1})
+            studies.append(
+                _study(
+                    [_every_result(1, recipe), _every_result(2, recipe)],
+                    recipe=recipe,
+                    tracks=[track],
+                )
+            )
+        found: set[tuple[str, str]] = set()
+        for study in studies:
+            for column in analysis.columns_of(study):
+                if column.kind != "result":
+                    continue
+                found.add((column.key, column.unit))
+                assert analysis.result_unit(recipe, column.key) == column.unit, (
+                    recipe,
+                    column,
+                )
+        expected = {
+            (shape + "a" if shape.endswith(":") else shape, unit)
+            for shape, unit in (*shapes, *analysis.COMMON_SHAPES)
+        }
+        if recipe == "modal":
+            expected = {
+                ("mode:1", unit) if key == "mode:a" else (key, unit) for key, unit in expected
+            }
+        assert found == expected, (recipe, found ^ expected)
+
+
+def test_날_수_없는_열은_단위가_없다() -> None:
+    """그 레시피로는 결코 안 나는 열 · 이름이 빈 열 · 추적 범위 밖의 모드는 None."""
+    assert analysis.result_unit("modal", "max_mpa") is None
+    assert analysis.result_unit("modal", "mode:0") is None
+    assert analysis.result_unit("modal", f"mode:{analysis.MAX_TRACKS + 1}") is None
+    assert analysis.result_unit("modal", "mode:1") == "Hz"
+    assert analysis.result_unit("static", "probe:") is None
+    assert analysis.result_unit("static", "max_peeq") == ""
+    assert analysis.result_unit("harmonic", "mass:지그") == "kg"
+    # 모르는 레시피는 정적의 열이다(`_results` 의 끝 갈래와 같다).
+    assert analysis.result_unit("새 레시피", "max_mm") == "mm"

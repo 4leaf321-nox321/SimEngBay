@@ -31,6 +31,8 @@ from app.modules.accounts import routes as accounts_routes
 from app.modules.accounts import services as accounts_services
 from app.modules.audit import routes as audit_routes
 from app.modules.auth import routes as auth_routes
+from app.modules.autopipe import policy as autopipe_policy
+from app.modules.autopipe import routes as autopipe_routes
 from app.modules.board import models as board_models
 from app.modules.board import routes as board_routes
 from app.modules.board import services as board_services
@@ -200,6 +202,8 @@ def _api_router(settings: Settings) -> APIRouter:
 
     # --- 도메인 라우터 ---------------------------------------------------
     router.include_router(simulations_routes.router)
+    # 자동 파이프라인(ADR 0018) — HWAX 포털의 엔진이 MCP `auto_*` 로 부른다.
+    router.include_router(autopipe_routes.router)
 
     return router
 
@@ -242,6 +246,23 @@ def _register_extensions() -> None:
     # 틀만.
     access_log.register_polling_route("/api/simulations/workers")
     access_log.register_polling_route("/api/simulations/{simulation_id}/status")
+
+    # --- 자동 파이프라인(ADR 0018) ---------------------------------------------
+    # 서비스 계정의 토큰은 이 둘만 받는다(`auth/delegation.py`) — 읽기는 좁은 범위로(`read`
+    # 하나를 주면 그 계정이 볼 수 있는 전부가 나간다), 내기는 실행 경로 하나. `auto_check` 는
+    # 봉투를 싣느라 POST 일 뿐 읽기다.
+    scopes.register_read_scope("/api/autopipe", autopipe_policy.READ_SCOPE)
+    scopes.register_read_only_post("/api/autopipe/check")
+    scopes.register_write_scope("/api/autopipe/runs", autopipe_policy.SUBMIT_SCOPE)
+    # profile 관리 — `:admin` 이라 게이트웨이 위임에는 실리지 않는다(시스템 관리자의 화면 ·
+    # 토큰).
+    scopes.register_write_scope("/api/autopipe/profiles", autopipe_policy.ADMIN_SCOPE)
+    # **엔진은 2분마다 확인 · 상태를 묻는다** — 접근 로그 · 요청 시간 기록에서 뺀다. 읽기 셋은
+    # 아무것도 남기지 않는다(계약 4절 시험 2 — `auto_check` 는 DB 를 바꾸지 않는다).
+    access_log.register_polling_route("/api/autopipe/catalog")
+    access_log.register_polling_route("/api/autopipe/check")
+    access_log.register_polling_route("/api/autopipe/runs/{run_ref}/status")
+    access_log.register_polling_route("/api/autopipe/runs/{run_ref}/result")
     extensions.register_workspace_content(datasources_services.workspace_content)
     extensions.register_workspace_content(metrics_services.workspace_content)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).

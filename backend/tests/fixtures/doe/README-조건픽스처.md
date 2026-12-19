@@ -848,6 +848,31 @@ gmsh · ccx, 점 파일 · STEP 을 그대로 `topology.json` · `input.step` �
   `frequency_range` 를 모드를 찾을 범위로 고치고(가진 대역은 늘 PSD 표), 빠진 높은 모드의 정적 몫(잔여 벡터)을
   더해 `시험_랜덤진동` 1σ 변위가 손셈 1.70e-7 mm 와 0.01 % 안 — 모드 수와 상관없이 맞는다.
 
+## 자동_형상DOE · 자동_형상DOE_답 — 자동 파이프라인이 낸 DOE 와 그때의 답 (ADR 0016, 2026-12-20)
+
+엔진이 부르는 차례를 끝까지 돈 것이다: `auto_profiles` → `auto_check` → `auto_submit` → 워커의 저절로
+내보내기 → `auto_status` → `auto_result`. 만드는 곳은 `test_fixture_export.py` 의
+`test_자동_파이프라인_픽스처_엔진의_차례를_끝까지`. 다시 뽑으려면 그 시험만 고른다(`-k 자동_파이프라인`).
+
+- 도면 · 조건 · 인자는 「조건_두바디_두재료」 와 같다(판 두께 5 · 8, 바디 둘 · 재료 둘).
+  - 작업 「두바디 본딩 조립」 에 과제 `FAKE-TASK-001`(`plm_task`) 태그를 붙였다.
+  - profile 은 `two-body-thickness` 판 1 이다.
+- `자동_형상DOE/` 는 실제 내보내기가 쓴 폴더다. 다른 픽스처와 다른 것은 `study.json` 의 세 칸이다.
+  - `auto`: `{"subject": {"project": "FAKE-TASK-001", "revision": "dv1", "refs": {}}, "profile": "two-body-thickness", "profile_version": 1}`
+  - `work_id` · `created_at`. 이 둘은 이제 모든 DOE 폴더에 실린다.
+  - 주인(`owner`)은 서비스 계정이다(시험 계정이라 `@example.local`).
+- `자동_형상DOE_답/` 는 그때 받은 답이다. 백엔드 JSON 이고, MCP 의 성공 답(`isError: false`)과 같다.
+  - `auto_result.json` 의 `artifacts[0].location`(`compcore_study`) = `run_ref` = `자동_형상DOE/study.json` 의 `id`.
+    SimEngBay 는 이 id 로 공유 폴더에서 폴더를 찾는다.
+  - `auto_result.json` 의 `subject` 는 받은 것에 `refs.compcore`(작업 id)를 더한 것이다.
+  - `auto_check.json` 의 `inputs` 와 `auto_result.json` 의 `inputs` 는 같다.
+  - `auto_profiles.json` 은 이 profile 한 줄만 남겼다.
+- 실패 답(`isError: true`, `{"error": <낱말>, "detail"}`)의 낱말은 ADR 0016 의 9 를 본다.
+- 스터디 id · 작업 id · 시각 · 서비스 계정 이메일은 뽑을 때마다 바뀐다. 폴더 이름에서 스터디 id 는 떼었다.
+- SimEngBay 쪽(2026-12-20, CompCore `ac05493` 에서 받음): `backend/tests/api/test_autopipe.py` 의
+  `test_CompCore_가_실제로_낸_폴더와_봉투로_확인_제출_결과까지_간다` 가 이 폴더를 공유 폴더에, 이 봉투를 앞 단계로
+  받아 확인 → 제출 → 결과까지 돈다.
+
 ## 읽을 때 알아 둘 것
 
 - **2026-12-18 — 나머지 칸 열 전부를 Mechanical 로도 판정한다**(M-4c — ADR 0017, `tests/ansys/test_multibody_ansys.py`,

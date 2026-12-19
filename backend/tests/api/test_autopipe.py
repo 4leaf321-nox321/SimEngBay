@@ -1,10 +1,11 @@
 """자동 파이프라인(ADR 0018) — HWAX 포털의 엔진이 부르는 다섯과 profile 관리.
 
-규격 02(SimEngBay)의 3절 시험 1~6 과 규격 00 의 7절 공통 시험 1~6 을 여기서 본다. CompCore
-쪽은 아직 없으므로 **가짜 subject · 가짜 CompCore 봉투**(CompCore 세션이 정한 모양 — artifacts
-는 `compcore_study` 하나, inputs 는 `compcore_work` · `compcore_profile`)와 저장소의 DOE 폴더
-픽스처를 쓴다. 해석은 모의 실행기로 그 자리에서 끝나거나(`jobs_inline`), 시험이 점마다 끝을
-손으로 적는다(시험에는 해석 워커가 없다).
+규격 02(SimEngBay)의 3절 시험 1~6 과 규격 00 의 7절 공통 시험 1~6 을 여기서 본다. 대부분은
+**가짜 subject · 가짜 CompCore 봉투**(CompCore ADR 0016 의 모양 — artifacts 는
+`compcore_study` 하나, inputs 는 `compcore_work` · `compcore_profile`)와 저장소의 DOE 폴더
+픽스처를 쓰고, CompCore 의 공식 픽스처(`자동_형상DOE` — 실제 내보내기 폴더와 그때의 답)로
+확인부터 결과까지 한 번 본다. 해석은 모의 실행기로 그 자리에서 끝나거나(`jobs_inline`), 시험이
+점마다 끝을 손으로 적는다(시험에는 해석 워커가 없다).
 """
 
 from __future__ import annotations
@@ -1239,6 +1240,78 @@ def test_기준이_없으면_unknown_이고_공진_요구는_판정에_안_든�
     assert {one["name"] for one in result["metrics"]} == {"points_total", "points_done"}
     assert "profile 에 판정 기준이 없어 판정은 unknown 입니다." in result["notes"]
     assert policy.NOTE_FREQUENCY in result["notes"]
+    assert result["artifacts"] == [{"kind": policy.RESULT_STUDY_KIND, "location": study_id}]
+
+
+# --- CompCore 의 공식 픽스처 ---------------------------------------------------------------
+
+#: CompCore 가 엔진의 차례를 끝까지 돌려 실제로 내보낸 폴더와 그때의 답(CompCore `ac05493` 의
+#: `fixtures/simengbay/`, 2026-12-20 — README-조건픽스처.md 의 「자동_형상DOE」).
+CC_AUTO_FOLDER = Path(__file__).resolve().parents[1] / "fixtures" / "doe" / "자동_형상DOE"
+CC_AUTO_ANSWERS = CC_AUTO_FOLDER.parent / "자동_형상DOE_답"
+
+
+def test_CompCore_가_실제로_낸_폴더와_봉투로_확인_제출_결과까지_간다(
+    client: TestClient, admin: Signed, auto: Auto, db: Session
+) -> None:
+    """가짜 봉투가 아니라 CompCore 의 `auto_result` 가 실제로 낸 봉투를 앞 단계로 받는다.
+    봉투의 `compcore_study` 위치(스터디 id)로 공유 폴더에서 폴더를 찾고, `study.json` 의
+    `auto.subject.project` 를 받은 과제와 견주고, 끝나면 받은 subject 를 글자까지 그대로
+    돌려준다(규격 00 의 3.1)."""
+    envelope = json.loads((CC_AUTO_ANSWERS / "auto_result.json").read_text(encoding="utf-8"))
+    study = json.loads((CC_AUTO_FOLDER / "study.json").read_text(encoding="utf-8"))
+    study_id = study["id"]
+    assert envelope["artifacts"] == [{"kind": "compcore_study", "location": study_id}]
+    # CompCore 가 공유 폴더에 놓은 이름 그대로(notes 의 「공유 폴더: …」). 찾기는 이름이 아니라
+    # id 로 한다 — 이름에 `·` · 공백 자리의 밑줄이 있어도 된다.
+    shared = next(one for one in envelope["notes"] if one.startswith("공유 폴더: "))
+    folder = auto.root / shared.removeprefix("공유 폴더: ")
+    shutil.copytree(CC_AUTO_FOLDER, folder)
+    # 엔진이 다음 단계에 넘길 subject — CompCore 가 `refs.compcore`(작업 id)를 더했다.
+    subject = envelope["subject"]
+    upstream = {"geometry": envelope}
+    profile = _profile(
+        client,
+        admin,
+        spec={"recipe": "static", "solver": "calculix"},
+        criteria=[],
+        objective=None,
+    )
+    slug = profile["slug"]
+
+    checked = _check(client, auto.headers, slug, upstream, subject=subject)
+    assert checked["ready"] is True and checked["missing"] == [], checked
+    digest = hashlib.sha256()
+    for name in ("study.json", "manifest.csv"):
+        digest.update(name.encode() + b"\0" + (folder / name).read_bytes() + b"\0")
+    study_input = {"kind": "compcore_study", "ref": study_id, "sha256": digest.hexdigest()}
+    assert checked["inputs"][0] == study_input
+
+    # CompCore 가 study.json 에 적은 과제와 다른 과제로 부르면 막는다.
+    other = _check(
+        client, auto.headers, slug, upstream, subject={**subject, "project": "OTHER-TASK-002"}
+    )
+    assert _missing(other) == {("input", "compcore_study")}
+    assert "FAKE-TASK-001" in json.dumps(other["missing"], ensure_ascii=False)
+
+    got = client.post(
+        "/api/autopipe/runs",
+        json={"subject": subject, "profile": slug, "idem_key": _key(), "upstream": upstream},
+        headers=auto.headers,
+    )
+    assert got.status_code == 200, got.text
+    ref = got.json()["run_ref"]
+    _imported(db, ref)
+    jobs = _jobs(db, ref)
+    assert sorted(int(one.source_meta["point"]) for one in jobs) == [1, 2]
+    assert all(one.requested_by_id == auto.user_id for one in jobs)
+    assert _status(client, auto.headers, ref)["state"] == "done"
+    result = _result(client, auto.headers, ref)
+    assert result["subject"] == subject and result["profile"] == slug
+    assert result["verdict"] == "unknown"
+    values = {one["name"]: one["value"] for one in result["metrics"]}
+    assert values == {"points_total": 2, "points_done": 2}
+    assert result["inputs"] == [study_input]
     assert result["artifacts"] == [{"kind": policy.RESULT_STUDY_KIND, "location": study_id}]
 
 

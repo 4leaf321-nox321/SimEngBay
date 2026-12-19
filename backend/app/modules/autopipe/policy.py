@@ -57,8 +57,8 @@ RESULT_STUDY_KIND = "simengbay_study"
 #: 결과 봉투의 `artifacts[].kind` — 사람이 여는 스터디 화면 주소.
 RESULT_URL_KIND = "url"
 
-#: CompCore 가 `study.json` 에 더할 예정인 자동 실행 칸(2026-12-19 CompCore 세션 —
-#: **이름 확정 전**). `auto.subject.project` 가 있고 받은 `subject.project` 와 글자가
+#: CompCore 가 자동 실행이면 `study.json` 에 싣는 칸(CompCore ADR 0016 의 10, 2026-12-19
+#: 확정). `auto.subject.project` 가 있고 받은 `subject.project` 와 글자가
 #: 다르면 `auto_check` 가 `input` 으로 막는다. 칸이 없으면 이 확인은 건너뛴다. 이름이
 #: 바뀌면 여기만 고친다.
 COMPCORE_AUTO_BLOCK = "auto"

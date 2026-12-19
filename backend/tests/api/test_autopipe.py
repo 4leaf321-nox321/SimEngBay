@@ -163,7 +163,7 @@ def _study(
     data = json.loads((folder / "study.json").read_text(encoding="utf-8"))
     data["id"] = study_id
     if project is not None:
-        # CompCore 가 더할 예정인 칸(이름 확정 전 — `policy.COMPCORE_AUTO_*`).
+        # CompCore 가 자동 실행이면 싣는 칸(CompCore ADR 0016 의 10, `policy.COMPCORE_AUTO_*`).
         data["auto"] = {
             "subject": {"project": project, "revision": "dv1"},
             "profile": "doe",

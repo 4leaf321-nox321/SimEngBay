@@ -650,12 +650,14 @@ def _examine(
         )
         return seen
     # **모르면 null 이다 — 짐작해 채우지 않는다**(계약 0.1). 엔진도 막지만 여기서도 말한다.
+    # 과제 key 는 허브 `plm_task` 의 key(과제코드)다 — 받은 글자를 그대로 쓴다(사용자 확인
+    # 2026-12-19, 규격 3.1 의 「과제명」 은 틀렸다).
     project = subject.get("project")
     if not isinstance(project, str) or not project.strip():
         seen.lack("project_key", "project", "과제 key(subject.project)가 없습니다.")
-    revision = subject.get("revision")
-    if not isinstance(revision, str) or not revision.strip():
-        seen.lack("revision", "revision", "개발 단계(subject.revision)가 없습니다.")
+    # 개발 단계(`revision`)는 쓰지 않아 막지 않는다 — 받은 글자(null 도)를 결과에 그대로 돌려줄
+    # 뿐이다. PLM 에는 개발 단계 칸이 없고(2026-12-19 확인), null 이면 엔진이 막는다(규격
+    # 3.1). CompCore 도 막지 않는다.
 
     profile = db.scalar(select(AutoProfile).where(AutoProfile.slug == profile_slug))
     if profile is None or not profile.enabled:

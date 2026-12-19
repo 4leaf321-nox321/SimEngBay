@@ -601,7 +601,7 @@ def test_auto_check_은_빠진_것을_계약의_낱말로_말한다(
     # 공유 폴더에 없는 스터디 — infra.
     gone = _check(client, auto.headers, slug, _upstream(uuid.uuid4().hex))
     assert _missing(gone) == {("infra", "doe_folder")}
-    # 과제 key · 개발 단계를 모르면 지어내지 않는다(계약 4절 시험 5).
+    # 과제 key 를 모르면 지어내지 않는다(계약 4절 시험 5).
     unknown = _check(
         client,
         auto.headers,
@@ -609,8 +609,18 @@ def test_auto_check_은_빠진_것을_계약의_낱말로_말한다(
         _upstream(study_id),
         subject={"project": None, "revision": ""},
     )
-    assert {("project_key", "project"), ("revision", "revision")} <= _missing(unknown)
+    assert _missing(unknown) == {("project_key", "project")}
     assert unknown["ready"] is False
+    # 개발 단계는 쓰지 않아 막지 않는다 — PLM 에 그 칸이 없다(2026-12-19).
+    # null 이어도 걸 수 있다.
+    no_stage = _check(
+        client,
+        auto.headers,
+        slug,
+        _upstream(study_id),
+        subject={"project": SUBJECT["project"], "revision": None},
+    )
+    assert no_stage["ready"] is True and no_stage["missing"] == [], no_stage
     # 꺼진 · 없는 profile — input/profile.
     off = _profile(client, admin, enable=False)
     assert _missing(_check(client, auto.headers, off["slug"], _upstream(study_id))) == {

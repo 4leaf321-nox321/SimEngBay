@@ -1,0 +1,16 @@
+{
+  "ready": true,
+  "missing": [],
+  "inputs": [
+    {
+      "kind": "compcore_work",
+      "ref": "7598d944-b585-4162-8ed3-d828a9ac8ecb@1",
+      "sha256": "0c58d9647fde9f94fd03b15f2c2846534f1f9ce90c47cb010e8f143fde812f5b"
+    },
+    {
+      "kind": "compcore_profile",
+      "ref": "two-body-thickness@1",
+      "sha256": "556f14862d3cb7f8ef653f5f6c06ab3ad94c6f80a1034afc67590cf120651359"
+    }
+  ]
+}

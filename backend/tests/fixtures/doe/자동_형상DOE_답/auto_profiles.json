@@ -1,0 +1,20 @@
+{
+  "app_version": "v0.38.2",
+  "service_identity": true,
+  "profiles": [
+    {
+      "id": "two-body-thickness",
+      "title": "두바디 판 두께 훑기",
+      "version": 1,
+      "inputs": [],
+      "sync": false,
+      "outputs": [
+        "compcore_study",
+        "metrics"
+      ],
+      "cost": {
+        "points": 2
+      }
+    }
+  ]
+}

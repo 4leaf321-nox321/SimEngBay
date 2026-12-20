@@ -12,6 +12,8 @@ export const RECIPE_LABELS: Record<string, string> = {
   static: '정적',
   harmonic: '조화 응답',
   random: '랜덤 진동',
+  // Exudyn 으로 푼다(ADR 0017). 점의 케이스가 정하므로 해석 종류 칸에서 고르지 않는다.
+  multibody: '다물체 동역학',
 }
 
 /**
@@ -21,6 +23,7 @@ export const RECIPE_LABELS: Record<string, string> = {
 export const SOLVER_LABELS: Record<string, string> = {
   ansys: 'Ansys',
   calculix: 'CalculiX (오픈소스)',
+  exudyn: 'Exudyn (다물체 · 오픈소스)',
 }
 
 /** 솔버 칸이 없는 옛 작업은 Ansys 로 돌았다(서버의 `COALESCE(spec->>'solver','ansys')` 와 같다). */
@@ -36,12 +39,22 @@ export function solveOnOf(spec: Record<string, unknown> | null | undefined): Sol
   return spec?.solve_on === 'ste' ? 'ste' : 'local'
 }
 
+/**
+ * 「자동」 배지 — 자동 파이프라인(ADR 0018)이 건 작업(`auto_run_id`). 서비스 계정 명의라 게시할 사람이 없어,
+ * 그 실행이 끝나면 끝난 작업이 저절로 게시된다(ADR 0008 의 예외 하나). 작업 목록 줄 · 작업 상세 머리 · DOE 의
+ * 설계점 표가 같은 말을 단다(`Publishing.tsx` 의 `AutoRunBadge`).
+ */
+export const AUTO_RUN_LABEL = '자동'
+export const AUTO_RUN_HINT = '자동 파이프라인이 실행한 작업 — 실행이 끝나면 자동으로 게시됩니다'
+
 /** STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). */
 export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected', 'ste_transfer'])
 
 export function solverOf(spec: Record<string, unknown> | null | undefined): string {
   const value = spec?.solver
-  return typeof value === 'string' && value ? value : 'ansys'
+  if (typeof value === 'string' && value) return value
+  // 다물체는 솔버 칸이 생긴 뒤에 왔다 — 칸이 없으면 기본(Exudyn)이다(서버 `parse_stored_spec`).
+  return spec?.recipe === 'multibody' ? 'exudyn' : 'ansys'
 }
 
 export const ARTIFACT_LABELS: Record<string, string> = {
@@ -55,6 +68,8 @@ export const ARTIFACT_LABELS: Record<string, string> = {
   rst: '결과(.rst)',
   frd: '결과(.frd)',
   result_json: '결과 요약',
+  mechanism: '기구 덱(mechanism.json)',
+  histories: '시간 이력(.npz)',
   mode_png: '모드 그림',
   mode_vtp: '모드 메시',
   log: '로그',
@@ -76,6 +91,7 @@ export const FAILURE_LABELS: Record<string, string> = {
   ste_rejected:
     'STE 가 잡을 받지 않았거나 STE 쪽 실행 환경이 잡을 못 돌렸습니다 — 메시지의 STE 사유를 확인합니다',
   ste_transfer: 'STE 와 덱 · 결과를 주고받다 달라졌습니다 — 다시 실행하거나 이 서버에서 풉니다',
+  mechanism_invalid: '기구가 맞지 않습니다 — 메시지의 조인트 · 파트를 CompCore 에서 확인하고 다시 내보냅니다',
   internal: '내부 오류입니다 — 서버 로그를 확인합니다',
 }
 

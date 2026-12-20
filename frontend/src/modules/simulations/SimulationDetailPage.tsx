@@ -21,7 +21,7 @@ import { ConditionList } from '@/modules/simulations/ConditionList'
 import { ConvergencePanel } from '@/modules/simulations/ConvergencePanel'
 import { shownMass } from '@/modules/simulations/format'
 import { MeasurementsPanel } from '@/modules/simulations/MeasurementsPanel'
-import { PublishControl, PublishedBadge } from '@/modules/simulations/Publishing'
+import { AutoRunBadge, PublishControl, PublishedBadge } from '@/modules/simulations/Publishing'
 import { QueueNotice } from '@/modules/simulations/QueueNotice'
 import { ResultGlance } from '@/modules/simulations/ResultGlance'
 import { listPath } from '@/modules/simulations/SimulationsLayout'
@@ -165,10 +165,29 @@ const SUMMARY_LABELS: Record<string, string> = {
   memory_estimate_mb: '메모리 어림',
   memory_warning: '메모리 경고',
   solver_retry: '다시 푼 까닭',
+  // 다물체 동역학(ADR 0017) — 메시가 없고, 풀이를 믿어도 되는지는 자유도 · 중복 구속 · 일률 균형이 말한다.
+  joints: '조인트',
+  drivers: '구동',
+  dof: '자유도',
+  redundant: '중복 구속',
+  constraints: '구속식 수',
+  mechanism_warnings: '기구 경고',
+  time_step_s: '시간 간격',
+  time_steps: '걸음 수 (계획)',
+  steps: '걸음 수 (풀이)',
+  spectral_radius: '수치 감쇠 (ρ∞)',
+  power_balance_pct: '일률 균형',
+  // 일률이 1 % 넘게 어긋나면 — 질량 · 관성의 단위가 틀렸거나 시간 간격이 너무 길다.
+  energy_warning: '일률 경고',
+  histories: '시간 이력',
+  solver_version: '솔버 버전',
+  // Mechanical 대조(ADR 0017 의 M-5) — 중복 구속을 풀어 지은 성분, 형상에서 잰 질량 · 관성이 점 파일과 다를 때.
+  released: '풀어 지은 구속',
+  geometry_warning: '형상 질량 경고',
 }
 
 /** 작업 상세 맨 위에 띠로 보이는 요약 경고 — 단위가 어긋나면 결과 숫자 전체가 틀린다. */
-const UNIT_WARNINGS = ['size_warning', 'mass_warning', 'material_warning'] as const
+const UNIT_WARNINGS = ['size_warning', 'mass_warning', 'material_warning', 'energy_warning'] as const
 
 /** 한 줄을 다 쓰고 접어 보이는 요약 칸 — 바디마다 늘어서는 값. */
 const WIDE_SUMMARY = new Set([
@@ -188,6 +207,10 @@ const WIDE_SUMMARY = new Set([
   'unbonded_touching',
   'conditions_skipped',
   'result_warning',
+  'mechanism_warnings',
+  'energy_warning',
+  'released',
+  'geometry_warning',
 ])
 
 /** 요약 묶음 — 메시 · 모델 · 해석 · 실행. 모르는 열쇠는 「기타」 로. */
@@ -233,6 +256,14 @@ const SUMMARY_GROUPS: [string, string[]][] = [
       'shell_bodies',
       'constrained_regions',
       'conditions_skipped',
+      'joints',
+      'drivers',
+      'dof',
+      'redundant',
+      'released',
+      'constraints',
+      'mechanism_warnings',
+      'geometry_warning',
       'unit_system',
       'input_bytes',
     ],
@@ -265,12 +296,20 @@ const SUMMARY_GROUPS: [string, string[]][] = [
       'peak_hz',
       'peak_displacement',
       'mode_shapes',
+      'time_step_s',
+      'time_steps',
+      'steps',
+      'spectral_radius',
+      'power_balance_pct',
+      'energy_warning',
+      'histories',
     ],
   ],
   [
     '실행',
     [
       'solver',
+      'solver_version',
       'ansys_version',
       'solver_unit_system',
       'linear_solver',
@@ -303,6 +342,8 @@ function shownSummary(key: string, value: unknown): string {
   if (key === 'first_elastic_hz' && typeof value === 'number') return `${value.toFixed(2)} Hz`
   if (key === 'peak_hz' && typeof value === 'number') return `${value.toFixed(1)} Hz`
   if (key === 'solver_seconds' && typeof value === 'number') return `${value.toFixed(1)}초`
+  if (key === 'time_step_s' && typeof value === 'number') return `${value} s`
+  if (key === 'power_balance_pct' && typeof value === 'number') return `${value} %`
   if (key === 'material_from' || key === 'settings_from' || key === 'large_deflection_from' || key === 'range_from')
     return value === 'cad' ? 'CAD 가 보낸 값' : '사람이 넣은 값'
   if (key === 'solver') return SOLVER_LABELS[String(value)] ?? String(value)
@@ -541,6 +582,7 @@ function SimulationDetail({ id }: { id: string }) {
             {simulation.name}
             <StatusBadge kind="simulation" value={simulation.status} />
             {simulation.published_at && <PublishedBadge />}
+            {simulation.auto_run_id && <AutoRunBadge />}
           </span>
         }
         description={
@@ -780,13 +822,16 @@ function SimulationDetail({ id }: { id: string }) {
             readOnly={!mine}
             onData={reportMeasurements}
           />
-          <ConvergencePanel
-            simulationId={id}
-            status={simulation.status}
-            solver={solverOf(simulation.spec)}
-            readOnly={!mine}
-            onData={reportConvergence}
-          />
+          {/* **다물체는 메시가 없다** — 메시 수렴을 점검할 것이 없어 칸을 세우지 않는다(서버도 막는다). */}
+          {simulation.recipe !== 'multibody' && (
+            <ConvergencePanel
+              simulationId={id}
+              status={simulation.status}
+              solver={solverOf(simulation.spec)}
+              readOnly={!mine}
+              onData={reportConvergence}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="files" className="space-y-6 pt-4">

@@ -113,6 +113,15 @@ HARMONIC_REFUSED_LOADS = tuple(HARMONIC_REFUSED)
 
 #: 케이스로 나눈 조건을 케이스를 고르지 않고 읽으려 할 때.
 CASES_UNPICKED = "해석 케이스로 나눈 조건입니다 — 케이스(사슬)를 골라 읽습니다"
+#: **다물체 동역학으로 적은 조건을 구조 해석으로 읽으면** 조인트 · 구동이 사라진 채 구속 없는
+#: 강체의 모달(강체 모드 여섯)로 그럴듯하게 돈다 — 넘기지 않고 막는다(ADR 0017).
+MULTIBODY_AS_STRUCTURAL = (
+    "다물체 동역학으로 적은 조건입니다 — 구조 해석({recipe})으로 풀면 조인트 · 구동이 빠진 "
+    "구속 없는 강체가 됩니다. 해석 종류를 다물체 동역학(multibody)으로 고르세요"
+)
+#: 다물체에만 있는 칸 — 구조 해석 조건에 차 있으면 받지 않은 조건이다(조용히 버리지 않는다).
+MULTIBODY_ONLY = ("joints", "force_elements", "drivers", "body_loads", "histories")
+MULTIBODY_ONLY_WHY = "다물체 동역학에서만 쓰는 조건입니다 — 구조 해석은 이 칸을 읽지 않습니다"
 
 #: 원격 변위의 원격점 자리 — 그룹 중심 · 좌표계 원점(CompCore 계약, 전역 좌표계면 막는다).
 REMOTE_LOCATIONS = ("centroid", "cs_origin")
@@ -547,7 +556,11 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
         # 모달로 적은 점 파일을 조화로 돌려도 같다 — 선응력을 빼고 풀면 CAD 가 적은 것과 다른
         # 해석이다.
         made.refused.append(Note("해석 설정 (선응력 반영)", HARMONIC_PRESTRESS))
-    if made.analysis.kind and made.analysis.kind != recipe:
+    if made.analysis.kind == "multibody" and recipe != "multibody":
+        made.refused.append(
+            Note("해석 설정 (multibody)", MULTIBODY_AS_STRUCTURAL.format(recipe=recipe))
+        )
+    elif made.analysis.kind and made.analysis.kind != recipe:
         # **다른 해석을 하라고 적혀 있다.** 막지는 않는다 — 사람이 모달로 돌려 보는 일은
         # 흔하다. 다만 말해 주지 않으면 「CAD 가 시킨 대로 돈 것」 으로 읽는다.
         made.skipped.append(
@@ -556,6 +569,11 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
                 f"이 작업은 {recipe} 로 돕니다 — CAD 는 {made.analysis.kind} 를 적었습니다",
             )
         )
+    for key in MULTIBODY_ONLY:
+        rows = block.get(key)
+        if rows and made.analysis.kind != "multibody":
+            count = f" {len(rows)}개" if isinstance(rows, list) else ""
+            made.refused.append(Note(f"「{key}」{count}", MULTIBODY_ONLY_WHY))
     made.frames = _frames(payload, block)
     # **파트별 설정을 먼저 읽는다** — 뺀 파트에 걸린 조건을 가려야 한다.
     middle = _midsurface(payload)
@@ -1771,6 +1789,42 @@ def euler_xyz(frame: Frame) -> tuple[float, float, float]:
         roll = math.atan2(-frame.z_axis[1], frame.y_axis[1])
         yaw = 0.0
     return tuple(round(math.degrees(one), 9) for one in (roll, pitch, yaw))  # type: ignore[return-value]
+
+
+def axes_from_angles(
+    angles: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    """고정축 X → Y → Z 회전각(도, `euler_xyz`) → 축 셋(전역 성분) — R = Rz·Ry·Rx 의 열.
+    `euler_xyz` 의 거꾸로다(축이 직교 단위 벡터면 원래 축이 나온다)."""
+    roll, pitch, yaw = (math.radians(one) for one in angles)
+    ca, sa = math.cos(roll), math.sin(roll)
+    cb, sb = math.cos(pitch), math.sin(pitch)
+    cc, sc = math.cos(yaw), math.sin(yaw)
+    x_axis = (cc * cb, sc * cb, -sb)
+    y_axis = (cc * sb * sa - sc * ca, sc * sb * sa + cc * ca, cb * sa)
+    z_axis = (cc * sb * ca + sc * sa, sc * sb * ca - cc * sa, cb * ca)
+    return x_axis, y_axis, z_axis
+
+
+def mechanical_rotations(frame: Frame) -> list[tuple[str, float]]:
+    """좌표계를 Mechanical 에 세울 회전 변환 — (축 이름, 도)를 **넣는 차례대로**. 0 인 회전은
+    뺀다.
+
+    **Mechanical 의 회전 변환은 움직이는 축으로 쌓인다** — 다음 회전은 앞 회전이 돌려 놓은
+    축을 돈다(실측 2026-12-18, 2025 R2 — 다물체 Mechanical 대조를 탐색하며 찾았고,
+    `tests/ansys/test_pipeline.py` 의 `test_여러_번_돌린_좌표계가_원래_축으로_선다` 가 진짜
+    Mechanical 로 본다). 그래서 고정축 X → Y → Z 각
+    (`euler_xyz`)은 **Z → Y → X 차례로** 넣어야 R = Rz·Ry·Rx 가 된다. X → Y → Z 차례로 넣으면
+    R = Rx·Ry·Rz 라 회전이 둘 이상인 좌표계는 다른 축으로 선다 — v0.41.1 까지 그렇게 넣어
+    볼트 예압 · 좌표계 성분 구속이 딴 방향으로 걸렸다(예: Z 가 전역 +X 인 [90°, 0, 90°] 는 Z 가
+    전역 -Y 로 섰다).
+    """
+    roll, pitch, yaw = euler_xyz(frame)
+    return [
+        (axis, angle)
+        for axis, angle in (("Z", yaw), ("Y", pitch), ("X", roll))
+        if abs(angle) > 1e-9
+    ]
 
 
 #: 각속도 단위 → rad/s. CompCore 는 rad/s 로 보낸다 — 나머지는 사람이 적은 조건을 위해.

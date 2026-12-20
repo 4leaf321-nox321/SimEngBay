@@ -43,4 +43,38 @@ describe('결과 패널', () => {
     render(<ResultPanel simulationId="sim" status="modeling" artifacts={[]} />)
     expect(asMock()).not.toHaveBeenCalled()
   })
+
+  it('다물체 결과는 모달 화면으로 보내지 않고 점검 숫자와 이력을 보인다', () => {
+    // **모달 화면은 `modes` 를 바로 훑는다** — 시간 이력 결과를 넘기면 화면이 통째로 깨진다.
+    const zero = { x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] }
+    const result = {
+      recipe: 'multibody' as const,
+      solver: 'exudyn',
+      solver_version: '1.14.6',
+      units: { system: 'mm_n_tonne', time: 's', force: 'N', moment: 'N*mm', length: 'mm' },
+      time: [0, 0.005, 3],
+      histories: [
+        { type: 'joint_reaction' as const, joint: '피벗', force: zero, moment: zero, undetermined: [] },
+        { type: 'driver_effort' as const, driver: '모터', joint: '크랭크 핀', value: [0, 1, 2] },
+        { type: 'body_motion' as const, body: '막대', displacement: zero },
+      ],
+      checks: { dof: 1, redundant: 0, steps: 600, step_s: 0.005, power_balance_pct: 0.131 },
+      warnings: ['일률이 1.2 % 어긋납니다.'],
+    }
+    render(
+      <ResultPanel
+        simulationId="sim"
+        status="done"
+        artifacts={[]}
+        loaded={{ result, error: null }}
+      />,
+    )
+    expect(screen.getByText('다물체 동역학 결과')).toBeDefined()
+    expect(screen.getByText('0.131 %')).toBeDefined()
+    expect(screen.getByRole('button', { name: '조인트 반력 · 피벗' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '구동 힘·토크 · 모터' })).toBeDefined()
+    expect(screen.getByRole('button', { name: '바디 운동 · 막대' })).toBeDefined()
+    expect(screen.getByText('일률이 1.2 % 어긋납니다.')).toBeDefined()
+    expect(asMock()).not.toHaveBeenCalled()
+  })
 })

@@ -85,6 +85,13 @@ export function shownOutcome(row: SimulationSummary): string | null {
     const largest = number('max_displacement_1sigma_mm')
     return largest === null ? null : `최대 1σ 변위 ${shownValue(largest, 'mm')}`
   }
+  if (row.recipe === 'multibody') {
+    // 다물체는 시간 이력이라 한 수가 없다 — 풀이를 믿어도 되는지(자유도 · 일률 균형)를 적는다.
+    const dof = number('dof')
+    const power = number('power_balance_pct')
+    if (dof === null) return null
+    return power === null ? `자유도 ${dof}` : `자유도 ${dof} · 일률 ${power} %`
+  }
   const first = number('first_elastic_hz')
   return first === null ? null : `1차 ${first.toFixed(1)} Hz`
 }

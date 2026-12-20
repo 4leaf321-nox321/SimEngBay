@@ -1255,12 +1255,15 @@ def test_같은_DOE_를_두_번_가져와도_두_벌이_안_생긴다(
     """폴더 경로를 다시 붙여넣는 일은 흔하다.
 
     그때 조용히 두 벌이 돌면 **Mechanical 라이선스를 두 번 태운다.**
+
+    **처음 가져오기도 여기서 한다** — 앞 시험이 같은 폴더를 먼저 가져왔다고 기대면, 작업자 여럿
+    (`-n 8`)이 시험을 다르게 나눌 때 이 시험만 다른 작업자에 놓여 실패한다(2026-12-19 자동
+    파이프라인 시험을 더하다 드러났다). 앞 시험이 이미 가져왔으면 처음 것도 다 건너뛴다.
     """
-    again = client.post(
-        "/api/simulations/doe/import",
-        json={"path": str(DOE_FOLDER), "spec": MODAL, "workspace_slug": member.workspace},
-        headers=member.headers,
-    )
+    request = {"path": str(DOE_FOLDER), "spec": MODAL, "workspace_slug": member.workspace}
+    first = client.post("/api/simulations/doe/import", json=request, headers=member.headers)
+    assert first.status_code == 201, first.text
+    again = client.post("/api/simulations/doe/import", json=request, headers=member.headers)
     assert again.status_code == 201, again.text
     body = again.json()
     assert body["created"] == []
@@ -1745,8 +1748,16 @@ def test_레시피_목록에_걸_수_있는_해석이_다_나온다(client: Test
     response = client.get("/api/simulations/recipes", headers=member.headers)
     assert response.status_code == 200, response.text
     found = {one["name"]: one for one in response.json()}
-    assert list(found) == ["modal", "static", "harmonic", "random"]
-    assert all(one["runnable"] for one in found.values())
+    assert list(found) == ["modal", "static", "harmonic", "random", "multibody"]
+    # 다물체 동역학은 M-2 부터 Exudyn 으로 건다(ADR 0017) — M-1 에는 읽기만 했다.
+    assert [name for name, one in found.items() if one["runnable"]] == [
+        "modal",
+        "static",
+        "harmonic",
+        "random",
+        "multibody",
+    ]
+    assert found["multibody"]["schema"]["properties"]["solver"]["default"] == "exudyn"
     harmonic = found["harmonic"]["schema"]
     assert harmonic["properties"]["recipe"]["const"] == "harmonic"
 

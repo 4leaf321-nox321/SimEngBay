@@ -16,6 +16,10 @@
  *
  * 설계 변수가 여럿이면 요약의 「끝 점 둘」 은 그 변수의 효과가 아니다 — 범위 · 그 점 · 영향 순위로
  * 적는다(`StudySummary`). 고를 점은 「최적점 찾기」 가 짚는다(`StudyChoice`, 2026-10-25).
+ *
+ * **다물체 동역학**(ADR 0017 M-3)은 시간 이력을 이력마다 한 수로 줄인 값을 견준다 — 조인트 반력 ·
+ * 구동 토크 · 바디 운동의 크기의 시간 최대(구동 토크는 RMS 도). 서버 `values.py` 의 「다물체」 와
+ * `analysis.MULTIBODY_RESULTS` 가 같은 열 · 같은 말이다.
  */
 
 import { useMemo, useState } from 'react'
@@ -66,8 +70,37 @@ function names(points: StudyPoint[], pick: (point: StudyPoint) => Record<string,
   return seen
 }
 
+/**
+ * 다물체의 견줄 값 — (열쇠 머리, 이름 틀, 단위, 점의 칸). 서버 `analysis.MULTIBODY_RESULTS` 와 같은
+ * 차례 · 같은 말이다(CSV 머리도 이것이다).
+ */
+const MULTIBODY_METRICS: [string, (name: string) => string, string, (point: StudyPoint) => Record<string, number> | undefined][] = [
+  ['joint-force', (name) => `조인트 ${name} 반력 최대`, 'N', (one) => one.joint_force_n],
+  ['joint-moment', (name) => `조인트 ${name} 반력 모멘트 최대`, 'N·mm', (one) => one.joint_moment_nmm],
+  ['driver-torque', (name) => `구동 ${name} 토크 최대`, 'N·mm', (one) => one.driver_torque_nmm],
+  ['driver-torque-rms', (name) => `구동 ${name} 토크 RMS`, 'N·mm', (one) => one.driver_torque_rms_nmm],
+  ['driver-force', (name) => `구동 ${name} 힘 최대`, 'N', (one) => one.driver_force_n],
+  ['driver-force-rms', (name) => `구동 ${name} 힘 RMS`, 'N', (one) => one.driver_force_rms_n],
+  ['motion', (name) => `바디 ${name} 변위 최대`, 'mm', (one) => one.motion_displacement_mm],
+  ['motion-velocity', (name) => `바디 ${name} 속도 최대`, 'mm/s', (one) => one.motion_velocity_mm_s],
+  ['motion-acceleration', (name) => `바디 ${name} 가속도 최대`, 'mm/s²', (one) => one.motion_acceleration_mm_s2],
+]
+
 /** 레시피별로 견줄 값들. 영역 · 측정점 이름은 스터디마다 다르므로 점들에서 모은다. */
 export function metricsOf(recipe: string, points: StudyPoint[]): Metric[] {
+  if (recipe === 'multibody') {
+    return MULTIBODY_METRICS.flatMap(([key, label, unit, pick]) =>
+      names(points, pick).map(
+        (name): Metric => ({
+          key: `${key}:${name}`,
+          label: label(name),
+          unit,
+          pick: (one) => pick(one)?.[name] ?? null,
+          force: unit === 'N',
+        }),
+      ),
+    )
+  }
   if (recipe === 'random') {
     // 1σ(실효값) — 변위는 지지부 기준, 가속도는 측정점의 절대 가속도(g).
     return [
@@ -176,11 +209,18 @@ function change(first: number | null, last: number | null): string {
   return `${ratio >= 0 ? '+' : ''}${ratio.toFixed(0)}%`
 }
 
+/** 처음 가로축을 고를 때 볼 값 — 최대 변형(조화는 봉우리 변위, 다물체는 첫 견줄 값). */
+function primaryOf(recipe: string, metrics: Metric[]): string {
+  if (recipe === 'harmonic') return 'peak_mm'
+  if (recipe === 'multibody') return metrics[0]?.key ?? ''
+  return 'max_mm'
+}
+
 export function StudyValues({ study }: { study: Study }) {
   const factors = study.factors
-  // 처음 가로축은 최대 변형(조화는 봉우리 변위)을 가장 크게 움직이는 변수, 선은 나머지를 고정한
-  // 단면만(`StudyAxis`).
-  const axis = useAxis(study, study.recipe === 'harmonic' ? 'peak_mm' : 'max_mm')
+  const metrics = useMemo(() => metricsOf(study.recipe, study.points), [study.recipe, study.points])
+  // 처음 가로축은 그 값을 가장 크게 움직이는 변수, 선은 나머지를 고정한 단면만(`StudyAxis`).
+  const axis = useAxis(study, primaryOf(study.recipe, metrics))
   const x = axis.x
 
   const points = useMemo(() => {
@@ -194,7 +234,6 @@ export function StudyValues({ study }: { study: Study }) {
     })
   }, [study.points, x])
   const done = points.filter((one) => one.status === 'done')
-  const metrics = useMemo(() => metricsOf(study.recipe, study.points), [study.recipe, study.points])
   const [chosen, setChosen] = useState<string | null>(null)
   const metric = metrics.find((one) => one.key === chosen) ?? metrics[0]
 
@@ -386,10 +425,18 @@ export function StudyValues({ study }: { study: Study }) {
             </TableBody>
           </Table>
         </div>
-        <p className="text-muted-foreground text-xs">
-          값은 솔버와 무관하게 mm · MPa · N · Hz 로 맞춰 표시합니다. 반력과 상대 변위는 크기입니다 —
-          성분은 CSV 에 있습니다.
-        </p>
+        {study.recipe === 'multibody' ? (
+          <p className="text-muted-foreground text-xs">
+            값은 이력마다 크기의 시간 최대입니다(구동 토크는 RMS 도) — 솔버와 무관하게 N · N·mm · mm · mm/s ·
+            mm/s² 로 맞춰 표시합니다. 조인트 반력은 정해지지 않은 성분(중복 구속)을 빼고 잽니다. 시간 이력은
+            설계점의 결과 화면에 있습니다.
+          </p>
+        ) : (
+          <p className="text-muted-foreground text-xs">
+            값은 솔버와 무관하게 mm · MPa · N · Hz 로 맞춰 표시합니다. 반력과 상대 변위는 크기입니다 —
+            성분은 CSV 에 있습니다.
+          </p>
+        )}
       </section>
     </div>
   )

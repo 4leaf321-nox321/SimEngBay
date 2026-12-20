@@ -75,6 +75,9 @@ def _load_server() -> Any:
     fake.Context = object  # type: ignore[attr-defined]
     fake_types = types.ModuleType("mcp.types")
     fake_types.ToolAnnotations = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
+    # 자동 파이프라인 도구의 실패(`isError: true`) — 결과 객체의 칸만 있으면 된다.
+    fake_types.CallToolResult = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
+    fake_types.TextContent = lambda **kw: SimpleNamespace(**kw)  # type: ignore[attr-defined]
     for name in ("mcp", "mcp.server"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["mcp.server.fastmcp"] = fake
@@ -183,7 +186,11 @@ def test_폴더를_훑고_걸고_결과를_읽고_견준다(
         "static",
         "harmonic",
         "random",
+        "multibody",
     }
+    # 다물체 동역학도 M-2 부터 건다(ADR 0017) — MCP 는 서버의 `runnable` 을 그대로 준다.
+    assert [one["name"] for one in schema["recipes"] if not one["runnable"]] == []
+    assert {one["solver"] for one in schema["solvers"]} == {"ansys", "calculix", "exudyn"}
 
     made = bot.call(server.jobs_create, MODAL, path=str(folder), numbers=[1, 2])
     assert len(made["created"]) == 2

@@ -4,8 +4,10 @@ Mechanical 의 모든 기능을 노출하지 않는다. 오케스트레이터(�
 받는 칸뿐이고, 그 밖의 것은 여기서 거절된다 — 워커가 집어 들고 나서 모르는 칸 때문에 실패하면
 사람은 「왜 실패했나」 를 목록에서 찾아야 한다.
 
-레시피는 넷이다 — `modal` · `static` · `harmonic` · `random`. 솔버도 둘이다(`ansys` ·
-`calculix`) — 랜덤 진동은 두 솔버가 다르게 푼다(`RandomSpec`).
+구조 해석 레시피는 넷이다 — `modal` · `static` · `harmonic` · `random`. 솔버도 둘이다
+(`ansys` · `calculix`) — 랜덤 진동은 두 솔버가 다르게 푼다(`RandomSpec`). 다섯째 `multibody`
+(다물체 동역학, `MultibodySpec`)는 솔버가 따로다(`exudyn` · 대조 `ansys`, ADR 0017) — 기본은
+`exudyn`(M-2)이고, `ansys` 는 같은 덱을 Mechanical 로 풀어 대조한다(M-5).
 
 ## 단위
 
@@ -317,13 +319,47 @@ class RandomSpec(BaseModel):
         return self
 
 
+class MultibodySpec(BaseModel):
+    """다물체 동역학 — 강체 여럿을 조인트로 잇고 구동 · 중력 아래 **시간에 따라 움직인다**
+    (CompCore ③, ADR 0017). 결과는 조인트 반력 · 구동 힘·토크 · 바디 운동의 시간 이력이고, 그
+    틀(성분의 축)과 시각은 CompCore ADR 0014 의 12 와 맞춘다(풀이 M-2).
+
+    **물성 · 구속 · 메시 칸이 없다** — 질량 · 관성 · 조인트 · 구동이 모두 점 파일에 있으므로
+    점 파일이 있어야 한다(`app/core/multibody/read.py`). 판 2 의 다물체 케이스로만 온다.
+
+    **`exudyn` 으로 푼다**(M-2) — 모델링이 기구 덱(`mechanism.json`)을, 솔브가 시간
+    이력(`histories.npz`)을, 추출이 `result.json` 을 남긴다(`app/core/multibody/`). `ansys`
+    (Mechanical 대조, M-5)는 같은 덱으로 Mechanical 「과도 구조 해석 + 강체 + 조인트」 를
+    짓고 MAPDL 로 풀어 같은 꼴의 이력을 남긴다(`multibody/ansys_adapter.py`) — 추출은 같다.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    recipe: Literal["multibody"] = "multibody"
+    solver: Literal["exudyn", "ansys"] = "exudyn"
+    """무엇으로 풀까. **`exudyn` 이 기본**이다(오픈소스 다물체 해석기, ADR 0017) — 구조 해석의
+    CalculiX 자리다. `ansys` 는 Mechanical 「과도 구조 해석 + 조인트」 로 대조한다(M-5).
+    CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다."""
+    solve_on: Literal["local"] = "local"
+    """이 서버에서만 — STE 로 보내는 것은 CalculiX 솔브 하나다."""
+    case: str | None = Field(default=None, min_length=1, max_length=60)
+    """풀 케이스의 이름(판 2). 다물체 케이스는 사슬에 들지 않으므로 케이스 하나가 작업 하나다.
+    케이스가 하나면 비워도 된다."""
+
+
+#: 구조 해석 스펙 — 메시 · 물성 · 구속이 있는 넷. 두 솔버(CalculiX · Ansys)의 모델링 · 추출이
+#: 받는 것이다(다물체는 단계가 다르다 — ADR 0017).
+StructuralSpec = ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
+
 #: 레시피 스펙 하나 — 실행기 · 추출이 받는 것.
-AnySpec = ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
+AnySpec = StructuralSpec | MultibodySpec
 
 JobSpec = Annotated[AnySpec, Field(discriminator="recipe")]
 
 #: 실행기가 있는 레시피. 여기 없는 것은 API 가 만들기 전에 거절한다.
-RUNNABLE_RECIPES: tuple[str, ...] = ("modal", "static", "harmonic", "random")
+RUNNABLE_RECIPES: tuple[str, ...] = ("modal", "static", "harmonic", "random", "multibody")
+#: 구조 해석 레시피 — 메시 · 물성 · 구속이 있는 것(솔버 `ansys` · `calculix`).
+STRUCTURAL_RECIPES: tuple[str, ...] = ("modal", "static", "harmonic", "random")
 
 #: 레시피 이름 → 스펙 모델. **`JobSpec` 의 갈래에서 뽑는다** — 손으로 적으면 하나가 빠진다
 #: (`GET /simulations/recipes` 가 조화 응답을 빼고 냈다, 2026-10-20).
@@ -352,7 +388,61 @@ def parse_stored_spec(raw: object) -> AnySpec:
     솔버 칸이 생기기 전의 작업뿐이고 그때는 Ansys 로 풀었다 — 큐(`claim_next`)도 그렇게 집는다.
     기본값을 바꾼 뒤(2026-10-08) 이것 없이 읽으면 Ansys 워커가 집은 옛 작업을 CalculiX 로
     풀었다(재시도 · 메시 수렴 점검).
+
+    **구조 해석에만 그렇다** — 다물체는 솔버 칸이 생긴 뒤에 왔고 저장할 때 늘 적는다
+    (`services._stored_spec`). 칸이 없으면 기본(`exudyn`)으로 읽는다 — Ansys 로 채우면
+    Mechanical 대조로 읽혀 Ansys 워커가 집는다.
     """
-    if isinstance(raw, dict) and "solver" not in raw:
+    if (
+        isinstance(raw, dict)
+        and "solver" not in raw
+        and raw.get("recipe", "modal") in STRUCTURAL_RECIPES
+    ):
         raw = {**raw, "solver": LEGACY_SOLVER}
     return parse_spec(raw)
+
+
+def choices_of(recipe: str, field: str) -> tuple[str, ...]:
+    """그 레시피의 스펙이 그 칸(`solver` · `solve_on`)에 받는 글자들 — 모르는 레시피 ·
+    칸이면 빈 것."""
+    model = SPEC_MODELS.get(recipe)
+    if model is None or field not in model.model_fields:
+        return ()
+    return tuple(str(one) for one in get_args(model.model_fields[field].annotation))
+
+
+def solvers_of(recipe: str) -> tuple[str, ...]:
+    """그 레시피의 스펙이 받는 솔버 이름(`solver` 칸의 글자들) — 모르는 레시피면 빈 것."""
+    return choices_of(recipe, "solver")
+
+
+#: 레시피 · 솔버 짝 중 스펙은 받지만 **아직 풀 길이 없는 것** — 까닭(작업 만들기 ·
+#: DOE 가져오기가 막는다). 지금은 없다 — 다물체의 Mechanical 대조(`ansys`)가 M-5 에서
+#: 열렸다(ADR 0017). 스펙에 솔버를 먼저 더하고 길을 나중에 붙일 때 다시 쓴다.
+NOT_YET: dict[tuple[str, str], str] = {}
+
+
+def solver_problem(recipe: str, solver: str | None) -> str:
+    """그 레시피를 그 솔버로 걸 수 없는 까닭 — 걸 수 있으면 빈 글자.
+
+    스펙 검증(`Literal`)도 막지만 그 말은 칸 이름 · 허용 값의 나열이라(「Input should be
+    'exudyn' or 'ansys'」) 사람이 까닭을 못 읽는다. 문장은 작업을 만들 때의 오류로
+    CompCore · MCP 에도 보이므로 그쪽 문구 규칙(줄표 없음 · 칸 이름표는 작은 꺾쇠
+    따옴표)을 따른다. 솔버를 비우면 그 레시피의 기본이라 늘 된다.
+    """
+    if not solver:
+        return ""
+    accepted = solvers_of(recipe)
+    if not accepted or solver in accepted:
+        return NOT_YET.get((recipe, solver), "")
+    if recipe == "multibody":
+        return (
+            f"\u2018{solver}\u2019 는 다물체 동역학을 풀지 않습니다."
+            " \u2018exudyn\u2019 을 고르십시오."
+        )
+    if solver == "exudyn":
+        return (
+            "\u2018exudyn\u2019 은 다물체 동역학만 풉니다. 구조 해석은"
+            " \u2018calculix\u2019 나 \u2018ansys\u2019 를 고르십시오."
+        )
+    return f"모르는 솔버입니다(\u2018{solver}\u2019)."

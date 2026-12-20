@@ -27,6 +27,49 @@ apptainer exec <이미지> ccx -v
 - **한 작업이 기계를 독차지하지 않게** `OMP_NUM_THREADS` 를 둔다(기본 2). 이 솔버를 쓰는 이유가
   설계점을 **여럿 동시에** 푸는 것이라, 한 점이 코어를 다 쥐면 뜻이 없어진다.
 
+## 다물체 동역학 — Exudyn(파이썬 휠)
+
+다물체 동역학(ADR 0017)은 **Exudyn** 을 파이썬 패키지로 담는다(`backend/requirements-multibody.txt`,
+판 고정 1.14.6). 우분투 패키지가 아니라 PyPI 휠이고, 워커의 단계 자식이 띄운 파이썬 프로세스가
+**라이브러리로 올려** 부른다(`app/core/multibody/exudyn_adapter.py` — 이 파일 하나만 `import exudyn`
+한다). GPL 이 아니라
+BSD 꼴의 허용 라이선스라 **저작권 표시와 면책 문구를 함께 두는 것**이 조건이다(안에 든 Eigen 은
+MPL 2.0 이라 소스를 어디서 받는지도 알린다) — 아래가 그 표시이고, 전문(제3자 몫 포함)은 휠이 들고
+온다:
+
+```
+apptainer exec <이미지> cat /opt/app/venv/lib/python3.12/site-packages/exudyn-1.14.6.dist-info/licenses/LICENSE.txt
+```
+
+| 구성 | 쓰는 곳 | 라이선스 | 저작권 |
+| --- | --- | --- | --- |
+| Exudyn 1.14.6 | 다물체 모델 조립 · 시간 적분 | EXUDYN General License 1.0 (BSD 3조항 꼴) | (c) 2018-2025 Johannes Gerstmayr, Institute of Mechatronics, University of Innsbruck |
+| HotInt (Exudyn 안) | Exudyn 의 바탕 코드 | HotInt General License 1.0 (BSD 3조항 꼴) | (c) 1997-2018 Johannes Gerstmayr, Linz Center of Mechatronics GmbH 외 |
+| GLFW 3.3 (휠의 `exudyn.libs/libglfw`) | Exudyn 의 그림 창 — 우리는 열지 않는다 | zlib/libpng | (c) 2002-2006 Marcus Geelnard, (c) 2006-2016 Camilla Löwy |
+| pybind11 (Exudyn 안) | 파이썬 바인딩 | BSD 3조항 | (c) 2016 Wenzel Jakob |
+| LEST (Exudyn 안) | Exudyn 의 시험 틀 | Boost Software License 1.0 | (c) 2013-2018 Martin Moene |
+| Eigen3 (Exudyn 안) | 선형대수 | MPL 2.0 — 고치지 않았다. 소스는 http://eigen.tuxfamily.org (실행 꼴로 전달할 때 알릴 곳) | Eigen 기여자들 |
+
+Exudyn 의 면책 문구(라이선스 전문에서 그대로):
+
+```
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+리눅스 휠의 exudynCPP 는 **libGL.so.1 · libX11.so.6** 를 링크한다(그림을 그리지 않아도 import 때
+찾는다) — 이미지는 우분투 패키지 libgl1 · libx11-6 를 함께 깐다(Mesa · X.Org, MIT 꼴). 판을 올릴
+때는 이 표를 새 휠의 `licenses/` 로 다시 맞춘다.
+
 ## 소스 제공
 
 위 두 패키지는 우분투가 배포하는 그대로이며, 소스는 같은 저장소에서 `apt-get source` 로 받을 수

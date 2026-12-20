@@ -8,7 +8,7 @@
 ## 이 저장소가 무엇인가
 
 **SimEngBay — CAD 형상 · 물성 · 경계조건을 받아 FE 모델(기본 CalculiX · 또는 Ansys
-Mechanical)을 자동으로 만들고, 솔버에 넘긴 뒤 결과를 추출해 돌려주는 플랫폼.**
+Mechanical, 다물체 동역학은 Exudyn)을 자동으로 만들고, 솔버에 넘긴 뒤 결과를 추출해 돌려주는 플랫폼.**
 
 [StandardPlatform](../StandardPlatform) 을 포크했다([ADR 0005](docs/adr/0005-StandardPlatform-을-포크한다.md)).
 가져온 것은 도메인이 무엇이든 매번 다시 만들게 되는 것들이다:
@@ -121,7 +121,8 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
 것(재시도 · 취소 · 정리 · 게시 · 실측 · 수렴 점검)은 건 사람이나 시스템 관리자뿐이고, 남의 게시
 결과는 읽기만 한다. 「우리 조직에 이 형상의 모달 해석이 있나」 는 게시된 결과로 답하고, DOE
 가져오기는 남의 게시 전 작업과 겹치면 누구 것인지 말하고 막는다(같은 해석을 두 번 안 돌린다).
-작업의 `owner_workspace_id` 는 목록 · 통계의 꼬리표로 남는다(ADR 0008).
+작업의 `owner_workspace_id` 는 목록 · 통계의 꼬리표로 남는다(ADR 0008). **예외 하나** — 자동
+파이프라인의 서비스 계정이 건 작업은 그 실행이 끝나면 끝난 것이 저절로 게시된다(ADR 0018).
 
 ## 데이터
 
@@ -150,11 +151,20 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   없다** — `npm run build` 앞의 `prebuild` 가 `api:types` 를 부른다. 이 자리가 없던 동안 CI 는
   **23번 내리 빨간불이었다**(프론트 빌드 · 번들 빌드 두 단계, 2026-09-22 ~ 29). 내 PC 에는 그
   파일이 이미 있어서 로컬만 보면 멀쩡해 보인다 — 그것이 이 함정의 전부다.
-- **솔버가 둘이다.** `spec.solver` 가 `calculix`(기본, 2026-10-08 — 그 전에는 `ansys`) · `ansys` 를
-  가른다. 칸이 없는 옛 작업은 Ansys 다(`solver_of`). 단계 분기는
+- **솔버가 셋이다.** 구조 해석 넷은 `spec.solver` 가 `calculix`(기본, 2026-10-08 — 그 전에는 `ansys`) ·
+  `ansys` 를 가른다. 칸이 없는 옛 작업은 Ansys 다(`solver_of`). 단계 분기는
   `app/core/run.py` 한 곳에 있고, CalculiX 쪽은 `app/core/calculix/` 가 Ansys 쪽과 **역할이
   일대일로** 맞는다(build · solve · read). 조건 읽기 · 물성 · 바디 짝짓기 · 영역 매칭은 **둘이
-  같은 코드를 쓴다** — 그래서 교차 검증이 뜻을 가진다(`tests/opensolver`).
+  같은 코드를 쓴다** — 그래서 교차 검증이 뜻을 가진다(`tests/opensolver`). 다물체 동역학은 세 번째
+  솔버 `exudyn`(칸이 없으면 이것)으로 따로 간다(ADR 0017, `app/core/multibody/`) — 구조 해석 넷의 모델링 ·
+  추출은 `StructuralSpec` 만 받는다. **레시피 · 솔버 짝은 `core/spec.py` 의 `choices_of` 가 정본이다** — 안
+  맞는 짝(다물체를 CalculiX 로 · 구조 해석을 Exudyn 으로)은 만들기 전에 까닭으로 막는다(SIMULATIONS-0047).
+  다물체를 Ansys 로 거는 것은 Mechanical 대조다(ADR 0017 의 M-5 — Ansys 워커가 집는다). 대조도 M-4c 부터
+  계약 전부를 받는다(M-4b 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부 토크, M-4c 미끄럼 구동 · 힘 요소 · 처음
+  속도). 솔버가 받지 않는 종류를 쓴 케이스는 만들기 전에 막는 길(`multibody.beyond`, SIMULATIONS-0030 — M-4a)은
+  그대로다 — DOE 는 그 사슬만 까닭을 달아 건너뛰고, 화면이 구조 해석의 스펙을 보내도 다물체 사슬은 그 레시피가
+  받는 솔버로 좁힌다 — **고른 솔버는 고른 레시피 갈래의 것이라** 구조 해석으로 고른 Ansys 가 다물체 사슬을
+  Mechanical 대조로 바꾸지 않는다(`services._doe_cases`, 사슬이 적은 대상 솔버는 그대로).
 - **gmsh · CalculiX 는 `import` 하지 않는다 — `subprocess` 로만 부른다.** 둘 다 GPL 이라 같은
   프로세스에 올리면 한 프로그램이 되고, 그러면 사외 납품 때 우리 코드까지 걸린다. 사내 사용만
   하는 지금은 의무가 없지만, **그때 아무것도 안 고치려면** 경계가 파일(`.geo` · `.msh` ·
@@ -478,9 +488,15 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   채운다. **부모는 종료 코드가 아니라 그 파일을 믿는다.**
 - **Ansys 가 필요한 시험은 표시를 단다**(`@pytest.mark.ansys`, `tests/ansys/`). 기본 실행에서
   빠진다 — 없는 것을 이유로 빨간 줄이 서면 사람은 곧 전체 결과를 안 읽는다. 돌리려면
-  `SIMULATION_EXECUTOR=windows-bridge WINDOWS_PYTHON=… .venv/bin/python -m pytest -m ansys`.
+  `ANSYS_TEST_EXECUTOR=windows-bridge ANSYS_TEST_PYTHON=… ANSYS_TEST_WORK_DIR=… .venv/bin/python -m pytest -m
+  ansys` — `SIMULATION_EXECUTOR` 이 아니다(`tests/conftest.py` 가 `fake` 로 못 박는다, `tests/ansys/test_pipeline.py`
+  머리말). 작업 폴더는 Windows 디스크로 — UNC(`\\wsl.localhost`)에서 풀면 MAPDL 이 네 배 느리다.
 - **워커의 파이썬 의존성은 `requirements-worker.txt` 다.** API 이미지에 PyMechanical · DPF 를
   넣지 않는다 — 수백 MB 가 늘고, Ansys 없는 기계(프론트 개발 · CI)에서 설치가 실패한다.
+  **다물체(Exudyn)는 `requirements-multibody.txt` 다** — 이미지에는 들어 있고(`apptainer.def`), 개발 venv
+  에는 손으로 깐다. 워커는 단계 자식의 파이썬으로 import 해 판을 재고(`toolcheck.exudyn_version`), 그 판이
+  `exudyn_adapter.PINNED` 와 **같을 때만** `exudyn` 을 집는다 — 다른 판이 푼 수는 판정을 안 지났다. 운영은
+  CalculiX 워커가 다물체도 집는다(`SIMULATION_SOLVERS=calculix,exudyn`, `deploy/README_OPERATOR.md`).
 - **실패는 코드로 적는다**(`app/core/stages.py` 의 `FailureCode`). 메시지로만 남기면 워커마다
   다른 문장이 되고, 그때 「라이선스로 몇 건 실패했나」 를 셀 수 없다. **코드를 더하면 화면의
   이름표도 더한다** — `tests/architecture/test_simulation_labels.py` 가 빠진 것을 잡는다.
@@ -573,9 +589,55 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   유닛은 `KillMode=mixed`(TERM 은 워커 본체에만 — 기본값이면 솔버까지 받아 해석이 실패한다), 워커는 TERM 이면
   단계를 그룹째 멈추고 `queued` 로(시도로 세지 않는다). **단계 동안 작업 세션은 트랜잭션을 쥐지 않는다** —
   취소 확인은 짧게 따로 연 세션으로(`services._poll_stop`). 갱신은 도는 해석을 먼저 묻는다(`UPDATE_RUNNING`).
+- **다물체는 Exudyn 으로 풀고 Mechanical 로 대조한다**([ADR 0017](docs/adr/0017-다물체는-Exudyn-으로-풀고-Mechanical-로-대조한다.md))
+  — 레시피 `multibody` · 솔버 `exudyn`(`==1.14.6`, 올리는 것은 세 픽스처 판정을 다시 지난 판만) · 수치 감쇠
+  ρ∞ = 0.8 코드 상수. 조건은 `app/core/multibody/read.py` 가 읽고(구조 조건 읽기와 섞지 않는다), Exudyn 은 계약
+  전부를 받는다(M-4a — 조인트 다섯 · 구동 여섯 · 스프링 · 부싱 · 바디 외력 · 외부 토크 · 처음 속도). 모르는 칸 ·
+  종류, 파트가 없거나 조인트도 힘 요소도 없는 기구, 0 s 에 0 이 아닌 자리 구동은 까닭과 함께 막는다. **받는
+  종류는 솔버마다다** — `read.py` 의 `GROUPS`(exudyn) · `ANSYS_GROUPS`(Mechanical 대조 — M-4c 부터 둘이 같다),
+  `SOLVERS` 가 잇고 `beyond` 가 그 솔버가 못 받는 줄을 낸다(Mechanical 대조는 종류와 따로 action 이 바닥인 조인트 ·
+  부싱도 — `GROUND_BASE_ONLY`). 덱은 판 2(`simengbay.mechanism/2`). **미리 보기는
+  그 종류로 편다** — 모달로 펴면 조인트가 사라진 「구속 없는 강체」 로 보인다(`services._preview_recipe`). 결과의 틀 · 시각은
+  CompCore ADR 0014 의 12. **네 단계**: 모델링이 점 파일을 솔버 중립 덱 `mechanism.json`(SI)으로 펴고 Exudyn
+  으로 한 번 조립해 자유도 · 중복 구속을 요약에 적는다 → 솔브가 `histories.npz` 를 남긴다 → 추출이 `result.json`
+  과 점검(자유도 · 중복 구속 · 걸음 · 일률 균형 — 1 % 넘으면 경고 · 구속 잔차 — 넘으면 `mechanism_invalid`)을
+  낸다. **점 파일의 좌표계 축은 여섯 자리라 정규 직교가 아니다**(30° 가 0.866025 · 0.5) — 틀끼리의 각을 잴 때는
+  가장 가까운 회전으로 고쳐 잰다(`checks._rotation`, 안 그러면 붙어 있는 고정이 0.00118 rad, M-4c). **Exudyn 은 어댑터 한 파일(`multibody/exudyn_adapter.py`)에서만, 함수 안에서 부른다**
+  (`test_boundaries`) — 덱 · 이력 · 점검 · 추출은 솔버 중립이라 Mechanical 대조가 같은 덱을 읽는다. **Mechanical
+  대조**(솔버 `ansys`, M-5)는 `multibody/ansys_adapter.py`(Ansys 를 부르는 쪽)와 `ansys_map.py`(대응 셈 — Ansys
+  없이 단위 시험)다: 같은 덱으로 강체 · 조인트를 짓고, 입력 파일의 질량 · 관성을 점 파일 값으로 고치고, 같은 ρ∞ 의
+  HHT-α(α_m = 0)로 풀어 POST26 CSV 를 같은 꼴의 이력으로 옮긴다. 중복 구속은 풀어 짓고(`releases` — 결과의
+  `checks.released`), MAPDL 이 풀지 않는 0 s 의 반력 · 구동 토크 · 가속도는 모름(null)이다. 고정은 모두 묶은
+  General(Mechanical 의 Fixed 는 반력 요소가 없다), 바디 하중은 Remote Force · Moment(따라 돌지 않는다 —
+  M-4b 실측)로 짓는다. 미끄럼 구동은 Joint Load(미끄럼 조인트는 Mechanical 의 X, 원통은 DOF 를 고른다 — 구동 힘
+  −SMISC 1 · −SMISC 3), 스프링은 COMBIN14(예하중은 자유 길이 L0 + P/k, 강성이 없으면 힘 −P), 부싱은 다 푼
+  General + TB,JOIN(회전 칸은 도 당), 처음 속도는 **우리가 투영한 값을 질량 절점의 `ic` 로** 넣는다(Mechanical 에는
+  투영이 없다 — M-4c 실측). 정속으로 도는 기구는 HHT-α 때문에 α_f Δt ω³ Σ m r² 의 구동 토크를 진다. 단계
+  자식은 `OPENBLAS_NUM_THREADS=1` 이고 **같은 덱이면 바이트까지 같은 결과**다. windows-bridge 도 Exudyn 은 이
+  기계의 파이썬으로 푼다(`_here`). 판정 시험은 `tests/multibody/`(`-m multibody`) — 진자 주기 · 슬라이더 크랭크 ·
+  회전축, 나머지 칸 열 개(`test_mechanism_items.py` — CompCore 픽스처 ④ ~ ⑬)를 손 계산과 1 % 로 견주고, 음성
+  대조(ρ∞ = 1 · 관성 곱을 뒤집은 덱 · 어댑터의 고침 하나씩 끈 풀이 `exudyn_adapter.UNDO`)가 그 문턱을 넘는 것까지
+  본다. **미끄럼 · 원통 조인트의 반력 모멘트는 action 쪽 조인트 점 둘레**다(CompCore ADR 0014 의 12) — Exudyn 은
+  base 쪽 점에서 재므로 어댑터가 옮기고(`_to_contract`), MPC184 는 그 점에서 재므로 Mechanical 쪽은 그대로 읽는다.
+- **다물체의 능력표 · 견줄 값은 기구 읽기 · 결과 파일에서 끌어온다**(ADR 0017 M-3) — 능력표의 `multibody` 장은
+  `multibody.read` 의 `GROUPS` · `FIELDS` 를 그대로 싣고, 어느 솔버의 장에 싣나는 `capabilities.MULTIBODY_SOLVERS`
+  (솔버 → 다섯 묶음 — `read.SOLVERS` 와 같다) 한 줄이 정한다. 견줄 값(`core/values.py`)은 이력마다 한 수다 —
+  반력 · 운동은 크기의 시간 최대, 구동은 최대 · RMS(회전 구동은 토크 `driver_torque_nmm`, 미끄럼 구동은 힘
+  `driver_force_n` — 이력의 `quantity`). 정해지지 않은 성분(`undetermined`)은 빼고 재고, 가리지 못했으면(목록이 없는데
+  중복 구속이 있거나 모름) 그 조인트를 비운다. 값이 없는 시각(`null`)은 건너뛴다. **같은 규칙이 결과 화면에 한 벌
+  더 있다**(`frontend/src/modules/simulations/multibody.ts` — 그림의 「크기 최대」) — 한쪽을 고치면 다른 쪽도.
 - **해석 큐는 사람마다 번갈아 집는다**([ADR 0011](docs/adr/0011-해석-작업은-사람마다-번갈아-집는다.md)) —
   `claim_next` 의 순서(같은 솔버 안에서 도는 작업이 적은 사람 → 오래 못 받은 사람 → 먼저 건 것)를
   `created_at` 하나로 되돌리지 않는다. 대기 중인 작업의 줄(`SimulationOut.queue`)도 같은 규칙으로 센다.
+- **자동 파이프라인은 `autopipe` 가 `simulations` 를 부른다**([ADR 0018](docs/adr/0018-자동-파이프라인-연결.md))
+  — 반대 방향은 없다(작업이 끝 상태가 되는 자리에서 autopipe 를 부르지 않는다 — 게시는 데이터 워커의 차례
+  `finish_runs` 와 가져오기 작업의 끝에서). 확인 · 가져오기 · 분석은 사람이 쓰는 함수 그대로다(`plan_doe` 는
+  `import_doe` 와 같은 `_doe_targets` 를 지난다, 결과의 숫자는 `study_analyze` 와 같은 `analyze`) — 한쪽만 고치면
+  「확인에서는 된다던 점이 빠지고」 화면과 자동 결과가 갈린다. **읽기 셋(`auto_check` · `auto_status` ·
+  `auto_result`)은 아무것도 쓰지 않는다**(계약 — 시험이 SQL 문장 · 줄 수 · 파일을 견준다). 바뀔 수 있는 결정은
+  `autopipe/policy.py` 한 곳, 설치마다 다른 값은 `AUTOPIPE_*`. 서비스 계정(`AUTOPIPE_SERVICE_EMAIL`)의 토큰은 어느
+  것이든 `autopipe:read` · `autopipe:submit` 만 받고(`delegation.clamped`) 세션은 막힌다(AUTH-109) — 새 창구를 그
+  계정에 열려면 이 둘 아래에 둔다.
 - **MCP 에 규칙을 두지 않는다**([ADR 0010](docs/adr/0010-해석용-MCP.md)) — 권한 · 범위 · 검증은 백엔드가
   하고 MCP 는 사용자의 토큰을 넘길 뿐이다. 해석 종류 · 칸은 `recipes` 스키마, 결과는
   `/simulations/{id}/values`(서버가 단위를 맞춘다) — 레시피를 더해도 `mcp_server/` 는 그대로여야 한다.
@@ -600,7 +662,8 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   곧바로 되살린다(신호를 안 적는 옛 워커는 3시간 규칙).
 - **모의 실행기는 세 레시피 모두 진짜와 같은 모양을 낸다**(측정점 · 반력 · 곡선 · 변형률, 요소
   크기에 따라 움직이는 절점 수와 값). 추출기의 열쇠를 바꾸면 `executors/fake.py` 도 같이 바꾼다 —
-  어긋나면 fake 로 본 화면과 진짜로 본 화면이 갈린다.
+  어긋나면 fake 로 본 화면과 진짜로 본 화면이 갈린다. 다물체는 덱 · 추출이 진짜 것이고 풀이만
+  지어낸다(제자리 이력) — Exudyn 없이 API 시험이 네 단계를 끝까지 밟는다.
 - **모드 형상(VTP)의 배열 이름은 두 언어에 걸친 계약이다**(`displacement` · `magnitude`).
   PyVista 가 쓰고 vtk.js 가 읽는데, 한쪽이 바꾸면 화면은 **빈 상자**를 그리고 오류는 안 난다 —
   `frontend/src/shared/viewer/MeshViewer.test.ts` 가 진짜 산출물 한 장으로 그것을 지킨다.
@@ -621,14 +684,19 @@ cd backend
 .venv/bin/ruff format . --config pyproject.toml
 .venv/bin/ruff check . --config pyproject.toml
 .venv/bin/mypy
-.venv/bin/python -m pytest -n 8 -m "not opensolver and not ansys"   # 작업자마다 DB(<이름>_gwN_test)
+.venv/bin/python -m pytest -n 8 -m "not opensolver and not ansys and not multibody"  # 작업자마다 DB(<이름>_gwN_test)
 .venv/bin/python -m pytest -m "opensolver and not ansys"            # gmsh · CalculiX — 한 줄로
+.venv/bin/python -m pytest -m multibody                             # Exudyn — requirements-multibody.txt
 .venv/bin/python -m alembic check
 cd ../frontend && npm run build && npm test && npm run lint
 ```
 
 `alembic check` 가 여기 있는 이유: **시험은 모델로 표를 만들기 때문에** 마이그레이션이
 모델과 어긋난 것을 못 잡는다 — 그 어긋남은 배포하고 나서 500 으로 드러난다.
+
+**다물체 판정 시험은 Exudyn 이 없으면 건너뛴다**(`importorskip`) — 개발 venv 에
+`pip install -r requirements-multibody.txt` 를 해 두고, 끝줄의 글을 읽는다(「passed」 옆에 「skipped」 가
+있으면 안 돈 것이다). CI 는 판을 찍는 import 한 줄을 먼저 둬서 안 깔리면 거기서 빨개진다.
 
 테스트는 개발 `.env` 의 접속 정보에서 `<이름>_test` 를 파생해 쓴다.
 **개발 DB 를 건드리는 테스트는 쓰지 않는다.**

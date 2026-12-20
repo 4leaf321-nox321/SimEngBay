@@ -534,6 +534,77 @@ describe('새 해석 작업', () => {
     expect(screen.getByRole('button', { name: '실행' })).toBeEnabled()
   })
 
+  /** CompCore ③ 의 진자 — 전에는 모달로 펴서 「구속 없는 강체」 로 보였다(ADR 0017). */
+  const PENDULUM: ConditionsPreview = {
+    ...SHEAR,
+    recipe: 'multibody',
+    suggested_recipe: null,
+    conditions: {
+      ...SHEAR.conditions,
+      lines: [
+        { kind: 'joint', label: '조인트 「피벗」', detail: '회전 · 바닥 → 「막대」 · 좌표계 「피벗」', status: 'applied', why: '' },
+        { kind: 'driver', label: '구동 「모터」', detail: '각속도 10 rad/s', status: 'applied', why: '' },
+        { kind: 'history', label: '조인트 반력 「피벗」', detail: '힘 · 모멘트', status: 'applied', why: '' },
+      ],
+    },
+  }
+
+  it('다물체 동역학 점은 기구 줄을 보이고 Exudyn 으로 건다 — 메시 · 물성 · 구속 칸이 없다', async () => {
+    vi.mocked(simulationApi.previewConditions).mockResolvedValue(PENDULUM)
+    await open()
+    await userEvent.upload(screen.getByLabelText('CAD 점 파일 (pNNNN.json)'), point())
+    await waitFor(() => expect(screen.getByText('조인트')).toBeDefined())
+    expect(screen.getByText('구동')).toBeDefined()
+    expect(screen.getByText('이력')).toBeDefined()
+    // 해석 종류는 케이스가 정한다 — 고르는 칸이 없다. 솔버는 Exudyn 이 기본, Mechanical 대조도 고를 수 있다.
+    expect(screen.queryByLabelText('해석 종류')).toBeNull()
+    const solver = screen.getByLabelText('솔버') as HTMLSelectElement
+    expect(solver.value).toBe('exudyn')
+    expect((within(solver).getByRole('option', { name: /Mechanical 대조/ }) as HTMLOptionElement).disabled).toBe(false)
+    expect(screen.queryByLabelText('요소 크기 (mm)')).toBeNull()
+    expect(screen.queryByLabelText('풀 곳')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /CAD 가 보낸 조건 사용/ })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    await waitFor(() => expect(simulationApi.create).toHaveBeenCalled())
+    // 서버의 다물체 스펙은 모르는 칸(메시 · 구속 · 조건 출처)을 거절한다 — 싣지 않는다.
+    expect(vi.mocked(simulationApi.create).mock.calls[0][0].spec).toEqual({ recipe: 'multibody', solver: 'exudyn' })
+  })
+
+  it('다물체 동역학 점을 Mechanical 대조로 건다 — 솔버만 ansys 다(ADR 0017 의 M-5)', async () => {
+    vi.mocked(simulationApi.previewConditions).mockResolvedValue(PENDULUM)
+    await open()
+    await userEvent.upload(screen.getByLabelText('CAD 점 파일 (pNNNN.json)'), point())
+    await waitFor(() => expect(screen.getByText('조인트')).toBeDefined())
+    await userEvent.selectOptions(screen.getByLabelText('솔버'), 'ansys')
+    expect(screen.getByText(/Exudyn 과 대조합니다/)).toBeDefined()
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    await waitFor(() => expect(simulationApi.create).toHaveBeenCalled())
+    expect(vi.mocked(simulationApi.create).mock.calls[0][0].spec).toEqual({ recipe: 'multibody', solver: 'ansys' })
+  })
+
+  it('다물체 동역학 점에 막음 줄이 있으면 실행하지 않는다 — 조건이 곧 기구다', async () => {
+    vi.mocked(simulationApi.previewConditions).mockResolvedValue({
+      ...PENDULUM,
+      conditions: {
+        ...PENDULUM.conditions,
+        lines: [
+          ...PENDULUM.conditions.lines,
+          {
+            kind: 'force_element',
+            label: '스프링 「완충」',
+            detail: '',
+            status: 'refused',
+            why: '같은 이름의 힘 요소가 두 번 있습니다.',
+          },
+        ],
+      },
+    })
+    await open()
+    await userEvent.upload(screen.getByLabelText('CAD 점 파일 (pNNNN.json)'), point())
+    await waitFor(() => expect(screen.getByText(/다물체 동역학 조건입니다/)).toBeDefined())
+    expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
+  })
+
   it('점 파일이 없으면 실행하지 않는다 — 물성이 거기서 온다', async () => {
     await open()
     expect(screen.getByText(/CAD 점 파일이 있어야 실행합니다/)).toBeDefined()

@@ -1,0 +1,56 @@
+{
+  "run_ref": "6207255d-df33-4bd0-9400-b5736fec3670",
+  "subject": {
+    "refs": {
+      "compcore": "7598d944-b585-4162-8ed3-d828a9ac8ecb"
+    },
+    "project": "FAKE-TASK-001",
+    "revision": "dv1"
+  },
+  "profile": "two-body-thickness",
+  "app_version": "v0.38.2",
+  "verdict": "unknown",
+  "metrics": [
+    {
+      "name": "points_total",
+      "label": "설계점",
+      "unit": "개",
+      "value": 2
+    },
+    {
+      "name": "points_done",
+      "label": "만든 점",
+      "unit": "개",
+      "value": 2
+    },
+    {
+      "name": "points_failed",
+      "label": "실패한 점",
+      "unit": "개",
+      "value": 0
+    }
+  ],
+  "artifacts": [
+    {
+      "kind": "compcore_study",
+      "location": "6207255d-df33-4bd0-9400-b5736fec3670"
+    }
+  ],
+  "inputs": [
+    {
+      "kind": "compcore_work",
+      "ref": "7598d944-b585-4162-8ed3-d828a9ac8ecb@1",
+      "sha256": "0c58d9647fde9f94fd03b15f2c2846534f1f9ce90c47cb010e8f143fde812f5b"
+    },
+    {
+      "kind": "compcore_profile",
+      "ref": "two-body-thickness@1",
+      "sha256": "556f14862d3cb7f8ef653f5f6c06ab3ad94c6f80a1034afc67590cf120651359"
+    }
+  ],
+  "notes": [
+    "형상 생성 단계라 공학 합부를 판정하지 않는다",
+    "공유 폴더: 두바디_본딩_조립_·_two-body-thickness-6207255d"
+  ],
+  "finished_at": "2026-12-19T15:35:32Z"
+}

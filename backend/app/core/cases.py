@@ -30,6 +30,13 @@ v1 으로 **정확히 접히는** 사슬은 보기 안에서 지금의 v1 길로
 
 그 밖(볼트가 아닌 앞 정적 · 정적 셋 이상 · 케이스마다 다른 해석 설정)은 정적 다단이라 아직
 막는다.
+
+## 다물체 동역학(`multibody`, CompCore ③ · ADR 0017)
+
+다물체 케이스는 **혼자다** — 사슬에 들지 않고(앞 케이스도 뒤 케이스도 아니다), 한 조건에 다른
+종류의 케이스와 섞이지 않는다(CompCore ADR 0014 의 3 — 파트 거동의 기본값이 해석 종류마다
+다르다). 보기에는 케이스 칸에 더해 구동 · 바디 외력 · 이력(`MULTIBODY_KEYS`)도 올라오고, 그
+보기는 구조 조건 읽기가 아니라 `app/core/multibody/read.py` 가 읽는다.
 """
 
 from __future__ import annotations
@@ -40,8 +47,14 @@ from dataclasses import dataclass
 from typing import Any
 
 #: 케이스 칸 — 보기에서 맨 위로 올라온다. 나머지(단위 · 선택 그룹 · 재료 · 접촉 · 파트 설정 ·
-#: 메시 힌트 · 좌표계 · 곡선)는 공유다.
+#: 메시 힌트 · 좌표계 · 곡선 · 조인트 · 힘 요소)는 공유다.
 CASE_KEYS = ("analysis", "constraints", "loads", "initial")
+#: 다물체 동역학 — 케이스 하나가 작업 하나다(사슬에 들지 않는다).
+MULTIBODY = "multibody"
+#: 다물체 케이스에만 있는 케이스 칸(구동 · 바디 외력 · 이력 요청) — 다물체 보기에서만 위로
+#: 올린다. 구조 케이스의 보기는 그대로 둔다(CompCore 가 빈 목록으로 실어 보내도 덱이 한 글자도
+#: 안 바뀐다).
+MULTIBODY_KEYS = ("drivers", "body_loads", "histories")
 #: 앞 케이스가 될 수 있는 해석 — 끝 상태(변위 · 응력 · 접촉)를 남기는 것.
 LEADS = ("static",)
 #: 모드를 푸는 해석 — 앞 정적의 끝 상태를 선응력으로 받는다.
@@ -62,6 +75,17 @@ HISTORY_IN_CHAIN = (
 PLASTIC_EIGEN = (
     "소성 재료가 있는 정적 뒤의 모드 해석(선응력 모달 · 랜덤)은 아직 받지 않습니다. 섭동"
     " 단계의 강성이 두 솔버에서 갈릴 수 있습니다(모달 · 랜덤 혼자면 탄성으로 풉니다)."
+)
+
+#: 다물체 케이스의 자리(CompCore ADR 0014 의 3) — CompCore 가 저장에서 먼저 막지만 우리도
+#: 조용히 받지 않는다. 작업을 만들 때의 오류라 CompCore 문구 규칙(줄표 없음)을 따른다.
+MULTIBODY_CHAINED = (
+    "다물체 동역학 케이스는 사슬에 들지 않습니다. 앞 케이스 없이 적고, 뒤 케이스의 앞"
+    " 케이스로도 쓰지 않습니다."
+)
+MULTIBODY_MIXED = (
+    "다물체 동역학 케이스는 다른 종류의 해석 케이스와 한 조건에 섞지 않습니다. 파트 거동의"
+    " 기본값이 해석 종류마다 달라서입니다(다물체는 강체, 구조 해석은 변형체)."
 )
 
 #: 케이스 안의 선응력 칸 — v2 에서는 앞 케이스가 선응력을 말한다(CompCore 도 저장에서 막는다).
@@ -214,6 +238,12 @@ def problem(chain: Chain, payload: Any = None) -> str:
     """이 사슬을 작업으로 걸 수 없는 까닭(비면 걸 수 있다) — 받는 쪽 첫 판의 규칙. `payload`
     (점 파일)를 주면 공유 칸(재료)까지 본다 — 작업을 만드는 자리는 늘 준다."""
     where = f"케이스 「{chain.name}」"
+    if any(one.kind == MULTIBODY for one in chain.cases) and len(chain.cases) > 1:
+        return f"{where}: {MULTIBODY_CHAINED}"
+    if payload is not None:
+        kinds = {one.kind for one in read(payload)[0]}
+        if MULTIBODY in kinds and len(kinds) > 1:
+            return f"{where}: {MULTIBODY_MIXED}"
     if chain.leads:
         timed = next((one for one in chain.cases if _history(one)), None)
         if timed is not None:
@@ -362,7 +392,8 @@ def _fold(chain: Chain) -> dict[str, Any] | None:
     """사슬을 v1 케이스 칸으로 — 못 접으면 `None`(정적 다단)."""
     end = chain.end
     if not chain.leads:
-        return {key: copy.deepcopy(end.raw.get(key)) for key in CASE_KEYS if key in end.raw}
+        keys = CASE_KEYS + (MULTIBODY_KEYS if end.kind == MULTIBODY else ())
+        return {key: copy.deepcopy(end.raw.get(key)) for key in keys if key in end.raw}
     if len(chain.leads) > (1 if end.kind == "static" else 2):
         return None
     statics = list(chain.leads) + ([end] if end.kind == "static" else [])

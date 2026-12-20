@@ -52,6 +52,10 @@ SEMANTIC_CHECK_EVERY = 300.0
 #: 작업은 다른 작업이 기다리면 비켜 주므로(`misses.refresh`) 짧게 봐도 된다 — 새로 세 번을 넘긴
 #: 줄이 몇 분 안에 셈해진다.
 ALIAS_SUGGEST_CHECK_EVERY = 60.0
+#: 자동 파이프라인(ADR 0018)의 실행을 마무리하는 간격 — 작업이 다 끝난 실행을 게시한다(사용자
+#: 결정 D3). 엔진은 2분마다 상태를 묻고, 결과는 게시와 상관없이 읽힌다 — 1분이면 사람이
+#: 화면에서 기다리지 않는다.
+AUTOPIPE_FINISH_EVERY = 60.0
 #: 고아 첨부 정리는 기동 한 시간 뒤가 첫 차례 — 업데이트로 워커가 자주 다시 떠도 밀리지 않게,
 #: 그렇다고 기동하자마자 저장소 전체를 훑지는 않게.
 GC_FIRST_AFTER = 3600.0
@@ -213,6 +217,7 @@ class Worker:
             Step("review_schedule", "검토함 자동 확인", MAP_CHECK_EVERY),
             Step("semantic", "뜻으로 찾기 자동 계산", SEMANTIC_CHECK_EVERY),
             Step("alias_suggest", "별칭 후보 「이것 아닐까」 계산", ALIAS_SUGGEST_CHECK_EVERY),
+            Step("autopipe", "자동 실행 마무리(게시)", AUTOPIPE_FINISH_EVERY),
             Step("purge", "오래된 기록 정리", PURGE_EVERY),
         ]
         hours = get_settings().filestore_gc_hours
@@ -352,6 +357,17 @@ class Worker:
         with SessionLocal() as db:
             if misses.schedule(db):
                 log.info("별칭 후보 「이것 아닐까」 셈을 넣었습니다")
+
+    def _autopipe(self) -> None:
+        # 자동 파이프라인(ADR 0018) — 작업이 다 끝난 자동 실행의 끝난 작업을 게시하고 「끝남」
+        # 으로 적는다. 엔진의 읽기 도구(`auto_status` · `auto_result`)는 쓰지 않으므로 여기가
+        # 그 자리다.
+        from app.modules.autopipe import services as autopipe
+
+        with SessionLocal() as db:
+            finished = autopipe.finish_runs(db)
+        if finished:
+            log.info("자동 실행 %d개를 마무리했습니다(게시)", finished)
 
     def _purge(self) -> None:
         """오래된 것 정리 — **하나하나 제 세션으로.** 하나가 실패해도(작업 폴더의 권한 오류로

@@ -192,7 +192,7 @@ systemctl status <slug>-dataworker
 ```
 
 **워커가 살아 있는지는 화면에서 본다** — 관리 → 서버의 「워커 · 솔버」 카드(v0.3.0). 워커마다
-상태(기다림 · 작업 중 · 응답 없음) · 집는 솔버 · 깔린 도구(ccx · gmsh · Ansys) · 지금 하는 일,
+상태(기다림 · 작업 중 · 응답 없음) · 집는 솔버 · 깔린 도구(ccx · gmsh · Ansys · Exudyn 판) · 지금 하는 일,
 솔버마다 대기 · 실행 중 · 집을 워커 수, 그리고 Ansys 라이선스를 쥔 작업이 보인다. **기다리는
 작업이 있는데 그 솔버를 집는 워커가 없으면 맨 위에 빨갛게** 적힌다. 워커는 15초마다 신호를
 적고, 2분 끊기면 「응답 없음」 이 되며 그 워커가 잡고 있던 작업은 다른 워커가 곧바로 되살린다
@@ -200,20 +200,26 @@ systemctl status <slug>-dataworker
 
 ### 솔버를 갈라 띄우기 — CalculiX 로 설계점을 동시에 풀려면
 
-**Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 한다.** CalculiX(오픈소스)는 라이선스가
-없어 코어 수만큼 띄울 수 있다. 섞어 띄우면 CalculiX 를 늘리려다 **Ansys 작업이 라이선스 오류로
-실패한다** — 그래서 워커마다 집을 솔버를 정한다:
+**Ansys 는 노드락 라이선스가 하나라 워커도 하나여야 한다.** CalculiX(오픈소스)와 Exudyn(다물체
+동역학, 오픈소스)은 라이선스가 없어 코어 수만큼 띄울 수 있다. 섞어 띄우면 CalculiX 를 늘리려다
+**Ansys 작업이 라이선스 오류로 실패한다** — 그래서 워커마다 집을 솔버를 정한다:
 
 ```bash
 cd ~/apps/<slug>
 echo SIMULATION_SOLVERS=ansys    > worker-1.env     # 하나만
-for i in 2 3 4; do echo SIMULATION_SOLVERS=calculix > worker-$i.env; done
+for i in 2 3 4; do echo SIMULATION_SOLVERS=calculix,exudyn > worker-$i.env; done
 sudo systemctl restart '<slug>-worker@*'
-journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix」 가 찍힌다
+journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix,exudyn」 이 찍힌다
 ```
 
 파일이 없는 워커는 **전부** 집는다(설정을 안 건드린 설치는 그대로 돈다). 워커 수 자체는
 `WORKER_COUNT` 로 정한다(한 번 주면 기억한다).
+
+**다물체 동역학(Exudyn)을 받는 판으로 올렸다면 `calculix` 만 적힌 `worker-N.env` 에 `,exudyn` 을
+더한다** — `deploy.sh` 는 이 파일을 쓰지 않는다(운영자의 파일이다). 안 더하면 다물체 작업이 대기에
+남고 「워커 · 솔버」 카드가 「집을 워커가 없다」 고 빨갛게 적는다. Exudyn 은 이미지에 들어 있고
+(`requirements-multibody.txt` · 판 고정), 워커는 **그 판일 때만** 다물체를 집는다 — 카드의 「깔린
+도구」 에 Exudyn 판이 보인다.
 
 **여러 사람이 함께 쓰면 워커 수가 곧 동시에 도는 해석 수다.** 기본 `WORKER_COUNT=1` 이면 모든
 해석이 한 줄로 선다. 줄은 **사람마다 번갈아** 선다(ADR 0011 — 같은 솔버 안에서 도는 작업이 적은
@@ -229,7 +235,7 @@ journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix」 가 찍힌다
 sudo APP_SLUG=<slug> WORKER_COUNT=6 ./deploy.sh update     # 끝에 「권장 워커 수 N 개 이하」 가 찍힌다
 cd ~/apps/<slug>
 echo SIMULATION_SOLVERS=ansys > worker-1.env
-for i in 2 3 4 5 6; do echo SIMULATION_SOLVERS=calculix > worker-$i.env; done
+for i in 2 3 4 5 6; do echo SIMULATION_SOLVERS=calculix,exudyn > worker-$i.env; done
 sudo systemctl restart '<slug>-worker@*'
 ```
 
@@ -902,3 +908,25 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST \
 | 포털의 Claude 가 「… (SSO 401: …)」 | 게이트웨이의 비밀과 `HEAX_SSO_SECRET` 이 다르다 — 포털 담당과 맞춘다 |
 | 포털의 Claude 에 이 설치의 도구가 없다 | 게이트웨이가 MCP 에 못 닿는다 — `MCP_HOST` 가 127.0.0.1 · 방화벽 `:<MCP 포트>` · `MCP_ALLOWED_HOSTS` 에 게이트웨이가 부르는 주소(포트까지)가 없다(421) |
 | 위임 토큰이 「내 정보」 에 「HWAX 게이트웨이(gateway)」 로 보인다 | 정상 — 게이트웨이가 다시 받으면 지난 것은 회수된다. 폐기해도 게이트웨이가 다시 받는다 — 사람을 끊는 것은 계정 정지 |
+
+### 9.3 자동 파이프라인 — 켤 때만
+
+포털의 자동 파이프라인 엔진이 `auto_*` 도구 다섯으로 「CompCore 형상 DOE → 이 설치의 해석 → 판정」 을 사람이 묻지 않고
+잇는다. 엔진은 **게이트웨이 서비스 계정**으로 부르고, 그 계정이 건 해석은 실행이 끝나면 저절로 게시된다. 결정과
+까닭은 `docs/adr/0018-자동-파이프라인-연결.md`. 안 켜면 아무 일도 없다 — 엔진은 이 단계를 `blocked` 로 세운다.
+
+1. 포털 담당에게서 게이트웨이 서비스 계정의 **이메일**을 받는다(요청서 5-5).
+2. 그 이메일로 계정을 만들어 **승인**한다 — 시스템 관리자로 두지 않는다. 그 계정은 화면으로 못 들어오고(AUTH-109),
+   토큰은 어느 것이든 자동 파이프라인 범위만 받는다.
+3. 부서 「자동 파이프라인」 을 slug `autopipe` 로 만들고 그 계정을 구성원으로 넣는다(앱이 저절로 만들지 않는다).
+4. `.env` 에 `AUTOPIPE_SERVICE_EMAIL=<그 이메일>`(부서 slug 를 달리 했으면 `AUTOPIPE_WORKSPACE_SLUG` 도) → `sudo ./deploy.sh
+   restart`. 위임 비밀(`HEAX_SSO_SECRET`)이 있어야 한다(9.1). CompCore 의 `AUTO_SERVICE_EMAIL` 과 **같은 이메일**이다 —
+   엔진은 두 앱을 같은 게이트웨이 서비스 계정으로 부른다.
+5. 시스템 관리자가 자동 profile(해석 스펙 + 판정 기준 + 출처)을 만들고 켠다 — 화면은 관리 › 자동 파이프라인(창구는
+   `POST /api/autopipe/profiles` · `POST /api/autopipe/profiles/<slug>/enable`). 새 profile 은 꺼진 채로 생긴다.
+6. 같은 화면의 준비 상태가 「준비됨」 인지 본다(`GET /api/autopipe/setup` 이 `service_identity: true` 와 빈 `problems`) —
+   아니면 화면의 「빠진 것」 이 무엇이 빠졌는지 말한다.
+7. 포털 담당에게 이 설치의 도구 다섯(`auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result`)을
+   자동 파이프라인에 등록해 달라고 한다(요청서 5-5).
+
+끄려면 profile 을 끈다(새 제출만 막힌다). 통째로 끄려면 `AUTOPIPE_SERVICE_EMAIL` 을 비우고 restart.

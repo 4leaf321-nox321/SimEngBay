@@ -123,7 +123,9 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
             # objects:write) 그 토큰이 바뀔 때까지(하루 · 게이트웨이 캐시 12시간) 새 쓰기가
             # 403 이었다 — 403 이면 게이트웨이가 다시 받지도 않는다. 확장을 끄면 곧바로
             # 줄어든다. 사람이 만든 토큰은 저장한 범위 그대로다(사람이 고른 것이다).
-            granted = delegation.granted_scopes(db)
+            granted = delegation.granted_scopes(db, user)
+        # **자동 파이프라인의 서비스 계정은 어느 토큰이든 그 범위만**(ADR 0018, 규격 3.5).
+        granted = delegation.clamped(user, granted)
         _enforce_token_scope(request, granted, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
@@ -142,6 +144,14 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if signed_in is None:
         raise Forbidden(code("AUTH", 2), "삭제된 계정입니다. 관리자에게 문의하세요.")
     services.ensure_can_sign_in(signed_in)
+    if delegation.is_service_account(signed_in):
+        # **자동 파이프라인의 서비스 계정은 화면(세션)으로 쓰지 않는다**(ADR 0018) — 세션에는
+        # 범위가 없어 자동 도구의 범위 밖(이 설치의 모든 읽기 · 쓰기)까지 열린다.
+        raise Forbidden(
+            code("AUTH", 109),
+            "자동 파이프라인의 서비스 계정은 화면으로 쓰지 않습니다 — 게이트웨이 위임 "
+            "토큰으로만 씁니다.",
+        )
     if payload.get("sep", 0) != signed_in.session_epoch:
         # **끊은 뒤에 쓰인 옛 로그인**(비밀번호 변경 · 초기화 · 정지 전에 받은 토큰)이다 —
         # 만료와 같은 말로 답한다(다시 로그인하면 된다).

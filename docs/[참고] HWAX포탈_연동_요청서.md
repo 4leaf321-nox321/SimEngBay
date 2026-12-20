@@ -30,6 +30,7 @@
 | 3 | `routes.local.env` 의 `{{ID}}=http://<A 주소>:{{APP_PORT}}/` · `{{ID}}-mcp=http://<A 주소>:{{MCP_PORT}}/` · `loc_extras()` 에 `{{ID}}` |
 | 4 | `systems.yaml` 타일(jwt-handoff) · 포털 JWKS 주소를 우리에게 |
 | 5 | 게이트웨이 MCP 백엔드 `{{ID}}` + 사람별 위임 `PER_USER_SSO_APPS` 의 `{{ID}}:{{PREFIX}}` |
+| 5-5 | (자동 파이프라인을 켤 때만) 게이트웨이 서비스 계정의 이메일을 우리에게 · `service_tools.local.json` 에 우리 `auto_*` 다섯 |
 | 6 | `access.local.yaml` 의 플랫폼 `{{ID}}` |
 | 7 | 우리 위험 도구를 게이트웨이 `_INVOKE_DENY_EXACT` 에(한 번) |
 | 7-1 | 결과 화면(MCP Apps 패널) — **요청 없음**, 포털 패널 호스트가 그대로 띄운다(알림) |
@@ -168,9 +169,21 @@ PER_USER_SSO_APPS="… {{ID}}:{{PREFIX}}"                       # 이미 있는 
 ### 5-4. 도구 이름
 
 우리 MCP 는 해석 도구(`get_guide` · `recipe_schema` · `folder_find` · `folder_preview` · `jobs_create` · `job_get` · `job_result` ·
-`study_get` … 30개)와 온톨로지 도구(Standard Platform 과 같은 이름 — `ontology_schema` · `objects_list` · `task_apply` … 119개)를
+`study_get` … 35개)와 온톨로지 도구(Standard Platform 과 같은 이름 — `ontology_schema` · `objects_list` · `task_apply` … 119개)를
 낸다. 다른 앱과 겹치는 이름(`whoami` · `get_guide` · `jobs_list` · 온톨로지 도구 전부 …)은 게이트웨이 규칙대로 `{{ID}}_<도구>` 로 노출된다.
 `{{ID}}_<도구>` 별칭으로는 늘 부를 수 있다. 우리 쪽에서 할 것은 없다.
+
+### 5-5. 자동 파이프라인(서비스 신원) — 켤 때만
+
+자동 파이프라인 도구 다섯(`auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result`, 계약
+`docs/auto-pipeline/contract.md`)은 포털 엔진이 **게이트웨이 서비스 계정**으로 부른다
+(우리 ADR 0018). 켜려면 둘이 필요하다.
+
+- 게이트웨이 서비스 계정의 **이메일**을 우리에게 — 우리는 그 이메일로 계정을 미리 만들어 승인하고 전용 부서에
+  넣는다(처음 보는 사람을 만들지 않는 규칙은 같다). 그 이메일로 온 위임 토큰은 자동 파이프라인 범위만 받는다.
+- 박스 파일 `service_tools.local.json` 의 `jobs.auto-pipeline.tools` 에 우리 다섯을 `"{{ID}}:auto_profiles"` 꼴로.
+
+둘 전에는 `auto_profiles` 가 `service_identity: false` 를 답한다 — 엔진은 우리 단계를 `blocked` 로 세운다.
 
 ## 6. 권한 표 — `backend/config/access.local.yaml`(박스 파일)
 
@@ -300,7 +313,7 @@ curl -s http://127.0.0.1:9110/tools-map | python3 -c 'import json,sys; print(sum
                                                                        # 20 — 우리 도구가 보인다
 ```
 
-- [ ] ① 위 숫자 — 화면 200 · health · 콜백 **303** · 게이트웨이 백엔드 True · 도구 149(해석 30 + 온톨로지 119)
+- [ ] ① 위 숫자 — 화면 200 · health · 콜백 **303** · 게이트웨이 백엔드 True · 도구 154(해석 35 + 온톨로지 119)
 - [ ] ② 9-2 — 점검 204, 승인된 사람으로 200 + `access_token`
 - [ ] ③ 포털 타일 「{{NAME}}」 을 누르면 로그인된 첫 화면(`/{{ID}}/`). 처음 보는 사람은 우리 로그인 화면에 「가입 승인을 기다립니다」
 - [ ] ④ Claude 를 포털 `/mcp-gw/mcp` 로 붙여 `{{ID}}_whoami`(또는 `whoami`)가 **그 사람**을 말한다 — 게이트웨이 감사에 `mode=as-user-pat`

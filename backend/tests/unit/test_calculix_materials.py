@@ -21,7 +21,7 @@ import pytest
 from app.core import units
 from app.core.bodies import BodyRecord
 from app.core.calculix.build import _materials
-from app.core.spec import parse_spec
+from app.core.spec import ModalSpec
 from app.core.stages import StageFailure
 
 TWO_BODIES = (
@@ -32,7 +32,8 @@ TWO_BODIES = (
     / "points"
     / "p0001.json"
 )
-SPEC = parse_spec({"recipe": "modal", "solver": "calculix"})
+# 레시피를 아는 모델로 읽는다 — `_materials` 는 구조 해석 스펙만 받는다(다물체는 물성이 없다).
+SPEC = ModalSpec.model_validate({"recipe": "modal", "solver": "calculix"})
 
 
 def _payload() -> dict[str, Any]:
@@ -89,7 +90,7 @@ def test_CAD_도_스펙도_물성이_없으면_멈춘다() -> None:
 
 
 def test_스펙_물성은_솔리드_전부에_붙고_이름은_짝지은_것을_쓴다() -> None:
-    spec = parse_spec(
+    spec = ModalSpec.model_validate(
         {
             "recipe": "modal",
             "solver": "calculix",

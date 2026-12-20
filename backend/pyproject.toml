@@ -1,6 +1,6 @@
 [project]
 name = "simengbay-backend"
-version = "0.41.1"
+version = "0.43.0"
 requires-python = ">=3.12,<3.13"
 
 # 의존성 정본은 requirements.txt 다. 폐쇄망 배포가 `pip wheel -r requirements.txt`
@@ -71,6 +71,14 @@ ignore_missing_imports = true
 module = ["ansys.*", "numpy.*", "pyvista.*"]
 ignore_missing_imports = true
 
+# 다물체 동역학(ADR 0017)의 Exudyn — 워커에만 깔고(requirements-multibody.txt) 타입 표시가 없다.
+# 부르는 자리는 `app/core/multibody/exudyn_adapter.py` 하나다(구조 시험이 지킨다). CI 의 mypy 는
+# 그것을 깔기 전에 돈다 — 깔렸든 안 깔렸든 같은 답이어야 한다.
+[[tool.mypy.overrides]]
+module = ["exudyn", "exudyn.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
 # scipy 는 타입 표시(`py.typed`)가 없다(SP 와 같다). 부르는 자리가 `metrics/recipes/_numeric.py` 와
 # `graph/calcengine.py` 다(구조 시험이 지킨다).
 [[tool.mypy.overrides]]
@@ -92,4 +100,5 @@ addopts = "-q -m 'not ansys'"
 markers = [
   "ansys: 진짜 Ansys 가 있어야 도는 시험(실행기 · 라이선스)",
   "opensolver: gmsh · CalculiX 가 있어야 도는 시험(라이선스 없음 — CI 에서 돌 수 있다)",
+  "multibody: Exudyn(requirements-multibody.txt)이 있어야 도는 다물체 동역학 시험(ADR 0017)",
 ]

@@ -27,7 +27,7 @@ import { ChosenActions } from '@/modules/simulations/ChosenActions'
 import { shownOutcome, shownValue } from '@/modules/simulations/format'
 import { RECIPE_LABELS, SOLVER_LABELS, SOLVE_ON_LABELS, shownDuration } from '@/modules/simulations/labels'
 import { NewSimulationDialog } from '@/modules/simulations/NewSimulationDialog'
-import { PublishedBadge } from '@/modules/simulations/Publishing'
+import { AutoRunBadge, PublishedBadge } from '@/modules/simulations/Publishing'
 import { ScopeTabs, workScope } from '@/modules/simulations/SimulationsLayout'
 import { StudyOntology } from '@/modules/simulations/StudyOntology'
 import { workspaceApi } from '@/modules/workspaces/api'
@@ -439,6 +439,7 @@ function JobCells({ item, space }: { item: Item; space: Space }) {
         <RowFolder space={space} folder={one.folder ?? ''} />
         <p className="text-muted-foreground text-xs">
           {one.published_at && <PublishedBadge className="mr-1" />}
+          {one.auto_run_id && <AutoRunBadge className="mr-1" />}
           {SOURCE_LABELS[one.source_kind] && (
             <span className="bg-muted mr-1 rounded px-1">{SOURCE_LABELS[one.source_kind]}</span>
           )}
@@ -574,6 +575,7 @@ function DoePoints({ studyId }: { studyId: string }) {
             <Link to={`/simulations/${point.simulation_id}`} className="font-mono text-sm hover:underline">
               p{String(point.number).padStart(4, '0')}
             </Link>{' '}
+            {point.auto_run_id && <AutoRunBadge className="mr-1" />}
             <span className="text-muted-foreground text-xs">
               {Object.entries(point.params)
                 .map(([name, value]) => `${name} ${value}`)

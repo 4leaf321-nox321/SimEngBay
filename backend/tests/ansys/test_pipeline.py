@@ -226,6 +226,54 @@ def test_DOE_점_파일_한_장으로_구속까지_간다(workdir: Path) -> None
     assert 1530 < result["modes"][0]["frequency_hz"] < 1555
 
 
+#: 여러 번 돌린 좌표계 둘 — **회전이 하나뿐이면 넣는 차례와 상관없이 맞아서** 예전 시험이
+#: 놓쳤다. 「두 번」 은 Z 가 전역 +X 인 [90°, 0, 90°](X → Y → Z 로 넣으면 Z 가 -Y 로 섰다),
+#: 「세 번」 은 롤 45° · 피치 -19.47° · 요 45° 다.
+TURNED_FRAMES = [
+    {
+        "name": "두 번 돌린 계",
+        "source": "시험",
+        "origin": [10.0, 20.0, 5.0],
+        "x": [0.0, 1.0, 0.0],
+        "y": [0.0, 0.0, 1.0],
+        "z": [1.0, 0.0, 0.0],
+    },
+    {
+        "name": "세 번 돌린 계",
+        "source": "시험",
+        "origin": [0.0, 0.0, 0.0],
+        "x": [2 / 3, 2 / 3, 1 / 3],
+        "y": [-2 / 3, 1 / 3, 2 / 3],
+        "z": [1 / 3, -2 / 3, 2 / 3],
+    },
+]
+
+
+def test_여러_번_돌린_좌표계가_원래_축으로_선다(workdir: Path) -> None:
+    """**Mechanical 의 회전 변환은 움직이는 축으로 쌓인다** — v0.41.1 까지는 고정축 각을
+    X → Y → Z 차례로 넣어 회전이 둘 이상인 좌표계(볼트 예압 · 좌표계 성분 구속)가 딴 축으로
+    섰다. 이제 Z → Y → X 로 넣고 **세운 뒤 축을 되읽는다**(`_check_axes`) — 축이 어긋나면
+    모델링이 `internal` 로 멈추므로, 모델링이 지나가면 진짜 Mechanical 에서 축이 맞게 선
+    것이다. 흉내 낸 시험은 `tests/unit/test_mechanical_frames.py`.
+    """
+    shutil.copy(SHARED_DOE / "shapes" / "8f3a1c92.step", workdir / "input.step")
+    point = json.loads((SHARED_DOE / "points" / "p0001.json").read_text(encoding="utf-8"))
+    point["coordinate_systems"] = TURNED_FRAMES
+    (workdir / "topology.json").write_text(
+        json.dumps(point, ensure_ascii=False), encoding="utf-8"
+    )
+    spec = dict(SPEC)
+    spec["constraints"] = [{"region": "bolt_holes", "kind": "fixed"}]
+    parse_spec(spec)
+    (workdir / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+
+    runner = _executor()
+    runner.run(StageContext(stage="fetching", spec=spec, workdir=workdir))
+    result = runner.run(StageContext(stage="modeling", spec=spec, workdir=workdir))
+
+    assert result.summary["conditions_from"] == "cad"
+
+
 @pytest.mark.parametrize(
     ("number", "material", "modulus_gpa", "density", "mass_kg"),
     [

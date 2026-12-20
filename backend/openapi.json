@@ -22993,7 +22993,7 @@
           "simulations"
         ],
         "summary": "Capabilities",
-        "description": "**능력표** — 솔버마다 CompCore 조건에서 무엇을 받나(해석별 구속 · 하중 · 접촉 ·\n초기조건 · 읽는 해석 설정 칸 · 재료 모델). CompCore 가 관리 화면에서 불러 복사본을 두고\n케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼 신원을 본다(PAT 읽기 범위로\n된다).",
+        "description": "**능력표** — 솔버마다 CompCore 조건에서 무엇을 받나(해석별 구속 · 하중 · 접촉 ·\n초기조건 · 읽는 해석 설정 칸 · 재료 모델, 다물체는 조인트 · 구동 · 이력 …). CompCore 가\n관리 화면에서 불러 복사본을 두고 케이스의 대상 솔버로 거른다. 비밀은 없지만 다른 경로처럼\n신원을 본다(PAT 읽기 범위로 된다).",
         "operationId": "capabilities_api_simulations_capabilities_get",
         "parameters": [
           {
@@ -23009,10 +23009,10 @@
                   "type": "null"
                 }
               ],
-              "description": "calculix · ansys — 비우면 둘 다",
+              "description": "calculix · ansys · exudyn — 비우면 전부",
               "title": "Solver"
             },
-            "description": "calculix · ansys — 비우면 둘 다"
+            "description": "calculix · ansys · exudyn — 비우면 전부"
           }
         ],
         "responses": {
@@ -25468,6 +25468,419 @@
           }
         }
       }
+    },
+    "/api/autopipe/catalog": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Profiles",
+        "description": "`auto_profiles` — 켠 profile 과 서비스 신원을 받을 수 있나.",
+        "operationId": "auto_profiles_api_autopipe_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCatalogOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/check": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Check",
+        "description": "`auto_check` — **읽기다**(POST 는 봉투를 싣느라). DB · 큐 · 파일을 바꾸지 않는다.",
+        "operationId": "auto_check_api_autopipe_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/runs": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Submit",
+        "description": "`auto_submit` — 새로 내도 같은 키로 다시 와도 200(`created` 가 가른다).",
+        "operationId": "auto_submit_api_autopipe_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoSubmitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoSubmitOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/runs/{run_ref}/status": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Status",
+        "operationId": "auto_status_api_autopipe_runs__run_ref__status_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoStatusOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/runs/{run_ref}/result": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Result",
+        "description": "`auto_result` — `done` 이 아니면 409(`not_done`).",
+        "operationId": "auto_result_api_autopipe_runs__run_ref__result_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResultOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/setup": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Autopipe Setup",
+        "description": "서비스 신원을 받을 수 있나 — 빠진 것(계정 · 부서 · 구성원 · 위임)을 말한다.",
+        "operationId": "autopipe_setup_api_autopipe_setup_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoSetupOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/profiles": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "List Profiles",
+        "operationId": "list_profiles_api_autopipe_profiles_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AutoProfileOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Profiles Api Autopipe Profiles Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Create Profile",
+        "operationId": "create_profile_api_autopipe_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfileIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/profiles/{slug}": {
+      "patch": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Update Profile",
+        "operationId": "update_profile_api_autopipe_profiles__slug__patch",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfilePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/profiles/{slug}/enable": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Enable Profile",
+        "operationId": "enable_profile_api_autopipe_profiles__slug__enable_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/profiles/{slug}/disable": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Disable Profile",
+        "operationId": "disable_profile_api_autopipe_profiles__slug__disable_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -26920,6 +27333,116 @@
             "type": "array",
             "title": "Initial"
           },
+          "joints": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joints",
+            "description": "받는 조인트 종류(다물체만)"
+          },
+          "force_elements": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Force Elements",
+            "description": "받는 힘 요소 종류(다물체만)"
+          },
+          "drivers": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drivers",
+            "description": "받는 구동 종류 — 구동 줄의 `kind`(다물체만)"
+          },
+          "body_loads": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Loads",
+            "description": "받는 바디 외력 종류(다물체만)"
+          },
+          "histories": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CapabilityNote"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Histories",
+            "description": "받는 시간 이력 종류(다물체만)"
+          },
           "fields": {
             "additionalProperties": {
               "items": {
@@ -26956,7 +27479,7 @@
           "materials"
         ],
         "title": "AnalysisCapabilitiesOut",
-        "description": "해석 하나에서 받는 것 — 묶음마다 종류(CompCore 의 `type` 이름), 읽는 해석 설정 칸, 재료\n모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다."
+        "description": "해석 하나에서 받는 것 — 묶음마다 종류(CompCore 의 `type` 이름), 읽는 해석 설정 칸, 재료\n모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다.\n\n기구 다섯 묶음(`joints` · `force_elements` · `drivers` · `body_loads` · `histories`)은\n**다물체 동역학의 장에만** 싣는다(ADR 0017). 구조 해석의 장에서는 칸째 빠진다 — 빈 목록은\n「아무것도 받지 않음」 이고, 없으면 CompCore 가 거르지 않는다(경로가 설정되지 않은 칸을\n빼고 낸다)."
       },
       "AnalysisColumnOut": {
         "properties": {
@@ -27487,6 +28010,24 @@
           "created_at"
         ],
         "title": "ArtifactOut"
+      },
+      "ArtifactRefOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "location"
+        ],
+        "title": "ArtifactRefOut"
       },
       "AssocClusterOut": {
         "properties": {
@@ -28329,6 +28870,742 @@
           "created_at"
         ],
         "title": "AuditEntryOut"
+      },
+      "AutoCatalogOut": {
+        "properties": {
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AutoProfileEntryOut"
+            },
+            "type": "array",
+            "title": "Profiles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_version",
+          "service_identity",
+          "profiles"
+        ],
+        "title": "AutoCatalogOut"
+      },
+      "AutoCheckIn": {
+        "properties": {
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "profile"
+        ],
+        "title": "AutoCheckIn"
+      },
+      "AutoCheckOut": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingOut"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "missing",
+          "inputs"
+        ],
+        "title": "AutoCheckOut"
+      },
+      "AutoMetricOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Value"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "limit_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Source"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "marginal",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "unit",
+          "value"
+        ],
+        "title": "AutoMetricOut"
+      },
+      "AutoProfileEntryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "inputs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "sync": {
+            "type": "boolean",
+            "title": "Sync",
+            "default": false
+          },
+          "criteria_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criteria Source"
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Outputs"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "version",
+          "inputs",
+          "outputs"
+        ],
+        "title": "AutoProfileEntryOut",
+        "description": "`auto_profiles` 의 profile 하나 — 계약의 칸 이름 그대로."
+      },
+      "AutoProfileIn": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "title": "Slug"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "criteria": {
+            "items": {
+              "$ref": "#/components/schemas/Criterion"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Criteria"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Objective"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slug",
+          "title",
+          "spec"
+        ],
+        "title": "AutoProfileIn",
+        "description": "profile 만들기 — 만들면 **꺼져 있다**(켜는 것은 따로, 사용자 결정 D5)."
+      },
+      "AutoProfileOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "current": {
+            "$ref": "#/components/schemas/AutoProfileVersionOut"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "title",
+          "enabled",
+          "version",
+          "cost",
+          "current",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AutoProfileOut",
+        "description": "관리 화면의 한 줄 — 지금 판의 내용까지."
+      },
+      "AutoProfilePatch": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          },
+          "criteria": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Criterion"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criteria"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Objective"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AutoProfilePatch",
+        "description": "profile 고치기 — 스펙 · 기준 · 목표가 바뀌면 **새 판**이 선다(제목 · 비용은 판을\n올리지 않는다). 준 칸만 바꾼다(`objective` 를 `null` 로 주면 목표를 지운다)."
+      },
+      "AutoProfileVersionOut": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "criteria": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Criteria"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "spec",
+          "criteria",
+          "objective",
+          "content_sha256",
+          "created_at"
+        ],
+        "title": "AutoProfileVersionOut"
+      },
+      "AutoResultOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "marginal",
+              "unknown"
+            ],
+            "title": "Verdict"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AutoMetricOut"
+            },
+            "type": "array",
+            "title": "Metrics"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRefOut"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "finished_at": {
+            "type": "string",
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "subject",
+          "profile",
+          "app_version",
+          "verdict",
+          "metrics",
+          "artifacts",
+          "inputs",
+          "notes",
+          "finished_at"
+        ],
+        "title": "AutoResultOut",
+        "description": "결과 봉투(계약 §2 `auto_result`) — 설계점 전체 표는 싣지 않는다(100만 자 상한)."
+      },
+      "AutoSetupOut": {
+        "properties": {
+          "service_email": {
+            "type": "string",
+            "title": "Service Email"
+          },
+          "workspace_slug": {
+            "type": "string",
+            "title": "Workspace Slug"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Problems"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_email",
+          "workspace_slug",
+          "service_identity",
+          "problems"
+        ],
+        "title": "AutoSetupOut",
+        "description": "시스템 관리자가 보는 「자동 파이프라인을 받을 수 있나」 — 빠진 것을 말한다."
+      },
+      "AutoStatusOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "AutoStatusOut"
+      },
+      "AutoSubmitIn": {
+        "properties": {
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          },
+          "idem_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Idem Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "profile",
+          "idem_key"
+        ],
+        "title": "AutoSubmitIn"
+      },
+      "AutoSubmitOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "state",
+          "created"
+        ],
+        "title": "AutoSubmitOut"
       },
       "BLifeOut": {
         "properties": {
@@ -30026,7 +31303,7 @@
           "solver": {
             "type": "string",
             "title": "Solver",
-            "description": "작업 스펙의 `solver` 값 — calculix · ansys"
+            "description": "작업 스펙의 `solver` 값 — calculix · ansys · exudyn"
           },
           "version": {
             "anyOf": [
@@ -30038,7 +31315,7 @@
               }
             ],
             "title": "Version",
-            "description": "솔버 판(Ansys 「2025 R2」) — 모르면 비운다"
+            "description": "솔버 판(Ansys 「2025 R2」 · Exudyn 「1.14.6」) — 모르면 비운다"
           },
           "receiver_version": {
             "type": "string",
@@ -35781,6 +37058,60 @@
         ],
         "title": "CreateAccountRequest",
         "description": "관리자가 직접 계정을 만들 때. 승인 절차 없이 바로 활성이다."
+      },
+      "Criterion": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Column"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              ">=",
+              "<=",
+              ">",
+              "<",
+              "="
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 20,
+            "title": "Unit",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column",
+          "op",
+          "value",
+          "source"
+        ],
+        "title": "Criterion",
+        "description": "판정 기준 하나 — `<열> <비교> <값>`(예: `mode:1` ≥ 300 Hz, 출처 「제품 규격서 3.2」)."
       },
       "CutQuestionOut": {
         "properties": {
@@ -43269,6 +44600,29 @@
         ],
         "title": "InferOut"
       },
+      "InputOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "ref",
+          "sha256"
+        ],
+        "title": "InputOut"
+      },
       "InsightDismissIn": {
         "properties": {
           "dismissed": {
@@ -47754,6 +49108,37 @@
         "type": "object",
         "title": "MetricSpec"
       },
+      "MissingOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project_key",
+              "revision",
+              "input",
+              "human_input",
+              "infra",
+              "permission"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "why"
+        ],
+        "title": "MissingOut"
+      },
       "ModeTrackOut": {
         "properties": {
           "reference": {
@@ -50229,6 +51614,32 @@
           "label"
         ],
         "title": "ObjectTypeWriteRequest"
+      },
+      "Objective": {
+        "properties": {
+          "column": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Column"
+          },
+          "goal": {
+            "type": "string",
+            "enum": [
+              "min",
+              "max"
+            ],
+            "title": "Goal",
+            "default": "min"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "column"
+        ],
+        "title": "Objective",
+        "description": "만족하는 점 중 무엇이 가장 좋은가 — 예: `mass_kg` 최소."
       },
       "OntologyCheckOut": {
         "properties": {
@@ -62093,6 +63504,18 @@
             "type": "object",
             "title": "Source Meta"
           },
+          "auto_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Run Id"
+          },
           "solver": {
             "type": "string",
             "title": "Solver",
@@ -62352,6 +63775,18 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Source Meta"
+          },
+          "auto_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Run Id"
           },
           "solver": {
             "type": "string",
@@ -65006,6 +66441,18 @@
             "title": "Published",
             "default": false
           },
+          "auto_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Run Id"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe",
@@ -65180,6 +66627,69 @@
             },
             "type": "object",
             "title": "Relative Mm"
+          },
+          "joint_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Force N"
+          },
+          "joint_moment_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Moment Nmm"
+          },
+          "driver_torque_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Nmm"
+          },
+          "driver_torque_rms_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Rms Nmm"
+          },
+          "driver_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force N"
+          },
+          "driver_force_rms_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force Rms N"
+          },
+          "motion_displacement_mm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Displacement Mm"
+          },
+          "motion_velocity_mm_s": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Velocity Mm S"
+          },
+          "motion_acceleration_mm_s2": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Acceleration Mm S2"
           },
           "mode_mass": {
             "items": {
@@ -67143,6 +68653,69 @@
             },
             "type": "object",
             "title": "Probes Mm"
+          },
+          "joint_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Force N"
+          },
+          "joint_moment_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Joint Moment Nmm"
+          },
+          "driver_torque_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Nmm"
+          },
+          "driver_torque_rms_nmm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Torque Rms Nmm"
+          },
+          "driver_force_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force N"
+          },
+          "driver_force_rms_n": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Driver Force Rms N"
+          },
+          "motion_displacement_mm": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Displacement Mm"
+          },
+          "motion_velocity_mm_s": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Velocity Mm S"
+          },
+          "motion_acceleration_mm_s2": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Motion Acceleration Mm S2"
           }
         },
         "type": "object",

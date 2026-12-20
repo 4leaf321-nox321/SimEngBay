@@ -6,6 +6,9 @@
  *
  * 네이티브 `<select>` 다 — 고를 것이 둘이고, 시험이 `selectOptions` 로 바로 고를 수 있다.
  *
+ * **다물체 동역학은 고를 것이 다르다**(ADR 0017) — Exudyn 이 풀고(기본), Ansys Mechanical 은 같은
+ * 기구를 풀어 대조한다(M-5 — 라이선스 PC 의 Ansys 워커가 집는다).
+ *
  * ## 집을 워커가 없으면 말한다
  *
  * 그 솔버를 집는 살아 있는 워커가 없으면 작업은 **대기에서 영원히 안 움직이고**, 아무도 그
@@ -20,15 +23,17 @@ import { simulationApi } from '@/modules/simulations/api'
 import type { SolverAvailability } from '@/modules/simulations/api'
 import { Label } from '@/shared/components/ui/label'
 
-export type Solver = 'ansys' | 'calculix'
+export type Solver = 'ansys' | 'calculix' | 'exudyn'
 
 interface Props {
   id: string
   value: Solver
   onChange: (next: Solver) => void
+  /** 다물체 동역학의 점 — Exudyn 과 Mechanical 대조만 보인다. */
+  mechanism?: boolean
 }
 
-export function SolverSelect({ id, value, onChange }: Props) {
+export function SolverSelect({ id, value, onChange, mechanism = false }: Props) {
   const [known, setKnown] = useState<SolverAvailability[]>([])
 
   useEffect(() => {
@@ -57,13 +62,26 @@ export function SolverSelect({ id, value, onChange }: Props) {
         value={value}
         onChange={(event) => onChange(event.target.value as Solver)}
       >
-        <option value="calculix">CalculiX (기본 · 서버에서 바로)</option>
-        <option value="ansys">Ansys (라이선스 PC)</option>
+        {mechanism ? (
+          <>
+            <option value="exudyn">Exudyn (다물체 · 서버에서 바로)</option>
+            <option value="ansys">Ansys Mechanical 대조 (라이선스 PC)</option>
+          </>
+        ) : (
+          <>
+            <option value="calculix">CalculiX (기본 · 서버에서 바로)</option>
+            <option value="ansys">Ansys (라이선스 PC)</option>
+          </>
+        )}
       </select>
       <p className="text-muted-foreground text-xs">
-        {value === 'ansys'
-          ? '라이선스가 있는 PC 에서 실행합니다. 조건을 가장 많이 반영합니다.'
-          : '라이선스 없이 서버에서 바로 실행하고 여러 건을 동시에 처리합니다. 요소 크기가 필요하고, 반영하지 못하는 조건은 까닭과 함께 거절합니다.'}
+        {mechanism
+          ? value === 'ansys'
+            ? '같은 기구를 Ansys Mechanical(과도 구조 해석 · 강체 · 조인트)로 풀어 Exudyn 과 대조합니다. 라이선스가 있는 PC 에서 한 점에 몇 분씩 풉니다.'
+            : '오픈소스 다물체 해석기로 서버에서 바로 풉니다. 메시 · 물성 없이 CAD 가 보낸 질량 · 관성 · 조인트 · 구동으로 풉니다.'
+          : value === 'ansys'
+            ? '라이선스가 있는 PC 에서 실행합니다. 조건을 가장 많이 반영합니다.'
+            : '라이선스 없이 서버에서 바로 실행하고 여러 건을 동시에 처리합니다. 요소 크기가 필요하고, 반영하지 못하는 조건은 까닭과 함께 거절합니다.'}
       </p>
       {stranded && (
         <p className="text-xs text-amber-700 dark:text-amber-400">

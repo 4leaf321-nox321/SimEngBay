@@ -52,6 +52,10 @@ FailureCode = Literal[
     # 덱 · 결과가 STE 와 오가며 달라졌다 — 받은 덱의 sha256 이 보낸 것과 다르다(잡을 안 냈다) ·
     # 결과 파일이 STE 목록의 크기와 다르거나 덜 끝났다 · STE 가 푼 덱이 보낸 덱이 아니다.
     "ste_transfer",
+    # 다물체(ADR 0017) — 기구를 못 지었거나(좌표계 · 파트 짝, Exudyn 조립 오류) 풀이 중
+    # 조인트가 떨어졌다(구속 잔차, `multibody/checks.py`). 번호가 아니라 조인트 이름으로
+    # 말한다.
+    "mechanism_invalid",
     "internal",  # 코어의 버그 — 트레이스백이 로그에 있다
 ]
 
@@ -72,6 +76,10 @@ ArtifactKind = Literal[
     "mode_png",
     "mode_vtp",
     "log",
+    # 다물체(ADR 0017) — 솔버 중립 기구 덱(`mechanism.json`, `.inp` 의 자리)과
+    # 시간 이력(`histories.npz`).
+    "mechanism",
+    "histories",
 ]
 
 CONTENT_TYPES: dict[str, str] = {
@@ -88,6 +96,8 @@ CONTENT_TYPES: dict[str, str] = {
     "mode_png": "image/png",
     "mode_vtp": "application/octet-stream",
     "log": "text/plain",
+    "mechanism": "application/json",
+    "histories": "application/octet-stream",
 }
 
 

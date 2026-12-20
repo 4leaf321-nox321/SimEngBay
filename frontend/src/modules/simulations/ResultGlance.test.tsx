@@ -57,6 +57,47 @@ describe('한눈에 보기 줄', () => {
     expect(stats[2].value).toBe('2.0%')
   })
 
+  it('다물체는 자유도 · 일률 균형 · 가장 큰 구동 토크 · 가장 큰 조인트 반력', () => {
+    const zero = { x: [0, 0], y: [0, 0], z: [0, 0] }
+    const result = {
+      recipe: 'multibody',
+      units: { force: 'N', moment: 'N*mm' },
+      time: [0, 1],
+      histories: [
+        // 면 밖 성분(Fz)은 정해지지 않았다 — 크기에서 뺀다(스터디 비교 값과 같은 규칙).
+        { type: 'joint_reaction', joint: '크랭크 핀', force: { x: [3, 0], y: [4, 0], z: [99, 99] }, moment: zero, undetermined: ['force.z'] },
+        { type: 'joint_reaction', joint: '피스톤 핀', force: { x: [1, 0], y: [1, 0], z: [0, 0] }, moment: zero, undetermined: [] },
+        { type: 'driver_effort', driver: '모터', unit: 'N*mm', value: [3, -16.9], undetermined: false },
+      ],
+      checks: { dof: 0, redundant: 3, steps: 10, step_s: 0.1, power_balance_pct: 0.0114 },
+      warnings: [],
+    } as unknown as AnyResult
+    const stats = headline(SIM, result)
+    expect(stats.map((one) => one.label)).toEqual(['자유도', '일률 균형', '구동 토크 최대', '반력 최대'])
+    expect(stats[0]).toMatchObject({ value: '0', hint: '중복 구속 3' })
+    expect(stats[2]).toMatchObject({ value: '16.9 N·mm', hint: '모터' })
+    expect(stats[3]).toMatchObject({ value: '5 N', hint: '크랭크 핀' })
+  })
+
+  it('미끄럼 구동의 힘은 토크와 견주지 않는다 — 회전 구동이 없을 때만 구동 힘 최대', () => {
+    const zero = { x: [0, 0], y: [0, 0], z: [0, 0] }
+    const reaction = { type: 'joint_reaction', joint: '레일', force: zero, moment: zero, undetermined: [] }
+    const push = { type: 'driver_effort', driver: '밀기', unit: 'N', quantity: 'force', value: [0, 250] }
+    const turn = { type: 'driver_effort', driver: '돌림', unit: 'N*mm', quantity: 'torque', value: [0, -12] }
+    const glance = (histories: unknown[]) =>
+      headline(SIM, {
+        recipe: 'multibody',
+        units: { force: 'N', moment: 'N*mm' },
+        time: [0, 1],
+        histories,
+        checks: { dof: 0, redundant: 0, steps: 10, step_s: 0.1, power_balance_pct: 0.01 },
+        warnings: [],
+      } as unknown as AnyResult)
+    // 250 N 이 12 N·mm 보다 「크다」고 고르지 않는다 — 단위가 다르다.
+    expect(glance([reaction, push, turn])[2]).toMatchObject({ label: '구동 토크 최대', value: '12 N·mm', hint: '돌림' })
+    expect(glance([reaction, push])[2]).toMatchObject({ label: '구동 힘 최대', value: '250 N', hint: '밀기' })
+  })
+
   it('메시 수렴과 실측을 한 마디로', () => {
     expect(convergenceWord(null).text).toBe('점검 안 함')
     const levels = [{ status: 'done' }, { status: 'done' }]

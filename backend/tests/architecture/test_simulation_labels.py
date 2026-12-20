@@ -58,3 +58,18 @@ def test_상태와_단계와_실패코드에_화면_이름표가_있다() -> Non
         labels, "export const ARTIFACT_LABELS"
     )
     assert not missing_artifact, f"labels.ts 에 없는 산출물 종류: {sorted(missing_artifact)}"
+
+
+def test_거는_솔버와_해석_종류에_화면_이름표가_있다() -> None:
+    """솔버 · 해석 종류도 서버가 정본이다 — 다물체(Exudyn)를 더하고 화면을 안 고치면 작업
+    목록 · 상세 머리에 `exudyn` · `multibody` 가 날것으로 보인다."""
+    if not LABELS.exists():  # pragma: no cover - 백엔드만 받은 설치
+        return
+    from app.core.spec import RUNNABLE_RECIPES
+    from app.modules.simulations.services import SOLVERS
+
+    labels = LABELS.read_text(encoding="utf-8")
+    missing_solver = set(SOLVERS) - _keys(labels, "export const SOLVER_LABELS")
+    assert not missing_solver, f"labels.ts 에 없는 솔버: {sorted(missing_solver)}"
+    missing_recipe = set(RUNNABLE_RECIPES) - _keys(labels, "export const RECIPE_LABELS")
+    assert not missing_recipe, f"labels.ts 에 없는 해석 종류: {sorted(missing_recipe)}"

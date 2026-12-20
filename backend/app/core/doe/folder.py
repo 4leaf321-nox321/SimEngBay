@@ -108,6 +108,13 @@ class DoePoint:
     def usable(self) -> bool:
         return not self.skip_reason
 
+    @property
+    def cad_failed(self) -> bool:
+        """**CAD(CompCore)가 형상을 못 만든 점** — manifest 의 `status` 가 ok 가 아니다. 걸 수
+        없는 까닭의 첫째 갈래다(`_skip_reason`). 자동 파이프라인은 이 점을 해석 대상에서
+        뺀다(ADR 0018 — 만들 수 없는 형상은 채택할 수 없다)."""
+        return self.status not in ("ok", "")
+
 
 @dataclass
 class DoeFolder:
@@ -329,7 +336,7 @@ def _resolve(folder: Path, relative: str | None) -> Path | None:
 
 def _skip_reason(point: DoePoint, row: dict[str, str]) -> str:
     """걸 수 없는 이유 한 줄. **비어 있으면 걸 수 있다.**"""
-    if point.status not in ("ok", ""):
+    if point.cad_failed:
         return point.error or f"CAD 에서 실패한 점입니다({point.status})"
     if point.step is None:
         return f"형상 파일이 없습니다({row.get('step_file') or '표에 비어 있음'})"

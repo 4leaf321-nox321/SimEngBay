@@ -9,18 +9,25 @@
 
 windows-bridge 는 Ansys 가 Windows 쪽에 있다. WSL 의 워커가 그 자리를 단정할 수 없으므로
 「확인하지 않음」 으로 적는다 — 짐작해서 「없다」 고 적으면 멀쩡한 설치를 고장으로 읽는다.
+
+Exudyn(다물체, ADR 0017)은 **단계 자식이 쓸 파이썬**(이 워커의 파이썬)에서 `import exudyn` 을
+해 본 판이다 — 깔린 휠의 이름표(`importlib.metadata`)만 보면 공유 라이브러리(`libGL.so.1`)가
+없어 import 가 죽는 이미지를 「있다」 고 읽는다.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from app.core.calculix import tools
+from app.core.multibody.exudyn_adapter import CHILD_ENV
 from app.core.solve import mapdl
 from app.core.stages import StageFailure
 
@@ -54,7 +61,8 @@ def report(
     ansys_version: int,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """`{gmsh, ccx, ansys}` — 앞 둘은 경로나 `None`, Ansys 는 확인했는지와 그 까닭까지.
+    """`{gmsh, ccx, ansys, exudyn}` — 앞 둘은 경로나 `None`, Ansys 는 확인했는지와 그 까닭까지,
+    Exudyn 은 판이나 `None`.
 
     `environ` 은 **단계 자식이 볼 환경**이다(워커가 `.env` 의 `GMSH_BIN` · `CCX_BIN` 을 더해
     준다) — 그 자리로 찾아야 「깔렸다」 는 답이 단계에서도 맞는다."""
@@ -66,7 +74,26 @@ def report(
         "ccx_sha256": sha256_of(ccx) if ccx else None,
         "ccx_version": ccx_version(ccx) if ccx else None,
         "ansys": _ansys(executor, ansys_root, ansys_version),
+        "exudyn": exudyn_version(environ) if executor != "fake" else None,
     }
+
+
+def exudyn_version(environ: Mapping[str, str] | None = None) -> str | None:
+    """단계 자식이 쓸 파이썬에서 `import exudyn` 한 판 — 못 하면 `None`(없다). 워커가 기동할
+    때 한 번 잰다(0.2 초)."""
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", "import exudyn; print(exudyn.__version__)"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env={**(dict(environ) if environ is not None else os.environ), **CHILD_ENV},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = done.stdout.strip().splitlines()
+    return found[-1].strip() if done.returncode == 0 and found else None
 
 
 #: `ccx -v` 의 판 — 「This is Version 2.21」.

@@ -386,6 +386,50 @@ def test_SPARQL_사본_라이브러리는_싣기와_질의_프로세스에서만
     assert not web, "밤 작업 모듈을 부릅니다: " + ", ".join(web)
 
 
+def test_Exudyn_은_어댑터_한_곳에서_늦게_부른다() -> None:
+    """**exudyn 은 `core/multibody/exudyn_adapter.py` 에서만, 함수 안에서**(ADR 0017).
+
+    덱 · 이력 · 점검 · 추출은 솔버 중립이다 — 판을 올리거나 솔버를 바꿀 때 고칠 자리가 하나여야
+    한다. Exudyn 은 `requirements-multibody.txt` 에만 있어 없는 설치가 있고, 웹 · 워커가
+    어댑터의 상수(`PINNED` · `CHILD_ENV`)를 읽으므로 모듈 맨 위에서 부르면 그 설치에서 앱이
+    안 뜬다.
+    `import_module("exudyn…")` 도 import 로 센다(어댑터는 타입 표시 때문에 그 길로 부른다)."""
+    allowed = BACKEND / "app" / "core" / "multibody" / "exudyn_adapter.py"
+    assert allowed.is_file()
+    offenders: list[str] = []
+    for path in (BACKEND / "app").rglob("*.py"):
+        names = _imports(path)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            called = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            first = node.args[0]
+            if (
+                called == "import_module"
+                and isinstance(first, ast.Constant)
+                and isinstance(first.value, str)
+            ):
+                names.add(first.value)
+        offenders.extend(
+            f"{path.relative_to(BACKEND)} -> {name}"
+            for name in sorted(names)
+            if name.split(".")[0] == "exudyn" and path != allowed
+        )
+    for node in ast.parse(allowed.read_text(encoding="utf-8")).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            top = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            offenders.extend(
+                f"exudyn_adapter.py 맨 위에서 부름: {name}"
+                for name in top
+                if name.split(".")[0] == "exudyn"
+            )
+    assert not offenders, "exudyn 을 정한 자리 밖에서 부릅니다: " + ", ".join(offenders)
+
+
 def test_한_경로_함수에_메서드를_여럿_주지_않는다() -> None:
     """`api_route(…, methods=["GET", "POST"])` 는 메서드를 집합으로 들고 있어, 프로세스마다
     operationId 가 `_get` · `_post` 로 흔들린다 — openapi.json 최신성 검사가 CI 에서만

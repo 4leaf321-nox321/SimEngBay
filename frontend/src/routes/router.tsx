@@ -31,6 +31,7 @@ import { DEFAULT_WORKSPACE, pendingItems } from '@/shared/layout/navigation'
  */
 const AccountsAdminPage = lazy(() => import('@/modules/accounts/AccountsAdminPage'))
 const AuditPage = lazy(() => import('@/modules/audit/AuditPage'))
+const AutopipePage = lazy(() => import('@/modules/autopipe/AutopipePage'))
 const JobsPage = lazy(() => import('@/modules/jobs/JobsPage'))
 const MetricsPage = lazy(() => import('@/modules/metrics/MetricsPage'))
 const InsightsPage = lazy(() => import('@/modules/insights/InsightsPage'))
@@ -201,6 +202,8 @@ export const router = createBrowserRouter(
             { path: 'admin/slide-templates', element: <SlideTemplatesPage /> },
             { path: 'admin/slide-templates/:templateId', element: <SlideTemplateEditPage /> },
             { path: 'admin/server', element: <ServerPage /> },
+            // 바깥 엔진(HWAX 포털)이 해석을 맡기는 자리 — 준비 상태와 profile(ADR 0018).
+            { path: 'admin/autopipe', element: <AutopipePage /> },
             { path: 'admin/webhooks', element: <WebhooksPage /> },
             { path: 'admin/datasources', element: <DataSourcesPage /> },
 

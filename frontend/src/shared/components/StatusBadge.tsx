@@ -82,6 +82,23 @@ const DELEGATION: Record<string, { label: string; tone: Tone }> = {
   blocked: { label: '모두 거절', tone: 'bad' },
 }
 
+/**
+ * 자동 파이프라인의 서비스 신원(ADR 0018) — 관리 › 자동 파이프라인의 한 줄. **비활성은 나쁨이 아니다** —
+ * 서비스 계정 이메일(`AUTOPIPE_SERVICE_EMAIL`)을 비워 통째로 끈 설치의 정상이다. 이메일을 적었는데 준비가 안
+ * 됐으면 엔진의 호출이 전부 막힌다 — 멎은 것의 색.
+ */
+const AUTOPIPE: Record<string, { label: string; tone: Tone }> = {
+  off: { label: '비활성', tone: 'neutral' },
+  ready: { label: '준비됨', tone: 'good' },
+  blocked: { label: '준비 안 됨', tone: 'bad' },
+}
+
+/** 자동 profile — **활성인 것만 엔진이 본다**(사용자 결정 D5). 비활성은 나쁨이 아니다 — 생성하면 비활성이다. */
+const AUTO_PROFILE: Record<string, { label: string; tone: Tone }> = {
+  enabled: { label: '활성', tone: 'good' },
+  disabled: { label: '비활성', tone: 'neutral' },
+}
+
 /** 해석 작업. **도는 중은 주의가 아니라 중립이다** — 기다리면 되는 일에 색을 쓰면 실패의 색이 묻힌다. */
 const SIMULATION: Record<string, { label: string; tone: Tone }> = {
   queued: { label: '대기', tone: 'neutral' },
@@ -215,6 +232,8 @@ const SUBSCRIPTION: Record<string, { label: string; tone: Tone }> = {
 
 const TABLES = {
   account: ACCOUNT,
+  auto_profile: AUTO_PROFILE,
+  autopipe: AUTOPIPE,
   convergence: CONVERGENCE,
   delegation: DELEGATION,
   explode: EXPLODE,

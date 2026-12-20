@@ -51,10 +51,14 @@ function solversOf(row: WorkerRow): string {
     : row.solvers.map((one) => SOLVER_LABELS[one] ?? one).join(' · ')
 }
 
-/** 워커가 기동 때 찾은 도구 — 경로가 있으면 있다, 없으면 없다, Ansys 는 확인 못 한 까닭까지. */
+/**
+ * 워커가 기동 때 찾은 도구 — 경로가 있으면 있다, 없으면 없다, Ansys 는 확인 못 한 까닭까지.
+ * Exudyn 은 경로가 아니라 **판**이다(고정한 판이어야 다물체를 집는다) — 판을 그대로 보인다.
+ */
 function Tools({ tools }: { tools: Record<string, unknown> }) {
   const ansys = (tools.ansys ?? {}) as { path?: string | null; checked?: boolean; note?: string }
   const mark = (value: unknown) => (typeof value === 'string' && value ? '있음' : '없음')
+  const exudyn = typeof tools.exudyn === 'string' && tools.exudyn ? tools.exudyn : null
   return (
     <span className="text-xs">
       <span title={String(tools.ccx ?? '')}>ccx {mark(tools.ccx)}</span> ·{' '}
@@ -62,6 +66,8 @@ function Tools({ tools }: { tools: Record<string, unknown> }) {
       <span title={ansys.path ?? ansys.note ?? ''}>
         Ansys {ansys.path ? '있음' : ansys.checked ? '없음' : '확인 안 함'}
       </span>
+      {/* 옛 워커는 이 칸을 안 적는다 — 없으면 아무것도 안 보인다(「없음」 과 「모름」 을 섞지 않는다). */}
+      {'exudyn' in tools && <> · Exudyn {exudyn ?? '없음'}</>}
     </span>
   )
 }

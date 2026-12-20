@@ -17,7 +17,8 @@ import { simulationApi } from '@/modules/simulations/api'
 import type { Convergence, Measurement, Simulation, Stage } from '@/modules/simulations/api'
 import { rangeText, shownForce, shownMass, shownValue } from '@/modules/simulations/format'
 import { STAGE_LABELS, shownDuration } from '@/modules/simulations/labels'
-import { isHarmonic, isRandom, isStatic } from '@/modules/simulations/ResultPanel'
+import { effortIsForce, effortPeak, reactionPeak, shownUnit } from '@/modules/simulations/multibody'
+import { isHarmonic, isMultibody, isRandom, isStatic } from '@/modules/simulations/ResultPanel'
 import type { AnyResult } from '@/modules/simulations/ResultPanel'
 import { StatusBadge } from '@/shared/components/StatusBadge'
 
@@ -55,8 +56,56 @@ const DIRECTION_LABELS: Record<string, string> = {
 
 /** 해석 종류마다 대표 숫자 — 결과가 아직 없으면 요약에서. */
 export function headline(simulation: Simulation, result: AnyResult | null): Stat[] {
-  const nodes = result?.mesh?.nodes ?? summaryNumber(simulation, 'nodes')
   const mass = summaryNumber(simulation, 'mass_kg')
+  if (result && isMultibody(result)) {
+    // **다물체는 메시가 없다** — 풀이를 믿어도 되는지 가르는 둘(자유도 · 일률 균형), 그리고 이력의
+    // 대표 숫자 — 가장 큰 구동 토크 · 가장 큰 조인트 반력(스터디 비교 값과 같은 규칙, `multibody.ts`).
+    // 미끄럼 구동의 힘(N)은 토크(N·mm)와 견주지 않는다 — 회전 구동이 없을 때만 「구동 힘 최대」로 보인다.
+    const { dof, redundant, power_balance_pct: power } = result.checks
+    const efforts = result.histories.flatMap((one) =>
+      one.type === 'driver_effort'
+        ? [{ name: one.driver, size: effortPeak(one, redundant), unit: one.unit, force: effortIsForce(one) }]
+        : [],
+    )
+    const forces = result.histories.flatMap((one) =>
+      one.type === 'joint_reaction' ? [{ name: one.joint, size: reactionPeak(one, redundant, 'force') }] : [],
+    )
+    const largest = <T extends { size: number | null }>(rows: T[]): T | undefined =>
+      rows.filter((one) => one.size !== null).sort((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
+    const torque = largest(efforts.filter((one) => !one.force))
+    const push = largest(efforts.filter((one) => one.force))
+    const force = largest(forces)
+    return [
+      {
+        label: '자유도',
+        value: dof == null ? '—' : String(dof),
+        hint: redundant ? `중복 구속 ${redundant}` : undefined,
+      },
+      { label: '일률 균형', value: power == null ? '—' : `${power} %` },
+      ...(torque
+        ? [
+            {
+              label: '구동 토크 최대',
+              value: shownValue(torque.size, shownUnit(torque.unit ?? result.units.moment)),
+              hint: torque.name,
+            },
+          ]
+        : push
+          ? [
+              {
+                label: '구동 힘 최대',
+                value: shownValue(push.size, shownUnit(push.unit ?? result.units.force)),
+                hint: push.name,
+              },
+            ]
+          : []),
+      ...(force
+        ? [{ label: '반력 최대', value: shownForce(force.size, shownUnit(result.units.force)), hint: force.name }]
+        : []),
+      ...(mass !== null && mass > 0 ? [{ label: '질량', value: shownMass(mass) }] : []),
+    ].slice(0, 4)
+  }
+  const nodes = result?.mesh?.nodes ?? summaryNumber(simulation, 'nodes')
   const common: Stat[] = [
     ...(mass !== null && mass > 0 ? [{ label: '질량', value: shownMass(mass) }] : []),
     ...(nodes !== null ? [{ label: '절점', value: nodes.toLocaleString() }] : []),

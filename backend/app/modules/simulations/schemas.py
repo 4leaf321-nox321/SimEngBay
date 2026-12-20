@@ -54,6 +54,9 @@ class SimulationSummaryOut(BaseModel):
     source_ref: str
     source_meta: dict[str, Any]
     """DOE 면 스터디 · 점 번호 · 바꾼 변수. 비교 화면이 이것으로 묶는다."""
+    auto_run_id: uuid.UUID | None = None
+    """**자동 파이프라인이 건 작업**이면 그 실행 id(ADR 0018) — 화면이 「자동」 배지를 단다.
+    사람이 건 작업은 비어 있다. 자동 실행의 끝난 작업은 끝날 때 저절로 게시된다(D3)."""
     solver: str = "ansys"
     """스펙의 솔버 — 칸이 없는 옛 작업은 Ansys 다(`claim_next` 와 같다)."""
     solve_on: str = "local"
@@ -86,12 +89,15 @@ class ConditionLine(BaseModel):
     """CAD 가 보낸 조건 한 줄 — **반영하나 안 하나**를 화면이 그대로 읽는다."""
 
     kind: str
-    """`constraint` · `contact` · `load` · `mesh` · `body` · `frame` · `analysis`."""
+    """`constraint` · `contact` · `load` · `mesh` · `body` · `frame` · `analysis`, 다물체
+    동역학이면 `joint` · `driver` · `history` · `force_element` · `body_load` · `initial`
+    도."""
     label: str
     detail: str = ""
     status: Literal["applied", "skipped", "refused"] = "applied"
     why: str = ""
-    """넘기거나 막은 까닭 — 비어 있으면 반영한 것이다."""
+    """넘기거나 막은 까닭. 반영한 줄에 있으면 막지 않고 알리는 것이다(「주의 — …」, 다물체의
+    바닥과 안 이어진 파트 · 출발 충격)."""
 
 
 class ConditionsOut(BaseModel):
@@ -277,6 +283,26 @@ class ValuesOut(BaseModel):
     # --- 정적 · 조화
     probes_mm: dict[str, float] = Field(default_factory=dict)
     """측정점 → 값(mm). 정적은 변위 크기, 조화는 **그 자리 곡선의 봉우리** 진폭."""
+    # --- 다물체 동역학 — 시간 이력마다 크기의 시간 최대(`app/core/values.py` 의 「다물체」)
+    joint_force_n: dict[str, float] = Field(default_factory=dict)
+    """조인트 → 반력(힘) 크기의 최대(N). 정해지지 않은 성분(중복 구속)은 빼고 잰다."""
+    joint_moment_nmm: dict[str, float] = Field(default_factory=dict)
+    """조인트 → 반력 모멘트 크기의 최대(N·mm). 구동이 걸린 축은 0 이다(그 값은 구동 토크 ·
+    힘)."""
+    driver_torque_nmm: dict[str, float] = Field(default_factory=dict)
+    """구동 → 토크 |값| 의 최대(N·mm)."""
+    driver_torque_rms_nmm: dict[str, float] = Field(default_factory=dict)
+    """구동 → 토크 RMS(N·mm)."""
+    driver_force_n: dict[str, float] = Field(default_factory=dict)
+    """미끄럼 구동 → 힘 |값| 의 최대(N). 토크와 칸을 나눈다."""
+    driver_force_rms_n: dict[str, float] = Field(default_factory=dict)
+    """미끄럼 구동 → 힘 RMS(N)."""
+    motion_displacement_mm: dict[str, float] = Field(default_factory=dict)
+    """바디 운동(바디 · 「바디 @ 좌표계」) → 변위 크기의 최대(mm)."""
+    motion_velocity_mm_s: dict[str, float] = Field(default_factory=dict)
+    """바디 운동 → 속도 크기의 최대(mm/s)."""
+    motion_acceleration_mm_s2: dict[str, float] = Field(default_factory=dict)
+    """바디 운동 → 가속도 크기의 최대(mm/s²)."""
 
 
 class SimulationCreateForm(BaseModel):
@@ -542,6 +568,9 @@ class StudyPointOut(BaseModel):
     status: str
     error_code: str | None = None
     published: bool = False
+    auto_run_id: uuid.UUID | None = None
+    """자동 파이프라인이 건 점이면 그 실행 id — 「자동」 배지(`SimulationSummaryOut` 과
+    같다)."""
     recipe: str = "modal"
     solver: str = "ansys"
     solve_on: str = "local"
@@ -579,6 +608,24 @@ class StudyPointOut(BaseModel):
     변위다."""
     relative_mm: dict[str, list[float]] = Field(default_factory=dict)
     """정적 — 같은 자리 · 다른 바디의 두 측정점 「A - B」 → 변위 차(mm). 전단 이음의 미끄럼."""
+    joint_force_n: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 조인트 → 반력(힘) 크기의 최대(N). 정해지지 않은 성분은 빼고 잰다."""
+    joint_moment_nmm: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 조인트 → 반력 모멘트 크기의 최대(N·mm)."""
+    driver_torque_nmm: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 구동 → 토크 |값| 의 최대(N·mm)."""
+    driver_torque_rms_nmm: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 구동 → 토크 RMS(N·mm)."""
+    driver_force_n: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 |값| 의 최대(N). 토크와 칸을 나눈다."""
+    driver_force_rms_n: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 미끄럼 구동 → 힘 RMS(N)."""
+    motion_displacement_mm: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 바디 운동 → 변위 크기의 최대(mm)."""
+    motion_velocity_mm_s: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 바디 운동 → 속도 크기의 최대(mm/s)."""
+    motion_acceleration_mm_s2: dict[str, float] = Field(default_factory=dict)
+    """다물체 — 바디 운동 → 가속도 크기의 최대(mm/s²)."""
     mode_mass: list[dict[str, float]] = Field(default_factory=list)
     """모달 — `frequencies` 와 같은 차례로 모드마다 방향(X · Y · Z) → **유효질량비**(0~1). 표가
     없으면 빈 칸이다(자유-자유는 탄성 모드의 값이 0 이다)."""
@@ -635,7 +682,8 @@ class AnalysisColumnOut(BaseModel):
 
     key: str
     """`factor:<변수>` · `mode:<기준 차수>` · `max_mm` · `max_mpa` · `reaction:<영역>` ·
-    `bolt:<볼트>` · `probe:<이름>` · `mass_kg` …"""
+    `bolt:<볼트>` · `probe:<이름>` · 다물체 `joint-force:<조인트>` · `driver-torque:<구동>` ·
+    `driver-force:<구동>` · `motion:<바디>` · `mass_kg` …"""
     label: str
     unit: str
     kind: Literal["factor", "result"]
@@ -796,7 +844,8 @@ class SimulationWorkerOut(BaseModel):
     solvers: list[str]
     """집는 솔버. **비면 전부.**"""
     tools: dict[str, Any]
-    """그 워커가 기동 때 찾은 도구 `{gmsh, ccx, ansys}`."""
+    """그 워커가 기동 때 찾은 도구 `{gmsh, ccx, ansys, exudyn}` — Exudyn 은 경로가 아니라
+    판이다."""
     state: WorkerState
     """`lost` 는 신호가 끊긴 것 — 워커가 적은 값이 아니라 서버가 판정한다."""
     started_at: datetime
@@ -896,12 +945,32 @@ class CapabilityNote(BaseModel):
 
 class AnalysisCapabilitiesOut(BaseModel):
     """해석 하나에서 받는 것 — 묶음마다 종류(CompCore 의 `type` 이름), 읽는 해석 설정 칸, 재료
-    모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다."""
+    모델. 표에 없는 것은 막거나 그 해석에서 쓰지 않는다.
+
+    기구 다섯 묶음(`joints` · `force_elements` · `drivers` · `body_loads` · `histories`)은
+    **다물체 동역학의 장에만** 싣는다(ADR 0017). 구조 해석의 장에서는 칸째 빠진다 — 빈 목록은
+    「아무것도 받지 않음」 이고, 없으면 CompCore 가 거르지 않는다(경로가 설정되지 않은 칸을
+    빼고 낸다)."""
 
     constraints: list[str | CapabilityNote]
     loads: list[str | CapabilityNote]
     contacts: list[str | CapabilityNote]
     initial: list[str | CapabilityNote]
+    joints: list[str | CapabilityNote] | None = Field(
+        default=None, description="받는 조인트 종류(다물체만)"
+    )
+    force_elements: list[str | CapabilityNote] | None = Field(
+        default=None, description="받는 힘 요소 종류(다물체만)"
+    )
+    drivers: list[str | CapabilityNote] | None = Field(
+        default=None, description="받는 구동 종류 — 구동 줄의 `kind`(다물체만)"
+    )
+    body_loads: list[str | CapabilityNote] | None = Field(
+        default=None, description="받는 바디 외력 종류(다물체만)"
+    )
+    histories: list[str | CapabilityNote] | None = Field(
+        default=None, description="받는 시간 이력 종류(다물체만)"
+    )
     fields: dict[str, list[str]]
     materials: list[str]
     follows: list[str] = Field(
@@ -915,8 +984,10 @@ class CapabilitiesOut(BaseModel):
     불러 복사본을 두고, 케이스의 대상 솔버로 저장 · 내보내기 때 거른다."""
 
     receiver: str = Field(description="받는 쪽 설치 이름(`app_slug`)")
-    solver: str = Field(description="작업 스펙의 `solver` 값 — calculix · ansys")
-    version: str | None = Field(description="솔버 판(Ansys 「2025 R2」) — 모르면 비운다")
+    solver: str = Field(description="작업 스펙의 `solver` 값 — calculix · ansys · exudyn")
+    version: str | None = Field(
+        description="솔버 판(Ansys 「2025 R2」 · Exudyn 「1.14.6」) — 모르면 비운다"
+    )
     receiver_version: str = Field(description="이 설치의 판 — 복사본을 바꿀 때를 안다")
     contract: list[int] = Field(description="받는 조건 판(`schema_version`)")
     analyses: dict[str, AnalysisCapabilitiesOut]

@@ -10,6 +10,7 @@
 import { useState } from 'react'
 import { EyeOff, Share2 } from 'lucide-react'
 
+import { AUTO_RUN_HINT, AUTO_RUN_LABEL } from '@/modules/simulations/labels'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { Button } from '@/shared/components/ui/button'
 
@@ -19,6 +20,22 @@ export function PublishedBadge({ className = '' }: { className?: string }) {
       className={`rounded bg-emerald-100 px-1 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 ${className}`}
     >
       게시됨
+    </span>
+  )
+}
+
+/**
+ * 「자동」 배지 — **자동 파이프라인이 건 작업**(ADR 0018, 응답의 `auto_run_id`). 게시의 예외 하나라 게시 배지
+ * 곁에 같은 모양으로 선다: 사람이 게시 단추를 누르지 않아도, 그 실행의 작업이 모두 끝나면 끝난 것이 저절로
+ * 게시된다(1분쯤 뒤 — 데이터 워커의 차례). 무엇인지는 마우스를 올리면 말한다.
+ */
+export function AutoRunBadge({ className = '' }: { className?: string }) {
+  return (
+    <span
+      title={AUTO_RUN_HINT}
+      className={`rounded bg-sky-100 px-1 text-xs text-sky-900 dark:bg-sky-950 dark:text-sky-200 ${className}`}
+    >
+      {AUTO_RUN_LABEL}
     </span>
   )
 }

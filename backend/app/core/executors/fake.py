@@ -30,12 +30,13 @@ from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
 from app.core.spec import (
     RIGID_BODY_MODES,
-    AnySpec,
     HarmonicSpec,
     MaterialSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
+    StructuralSpec,
     parse_stored_spec,
 )
 from app.core.stages import (
@@ -65,24 +66,20 @@ class FakeExecutor:
         if should_cancel is not None and should_cancel():
             raise StageCanceled(f"{ctx.stage} 단계에서 취소했습니다.")
         spec = parse_stored_spec(ctx.spec)
+        if isinstance(spec, MultibodySpec):
+            # 다물체는 구조 해석의 가짜 결과를 지어내지 않는다 — 덱 · 추출은 진짜 것이고 풀이만
+            # 제자리 이력으로 지어낸다(ADR 0017, `_multibody`).
+            return _multibody(ctx, spec)
         handler = getattr(self, f"_{ctx.stage}")
         result: StageResult = handler(ctx, spec)
         return result
 
     # --- 단계 -----------------------------------------------------------------
 
-    def _fetching(self, ctx: StageContext, spec: AnySpec) -> StageResult:
-        source = ctx.workdir / ctx.input_name
-        if not source.is_file():
-            raise StageFailure("geometry_import", f"입력 형상이 없습니다: {ctx.input_name}")
-        if source.stat().st_size == 0:
-            raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
-        return StageResult(
-            summary={"input_bytes": source.stat().st_size},
-            detail=f"{ctx.input_name} ({source.stat().st_size:,} B)",
-        )
+    def _fetching(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
+        return _fetched(ctx)
 
-    def _modeling(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _modeling(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         dat = ctx.workdir / "model.dat"
         kind = {
             "modal": "MODAL",
@@ -112,7 +109,7 @@ class FakeExecutor:
             detail=f"바디 1 · 절점 {nodes:,}",
         )
 
-    def _solving(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _solving(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         if not (ctx.workdir / "model.dat").is_file():
             raise StageFailure(
                 "solver_failed", "model.dat 이 없습니다 — 모델링 단계가 남긴 것이 없습니다."
@@ -126,7 +123,7 @@ class FakeExecutor:
             detail="fake 솔브",
         )
 
-    def _extracting(self, ctx: StageContext, spec: AnySpec) -> StageResult:
+    def _extracting(self, ctx: StageContext, spec: StructuralSpec) -> StageResult:
         if isinstance(spec, StaticSpec):
             return _static(ctx, spec)
         if isinstance(spec, HarmonicSpec):
@@ -203,21 +200,21 @@ CAD_STAND_IN = MaterialSpec(
 )
 
 
-def _material(spec: AnySpec) -> MaterialSpec:
+def _material(spec: StructuralSpec) -> MaterialSpec:
     return spec.material or CAD_STAND_IN
 
 
-def _element_size(spec: AnySpec) -> float:
+def _element_size(spec: StructuralSpec) -> float:
     return float(spec.mesh.element_size_mm or BASE_SIZE_MM)
 
 
-def _mesh_counts(spec: AnySpec) -> tuple[int, int]:
+def _mesh_counts(spec: StructuralSpec) -> tuple[int, int]:
     """요소 크기에 따라 **세제곱으로** 는다(크기를 반으로 줄이면 절점이 여덟 배)."""
     ratio = (BASE_SIZE_MM / _element_size(spec)) ** 3
     return round(12_345 * ratio), round(6_789 * ratio)
 
 
-def _stiffening(spec: AnySpec) -> float:
+def _stiffening(spec: StructuralSpec) -> float:
     """성긴 메시는 **뻣뻣하다** — 크기의 제곱에 비례해 강성이 부푼다(2차 요소의 수렴 차수)."""
     return 1.0 + 0.02 * (_element_size(spec) / BASE_SIZE_MM) ** 2
 
@@ -490,3 +487,69 @@ def write_fixture_step(path: Path) -> None:
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('fake'),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
         encoding="utf-8",
     )
+
+
+def _fetched(ctx: StageContext) -> StageResult:
+    source = ctx.workdir / ctx.input_name
+    if not source.is_file():
+        raise StageFailure("geometry_import", f"입력 형상이 없습니다: {ctx.input_name}")
+    if source.stat().st_size == 0:
+        raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
+    return StageResult(
+        summary={"input_bytes": source.stat().st_size},
+        detail=f"{ctx.input_name} ({source.stat().st_size:,} B)",
+    )
+
+
+def _multibody(ctx: StageContext, spec: MultibodySpec) -> StageResult:
+    """다물체의 네 단계 — **덱 · 추출은 진짜 것**(`multibody.build.make_deck` ·
+    `extract.build_result`)이고 풀이만 지어낸다(바디가 제자리에 서 있는 이력). 그래서 파일
+    이름 · `result.json` 의 모양이 Exudyn 으로 푼 것과 같다 — Exudyn 없이 API 시험이 끝까지
+    밟는다. 자유도는 그뤼블러 셈(6 x 파트 - 묶은 성분 + 중복 구속), 값은 지어낸 것이다."""
+    from app.core.multibody import build as mechanism_build
+    from app.core.multibody import deck as deck_io
+    from app.core.multibody import extract as mechanism_extract
+    from app.core.multibody import histories as history_io
+
+    if ctx.stage == "fetching":
+        return _fetched(ctx)
+    if ctx.stage == "modeling":
+        made = mechanism_build.make_deck(ctx.workdir, solver=spec.solver)
+        freedom = _freedom(made)
+        return StageResult(
+            artifacts=[ArtifactSpec("mechanism", ctx.workdir / deck_io.DECK_NAME)],
+            summary={**mechanism_build.model_summary(made), **freedom},
+            detail=(
+                f"파트 {len(made['bodies'])} · 조인트 {len(made['joints'])} · 자유도 "
+                f"{freedom['dof']} (fake)"
+            ),
+        )
+    made = deck_io.load(ctx.workdir)
+    path = ctx.workdir / history_io.HISTORIES_NAME
+    meta = {
+        # 스펙의 솔버 그대로 — Mechanical 대조(`ansys`)로 건 작업도 결과의 솔버가 맞게.
+        "solver": spec.solver,
+        "solver_version": "fake",
+        "spectral_radius": 0.8,
+        "steps": int(made["time"]["steps"]),
+        "step_s": float(made["time"]["step"]),
+        **_freedom(made),
+    }
+    if ctx.stage == "solving":
+        history_io.write(path, history_io.still(made), meta)
+        return StageResult(
+            artifacts=[ArtifactSpec("histories", path)],
+            summary={"solver_version": "fake", "steps": meta["steps"]},
+            detail="fake 풀이 — 제자리 이력",
+        )
+    # 구속 잔차는 보지 않는다 — 제자리 이력은 구동 각을 지어내지 않는다(진짜 추출만 본다).
+    arrays, stored = history_io.read(path)
+    # 다른 레시피의 가짜 결과처럼 `fake` 를 적는다 — 화면이 「가짜 실행기」 알림을 띄운다.
+    result = {**mechanism_extract.build_result(made, arrays, stored), "fake": True}
+    return mechanism_extract.finish(ctx.workdir, result)
+
+
+def _freedom(made: dict[str, Any]) -> dict[str, int]:
+    from app.core.multibody import checks as mechanism_checks
+
+    return mechanism_checks.freedom(made)

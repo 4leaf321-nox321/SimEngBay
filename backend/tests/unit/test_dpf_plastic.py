@@ -22,7 +22,7 @@ import pytest
 
 from app.core.dpf import static
 from app.core.mechanical.build import _write_boundary
-from app.core.spec import parse_spec
+from app.core.spec import StaticSpec
 
 
 class _Data:
@@ -89,7 +89,7 @@ def test_못_읽었으면_0_이_아니라_모름이다(monkeypatch: pytest.Monke
 
 
 def test_모델링이_소성으로_풀었다고_남긴다(tmp_path: Path) -> None:
-    spec = parse_spec({"recipe": "static"})
+    spec = StaticSpec.model_validate({"recipe": "static"})
     _write_boundary(tmp_path, constrained=True, spec=spec, plastic=True)
     assert (
         json.loads((tmp_path / "boundary.json").read_text(encoding="utf-8"))["plastic"] is True

@@ -13,7 +13,7 @@ AI(Claude Code · Claude Desktop · HWAX 포털의 Claude)가 해석 작업을 �
 - **해석이 늘어도 그대로** — 입력 칸은 `recipe_schema`(백엔드의 `GET /simulations/recipes`), 결과는 서버가
   단위를 맞춘 견줄 값(`GET /simulations/{id}/values`, 늘 mm · MPa · N · Hz).
 
-## 도구(29 — 화면 전용 `panel_data` 빼고)
+## 도구(34 — 화면 전용 `panel_data` 빼고)
 
 | 흐름 | 도구 |
 | --- | --- |
@@ -23,6 +23,7 @@ AI(Claude Code · Claude Desktop · HWAX 포털의 Claude)가 해석 작업을 �
 | 견주기 | `studies_list` · `study_get` · `study_analyze`(민감도 · 주효과 · 조건을 건 최적점 — 서버가 셈한다) · `study_frequency`(목표 주파수 · 회피 대역) · `convergence_start` · `convergence_get` · `measurement_add` · `measurements_get` |
 | 서버 · 정리 | `server_status`(솔버마다 워커 · 줄, 관리자는 워커까지) · `files_tidy`(중간 파일 — 사용자가 시킬 때만) · `jobs_folders` · `jobs_move`(사람이 나눈 정리 폴더 — CAD 공유 폴더와 다르다) |
 | 게시 | `job_publish` · `study_publish`(사용자가 시킬 때만) |
+| 자동 파이프라인 | `auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result` — HWAX 포털의 엔진이 서비스 계정으로 부른다(대화에서 부르지 않는다, [ADR 0018](../docs/adr/0018-자동-파이프라인-연결.md)). 실패는 `isError: true` + `{"error", "detail"}` |
 
 안내서 본문은 `guide/GUIDE.md` — `get_guide` 가 `<!--@ 주제 -->` 로 갈라 준다. **서버가 쥔다**(고치면 재시작
 없이 다음 호출부터).

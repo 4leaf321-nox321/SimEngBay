@@ -30,6 +30,7 @@ from app.core.spec import (
     AnySpec,
     HarmonicSpec,
     ModalSpec,
+    MultibodySpec,
     RandomSpec,
     StaticSpec,
     parse_stored_spec,
@@ -61,14 +62,21 @@ def run_stage(
     requester_name: str = "",
 ) -> StageResult:
     """단계 하나. **Ansys import 는 그 단계에 들어갈 때** — 없는 것을 미리 부르지 않는다."""
+    # **다물체가 맨 앞이다**(ADR 0017) — 솔버도 단계의 내용도 구조 해석과 다르다(메시가 없고
+    # 기구 덱 · 시간 이력이다). 형상 확인만 같은 것을 쓴다.
+    if isinstance(spec, MultibodySpec):
+        return _multibody(
+            stage,
+            spec,
+            workdir,
+            input_name,
+            timeout_seconds,
+            version=version,
+            ansys_root=ansys_root,
+        )
+
     if stage == "fetching":
-        step = workdir / input_name
-        if not step.is_file():
-            raise StageFailure("geometry_import", f"입력 형상이 없습니다: {input_name}")
-        size = step.stat().st_size
-        if size == 0:
-            raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
-        return StageResult(summary={"input_bytes": size}, detail=f"{input_name} ({size:,} B)")
+        return _fetch(workdir, input_name)
 
     # **솔버마다 단계가 다르다.** 모델링 · 솔브 · 추출 셋이 솔버에 묶여 있고(형상 확인만
     # 공통이다), 여기서 가른다. 분기를 각 모듈 안에 숨기면 「어느 솔버로 돌았나」 를 읽는
@@ -154,6 +162,63 @@ def run_stage(
     raise StageFailure("internal", f"모르는 단계입니다: {stage}")
 
 
+def _fetch(workdir: Path, input_name: str) -> StageResult:
+    """형상 확인 — 모든 해석이 같다."""
+    step = workdir / input_name
+    if not step.is_file():
+        raise StageFailure("geometry_import", f"입력 형상이 없습니다: {input_name}")
+    size = step.stat().st_size
+    if size == 0:
+        raise StageFailure("geometry_import", "입력 형상이 빈 파일입니다.")
+    return StageResult(summary={"input_bytes": size}, detail=f"{input_name} ({size:,} B)")
+
+
+#: 단계 상한에서 Exudyn 자식에게 남기는 몫(초) — 자식이 먼저 끝나야 까닭을 적는다.
+_CHILD_MARGIN = 30
+
+
+def _multibody(
+    stage: Stage,
+    spec: MultibodySpec,
+    workdir: Path,
+    input_name: str,
+    timeout_seconds: int,
+    *,
+    version: int,
+    ansys_root: Path | None,
+) -> StageResult:
+    """다물체의 네 단계 — 모델링(기구 덱 + 조립) · 솔브(Exudyn) · 추출(`result.json`).
+    솔버 `ansys` 는 Mechanical 대조다(M-5) — 모델링 · 솔브만 다르고 추출은 같다."""
+    if stage == "fetching":
+        return _fetch(workdir, input_name)
+    if spec.solver == "ansys" and stage in ("modeling", "solving"):
+        from app.core.multibody import ansys_adapter
+
+        if stage == "modeling":
+            return ansys_adapter.build(spec, workdir, input_name=input_name, version=version)
+        return ansys_adapter.solve(
+            spec,
+            workdir,
+            version=version,
+            root=ansys_root,
+            timeout_seconds=timeout_seconds or 10800,
+        )
+    limit = max(60, (timeout_seconds or 3600) - _CHILD_MARGIN)
+    if stage == "modeling":
+        from app.core.multibody.build import build as build_mechanism
+
+        return build_mechanism(spec, workdir, timeout_seconds=limit)
+    if stage == "solving":
+        from app.core.multibody.build import solve as solve_mechanism
+
+        return solve_mechanism(spec, workdir, timeout_seconds=limit)
+    if stage == "extracting":
+        from app.core.multibody.extract import extract as extract_mechanism
+
+        return extract_mechanism(spec, workdir)
+    raise StageFailure("internal", f"모르는 단계입니다: {stage}")
+
+
 def _dump(result: StageResult, workdir: Path) -> dict[str, Any]:
     return {
         "ok": True,
@@ -200,10 +265,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw = json.loads((workdir / "spec.json").read_text(encoding="utf-8"))
         spec = parse_stored_spec(raw)
-        if not isinstance(
-            spec, ModalSpec | StaticSpec | HarmonicSpec | RandomSpec
-        ):  # pragma: no cover
-            raise StageFailure("internal", f"{spec.recipe} 레시피는 실행기가 없습니다.")
         result = run_stage(
             args.stage,
             spec,

@@ -37,6 +37,17 @@ describe('QueueNotice', () => {
     expect(screen.getByText(/이 서버 전체 8개\)가 찼습니다/)).toBeInTheDocument()
   })
 
+  it('그 풀 곳을 집는 워커가 없으면 STE 한도가 아니라 운영자가 할 일로 경고한다(ADR 0020)', () => {
+    const held =
+      'STE 작업을 집는 워커가 없습니다 — 운영자가 STE 작업을 집는 워커를 실행해야 합니다(지금 워커는 모두 이 서버 작업만 집습니다).'
+    render(<QueueNotice queue={{ ...line, held, held_by: 'places' }} />)
+    expect(screen.getByText('이 풀 곳을 집는 워커가 없습니다')).toBeInTheDocument()
+    expect(screen.getByText(/운영자가 STE 작업을 집는 워커를 실행해야 합니다/)).toBeInTheDocument()
+    expect(screen.getByText(/그 워커가 실행될 때까지 움직이지 않습니다/)).toBeInTheDocument()
+    expect(screen.queryByText('STE 동시 한도에 걸려 기다립니다')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
   it('집을 워커가 없으면 기다리라고 하지 않고 경고한다', () => {
     render(<QueueNotice queue={{ ...line, workers_alive: 0 }} />)
     expect(screen.getByText('이 솔버를 집는 워커가 없습니다')).toBeInTheDocument()

@@ -497,6 +497,20 @@ def _next_step(job: dict[str, Any]) -> str:
                 "때까지 움직이지 않는다. 사람에게 알리고(관리자가 워커를 띄우거나 솔버를 "
                 "바꾼다) 끝났다고 말하지 않는다."
             )
+        if queue.get("held") and queue.get("held_by") == "places":
+            # 그 솔버를 집는 워커는 있는데 이 작업의 풀 곳(이 서버 · STE)은 아무도 안 집는다
+            # (ADR 0020) — 기다려도 안 움직인다.
+            return (
+                f"대기 중인데 안 집힌다 — {queue.get('held')} 워커가 뜰 때까지 움직이지 "
+                "않는다. 사람에게 그대로 전하고(운영자가 그 풀 곳을 집는 워커를 띄운다) "
+                "끝났다고 말하지 않는다."
+            )
+        if queue.get("held"):
+            # STE 동시 한도(E-6) — 도는 STE 작업이 끝나면 집힌다.
+            return (
+                f"대기 중 — {queue.get('held')} 사람에게 그대로 전하고, job_get(job_id, "
+                "wait_seconds=25) 로 다시 묻는다."
+            )
         return (
             f"대기 중 — 이 솔버의 줄에 {queue.get('queued')}건, 그중 내 앞의 내 작업 "
             f"{queue.get('mine_ahead')}건, {queue.get('people')}명이 번갈아 쓴다(지금 도는 것 "
@@ -1285,8 +1299,10 @@ async def server_status(ctx: Context) -> Any:
     """해석 서버가 지금 돌릴 수 있나 — 솔버마다 **살아 있는 워커 수 · 기다리는 작업 수**.
     「왜 안 도나」 · 「언제쯤 도나」 에 답하는 자리다(내 작업 하나의 줄 순번은 `job_get` 의
     `queue`). 워커가 0 인 솔버로 건 작업은 대기에서 움직이지 않는다 — 그러면 서버 관리자에게
-    알리라고 말한다. 시스템 관리자면 워커마다 하는 일 · 솔버별 도는 수 · Ansys 라이선스를 쥔
-    작업까지 싣는다."""
+    알리라고 말한다. 시스템 관리자면 워커마다 하는 일 · 집는 풀 곳(`places` — 비면 둘 다,
+    `local` 이 서버 · `ste` STE 클러스터) · 솔버별 도는 수 · Ansys 라이선스를 쥔 작업까지
+    싣는다. `place_gaps` 는 그 솔버를 집는 워커는 있는데 **그 풀 곳은 아무도 안 집어** 기다리는
+    작업이다(ADR 0020) — 운영자가 그 풀 곳을 집는 워커를 띄워야 움직인다."""
     solvers = await _get(ctx, "/api/simulations/solvers")
     if _failed(solvers):
         return solvers
@@ -1300,11 +1316,13 @@ async def server_status(ctx: Context) -> Any:
                 "id": one.get("id"),
                 "state": one.get("state"),
                 "solvers": one.get("solvers"),
+                "places": one.get("places"),
                 "silent_seconds": one.get("silent_seconds"),
                 "job": one.get("job"),
             }
             for one in detail.get("workers") or []
         ]
+        out["place_gaps"] = detail.get("place_gaps")
         out["license_holders"] = detail.get("license_holders")
     return out
 

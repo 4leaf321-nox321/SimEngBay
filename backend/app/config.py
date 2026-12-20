@@ -479,6 +479,22 @@ class Settings(BaseSettings):
     구분 없이 워커를 늘리면 CalculiX 를 늘리려다 **Ansys 작업이 라이선스 오류로 실패한다.**
     `calculix` 만 적은 워커는 다물체 작업을 집지 않는다 — 그 작업은 대기에 남고 서버 화면이
     「집을 워커가 없다」 고 말한다."""
+    simulation_places: str = ""
+    """이 워커가 **집을 풀 곳**(쉼표로 둘 다) — `local`(이 서버에서 푸는 작업) · `ste`(STE
+    클러스터로 푸는 작업, 스펙의 `solve_on`). 비우면 둘 다 집는다(설정을 안 건드린 설치는
+    그대로 돈다). 모르는 이름은 어느 작업과도 맞지 않아 경고하고, 아는 이름이 하나도 없으면
+    워커가 뜨지 않는다(`app/worker.py` 의 `check_places`).
+
+    쓰는 곳은 하나다: **STE 작업은 솔브 동안 워커 자리를 쥔 채 STE 잡을 기다린다**(15초마다
+    묻고 길면 8시간 — `calculix/ste.py` 의 `SteCcx._wait`). STE 동시 한도(기본 4)만큼 워커가
+    묶이면, 워커가 그보다 적은 설치는 이 서버에서 풀 작업이 몇 시간씩 밀린다. 그래서 STE 만
+    집는 가벼운 워커를 따로 띄우고 나머지를 `local` 로 둔다(ADR 0020) —
+
+        <slug>-worker@1..N   SIMULATION_PLACES=local                           (이 서버)
+        <slug>-worker@N+1..  SIMULATION_SOLVERS=calculix SIMULATION_PLACES=ste (STE 한도만큼)
+
+    워커마다 다르므로 `worker-<N>.env` 에 적는다 — `.env` 에 적으면 모든 워커가 그 풀 곳만
+    집는다."""
     fake_stage_seconds: float = 0.0
     """fake 실행기가 단계마다 쉬는 시간. 화면의 타임라인이 움직이는 것을 보려면 1~2 초를
     준다."""

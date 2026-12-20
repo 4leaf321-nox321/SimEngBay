@@ -53836,6 +53836,34 @@
         "title": "PipelineKitOut",
         "description": "정제 도구 키트가 **이 설치에 있나** — 화면이 단추를 세울지 이것으로 정한다."
       },
+      "PlaceGapOut": {
+        "properties": {
+          "solver": {
+            "type": "string",
+            "title": "Solver"
+          },
+          "place": {
+            "type": "string",
+            "enum": [
+              "local",
+              "ste"
+            ],
+            "title": "Place"
+          },
+          "queued": {
+            "type": "integer",
+            "title": "Queued"
+          }
+        },
+        "type": "object",
+        "required": [
+          "solver",
+          "place",
+          "queued"
+        ],
+        "title": "PlaceGapOut",
+        "description": "그 솔버의 그 풀 곳 작업이 기다리는데 **그것을 집는 살아 있는 워커가 없다** — 그 솔버를\n집는 워커는 있지만 풀 곳(`SIMULATION_PLACES`)이 다르다(ADR 0020). 운영자가 그 풀 곳을\n집는 워커를 실행할 때까지 움직이지 않는다. 작업 상세의 대기 까닭(`QueueOut.held`)과 같은\n판정이다."
+      },
       "PlanIn": {
         "properties": {
           "slug": {
@@ -56279,6 +56307,21 @@
               }
             ],
             "title": "Held"
+          },
+          "held_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "places",
+                  "ste_limit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held By"
           }
         },
         "type": "object",
@@ -64669,6 +64712,13 @@
             "type": "array",
             "title": "Solvers"
           },
+          "places": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Places"
+          },
           "tools": {
             "additionalProperties": true,
             "type": "object",
@@ -64718,6 +64768,7 @@
           "version",
           "executor",
           "solvers",
+          "places",
           "tools",
           "state",
           "started_at",
@@ -70277,6 +70328,13 @@
             "type": "array",
             "title": "Queues"
           },
+          "place_gaps": {
+            "items": {
+              "$ref": "#/components/schemas/PlaceGapOut"
+            },
+            "type": "array",
+            "title": "Place Gaps"
+          },
           "license_holders": {
             "items": {
               "$ref": "#/components/schemas/LicenseHolderOut"
@@ -70293,6 +70351,7 @@
         "required": [
           "workers",
           "queues",
+          "place_gaps",
           "license_holders",
           "alive"
         ],

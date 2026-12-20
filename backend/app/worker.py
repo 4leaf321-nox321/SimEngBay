@@ -12,6 +12,15 @@
 비워 두면 전부 집는다(설정을 안 건드린 설치는 그대로 돈다). 개발에서는 `run.py` 가 하나를
 자식으로 띄우고, 운영은 systemd 유닛(`<slug>-worker@N`)이 띄운다.
 
+**STE 작업은 솔브 동안 워커 자리를 쥔 채 STE 잡을 기다린다**(길면 8시간). 그래서 집을 **풀
+곳**도 `SIMULATION_PLACES` 로 가른다 — STE 만 집는 가벼운 워커를 따로 띄우면 이 서버의 해석
+워커가 STE 에 묶이지 않는다(ADR 0020):
+
+    SIMULATION_SOLVERS=calculix SIMULATION_PLACES=ste  python -m app.worker   # STE 한도만큼
+    SIMULATION_PLACES=local                            python -m app.worker   # 나머지
+
+비워 두면 둘 다 집는다.
+
 실행기(`SIMULATION_EXECUTOR`)는 기동할 때 한 번 고른다 — 설정 오타는 첫 작업을 집기 전에
 여기서 죽는다. 작업을 집고 나서 죽으면 그 작업이 `failed` 로 남고, 사람은 오타를 작업 실패로
 읽는다.
@@ -75,6 +84,53 @@ def solvers_for(
     return tuple(able)
 
 
+def places_for(setting: str) -> tuple[str, ...] | None:
+    """이 워커가 집을 풀 곳 — `local`(이 서버에서 푸는 작업) · `ste`(STE 클러스터로 푸는 작업,
+    스펙의 `solve_on`). `None` 이면 둘 다.
+
+    설정(`SIMULATION_PLACES`)이 있으면 `SIMULATION_SOLVERS` 처럼 **적힌 그대로**다 — 모르는
+    이름은 어느 작업과도 맞지 않는다(`check_places` 가 경고하고, 아는 이름이 하나도 없으면
+    띄우지 않는다). 비면 둘 다 — 설정을 안 건드린 설치는 그대로 돈다."""
+    raw = setting.strip()
+    if not raw:
+        return None
+    return tuple(one.strip() for one in raw.split(",") if one.strip())
+
+
+def check_places(places: tuple[str, ...] | None, solvers: tuple[str, ...] | None) -> None:
+    """기동 때 풀 곳 설정을 본다 — 첫 작업을 집기 전에 말한다(실행기 오타와 같은 까닭).
+
+    - **아는 풀 곳이 하나도 없으면 띄우지 않는다** — 떠 있으면 서버 화면에 「살아 있음」 으로
+      보이는데 아무 작업도 안 집는다(솔버가 없는 워커와 같은 규칙). 까닭을 적고 끝낸다.
+    - 모르는 이름이 섞였으면 그 이름만 집지 않는다고 경고한다(`SIMULATION_SOLVERS` 처럼 적힌
+      그대로 두고 — 그 이름은 어느 작업과도 맞지 않는다).
+    - **STE 만 집는데 CalculiX 를 안 집으면** 경고한다 — STE 로 푸는 작업은 CalculiX 뿐이라
+      (`spec._ste_needs_calculix`) 그 워커는 아무것도 안 집는다.
+    """
+    if places is None:
+        return
+    known = {one for one in places if one in services.PLACES}
+    if not known:
+        raise SystemExit(
+            f"SIMULATION_PLACES={','.join(places)} 에 아는 풀 곳이 없습니다 — "
+            f"{' · '.join(services.PLACES)} 를 쉼표로 적거나 비우세요(비우면 둘 다)."
+        )
+    unknown = [one for one in places if one not in services.PLACES]
+    if unknown:
+        logger.warning(
+            "모르는 풀 곳 %s 은 집지 않습니다 — SIMULATION_PLACES 는 %s 입니다.",
+            ",".join(unknown),
+            " · ".join(services.PLACES),
+        )
+    if known == {"ste"} and solvers is not None and "calculix" not in solvers:
+        logger.warning(
+            "STE 작업만 집는 워커인데 솔버(%s)에 calculix 가 없습니다 — STE 로 푸는 작업은 "
+            "CalculiX 뿐이라 이 워커는 아무것도 집지 않습니다. SIMULATION_SOLVERS=calculix 로 "
+            "띄우세요.",
+            ",".join(solvers) or "없음",
+        )
+
+
 class Worker:
     def __init__(self) -> None:
         self.worker_id = f"{socket.gethostname()}:{os.getpid()}"
@@ -131,13 +187,16 @@ class Worker:
                 "이 기계에서 돌릴 수 있는 솔버가 없습니다 — gmsh · ccx(CalculiX) 나 Ansys 를 "
                 "깔고 다시 띄우세요."
             )
+        places = places_for(settings.simulation_places)
+        check_places(places, solvers)
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         logger.info(
-            "워커 시작 (%s, 실행기 %s, 솔버 %s)",
+            "워커 시작 (%s, 실행기 %s, 솔버 %s, 풀 곳 %s)",
             self.worker_id,
             executor.name,
             "전부" if solvers is None else ",".join(solvers) or "없음",
+            "둘 다" if places is None else ",".join(places),
         )
         if not settings.simulation_solvers.strip() and solvers is not None:
             missing = [name for name in services.SOLVERS if name not in solvers]
@@ -168,6 +227,7 @@ class Worker:
             "version": version.current(),
             "executor": executor.name,
             "solvers": list(solvers or []),
+            "places": list(places or []),
             "tools": tools,
         }
         beater = threading.Thread(target=self._beat, name="worker-beat", daemon=True)
@@ -183,7 +243,9 @@ class Worker:
                         logger.warning("갇힌 해석 작업 %d 건을 되살렸습니다.", revived)
                     last_stale = time.monotonic()
 
-                simulation = services.claim_next(db, self.worker_id, solvers=solvers)
+                simulation = services.claim_next(
+                    db, self.worker_id, solvers=solvers, places=places
+                )
                 if simulation is None:
                     time.sleep(POLL_SECONDS)
                     continue

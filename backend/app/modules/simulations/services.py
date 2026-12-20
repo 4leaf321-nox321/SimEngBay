@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, cast
+from typing import Any, BinaryIO, Literal, cast, get_args
 
 from pydantic import ValidationError
 from sqlalchemy import (
@@ -76,6 +76,7 @@ from app.core.spec import (
     ModalSpec,
     MultibodySpec,
     Need,
+    SolveOn,
     StaticSpec,
     choices_of,
     parse_spec,
@@ -129,12 +130,14 @@ from app.modules.simulations.schemas import (
     FrequencyCheckOut,
     FrequencyRequirement,
     FrequencyRequirementsIn,
+    HeldBy,
     ItemOut,
     LicenseHolderOut,
     MeasurementOut,
     ModeTrackOut,
     OntologyLinkOut,
     OntologyRefOut,
+    PlaceGapOut,
     QueueOut,
     RecipeOut,
     RegionOut,
@@ -191,6 +194,11 @@ FORGET_AFTER = timedelta(days=7)
 LICENSED_STATUSES = ("modeling", "solving")
 #: 워커가 집는 솔버 이름 — `exudyn` 은 다물체 동역학(ADR 0017)만 푼다.
 SOLVERS = ("ansys", "calculix", "exudyn")
+#: 워커가 집는 풀 곳(`SIMULATION_PLACES`, ADR 0020) — 스펙의 `solve_on` 과 같은 글자다.
+PLACES: tuple[str, ...] = get_args(SolveOn)
+#: 워커 줄에서 집는 풀 곳을 싣는 자리 — 칸을 따로 두지 않고(마이그레이션 없이) 기동 때 적는
+#: `tools` 에 함께 싣는다. 서버 화면에는 `tools` 에서 빼고 따로 보인다(`places_of`).
+PLACES_KEY = "places"
 
 
 def _now() -> datetime:
@@ -330,24 +338,46 @@ def _queue_of(db: Session, simulation: Simulation) -> QueueOut | None:
     running = db.scalar(
         select(func.count()).where(*same, Simulation.status.in_(RUNNING_STATUSES))
     )
+    living = _living_workers(db)
+    held, held_by = _hold_of(db, simulation, living)
+    alive = -1 if living is None else sum(1 for row in living if _takes(row, solver))
     return QueueOut(
         solver=solver,
         queued=int(queued),
         mine_ahead=int(ahead),
         people=max(1, int(people)),
         running=int(running or 0),
-        workers_alive=_workers_for(db, solver),
-        held=_ste_hold(db, simulation),
+        workers_alive=alive,
+        held=held,
+        held_by=held_by,
     )
 
 
-def _workers_for(db: Session, solver: str) -> int:
-    """그 솔버를 집는 살아 있는 워커 수 — 모르면 -1(`solver_availability` 와 같은 규칙)."""
+def _living_workers(db: Session) -> list[SimulationWorker] | None:
+    """살아 있는 워커 — 서버 화면(`workers_overview`)과 같은 판정(`_alive`)이다. 신호를 적는
+    워커가 하나도 없거나 요청 안에서 돌리는 설치면 **모른다**(None — `solver_availability` 와
+    같은 규칙, 「모른다」 를 「없다」 로 말하지 않는다). 워커 줄은 몇 개뿐이라 한 번에
+    읽는다."""
+    if get_settings().jobs_inline:
+        return None
     rows = list(db.scalars(select(SimulationWorker)))
-    if not rows or get_settings().jobs_inline:
-        return -1
+    if not rows:
+        return None
     now = _now()
-    return sum(1 for row in rows if _alive(row, now) and _takes(row, solver))
+    return [row for row in rows if _alive(row, now)]
+
+
+def _hold_of(
+    db: Session, simulation: Simulation, living: list[SimulationWorker] | None
+) -> tuple[str | None, HeldBy | None]:
+    """대기 중인 작업이 **워커가 비어도 안 집히는 까닭**(`QueueOut.held`) — 그 풀 곳을 집는
+    워커가 없거나(ADR 0020 — 운영자가 할 일이다), STE 동시 한도가 찼다(E-6 — 기다리면 된다).
+    앞의 것이 먼저다: 집을 워커가 없으면 한도는 따질 까닭이 없다."""
+    place = solve_on_of(simulation)
+    if living is not None and _place_stranded(living, solver_of(simulation), place):
+        return PLACE_HELD[place], "places"
+    reason = _ste_hold(db, simulation)
+    return (reason, "ste_limit") if reason else (None, None)
 
 
 def _conditions_of(simulation: Simulation) -> ConditionsOut:
@@ -3629,6 +3659,18 @@ def _close_queued(simulation: Simulation) -> None:
 STE_ROW = "COALESCE({row}.spec->>'solve_on', 'local') = 'ste'"
 #: STE 동시 한도의 셈과 집기를 한 줄로 세우는 잠금 번호(`pg_advisory_xact_lock`) — 「STE」.
 STE_CLAIM_LOCK = 0x535445
+#: 그 풀 곳을 집는 워커가 없을 때의 대기 까닭(`QueueOut.held`, ADR 0020) — 작업을 건 사람이
+#: 읽고 운영자에게 전할 문장이라 할 일을 말한다. 그 솔버를 집는 워커는 있다(`_place_stranded`).
+PLACE_HELD = {
+    "ste": (
+        "STE 작업을 집는 워커가 없습니다 — 운영자가 STE 작업을 집는 워커를 실행해야 합니다"
+        "(지금 워커는 모두 이 서버 작업만 집습니다)."
+    ),
+    "local": (
+        "이 서버에서 푸는 작업을 집는 워커가 없습니다 — 운영자가 이 서버 작업을 집는 워커를 "
+        "실행해야 합니다(지금 워커는 모두 STE 작업만 집습니다)."
+    ),
+}
 
 
 def ste_limits(db: Session) -> tuple[int, int]:
@@ -3672,7 +3714,11 @@ def _ste_hold(db: Session, simulation: Simulation) -> str | None:
 
 
 def claim_next(
-    db: Session, worker_id: str, *, solvers: tuple[str, ...] | None = None
+    db: Session,
+    worker_id: str,
+    *,
+    solvers: tuple[str, ...] | None = None,
+    places: tuple[str, ...] | None = None,
 ) -> Simulation | None:
     """queued 하나를 가져온다. `SKIP LOCKED` — 다른 워커가 잠근 행은 건너뛴다. 이것이 없으면 두
     번째 워커는 첫 워커가 커밋할 때까지 서고, 워커를 늘린 뜻이 없어진다.
@@ -3685,6 +3731,14 @@ def claim_next(
     솔버 칸이 없는 옛 작업은 `ansys` 로 본다 — 칸이 생기기 전에는 Ansys 로 풀었다(기본값이
     CalculiX 로 바뀐 뒤에도 같다 — `spec.parse_stored_spec`).
 
+    `places` 를 주면 **그 풀 곳의 작업만** 집는다(ADR 0020, `SIMULATION_PLACES`) — `ste` 는
+    STE 로 푸는 작업(`STE_ROW`), `local` 은 이 서버에서 푸는 작업. 비우면 둘 다. STE 작업은
+    솔브 동안 워커 자리를 쥔 채 STE 잡을 기다리므로 운영은 STE 만 집는 가벼운 워커를 따로
+    띄운다 — 그래야 이 서버의 해석 워커가 STE 에 묶이지 않는다. 모르는 이름은 어느 작업과도
+    맞지 않는다. **STE 동시 한도의 잠금은 STE 를 집는 워커만 잡는다** — 이 서버 작업만 집는
+    워커의 집기는 도는 STE 작업 수를 바꾸지 않아 셈과 한 줄로 설 까닭이 없고, 잡으면 STE
+    워커들의 집기 뒤에 매번 줄을 선다.
+
     **사람마다 번갈아 집는다**(ADR 0011). 먼저 건 순서로만 집으면 DOE 200점을 먼저 건 사람
     뒤에서 한 건을 건 사람이 200건을 기다린다(MCP 로 AI 가 DOE 를 통째로 걸기 쉬워졌다).
     그래서 같은 솔버 안에서 ① 지금 도는 작업이 적은 사람 ② 그중 마지막으로 집힌 때가 오래된
@@ -3692,17 +3746,25 @@ def claim_next(
     번갈아 준다(①만이면 워커가 비는 순간 모두 0 이라 먼저 건 사람만 계속 집힌다). 한 사람의
     작업끼리는 지금처럼 먼저 건 순서다.
     """
+    takes_local = places is None or "local" in places
+    takes_ste = places is None or "ste" in places
+    if not (takes_local or takes_ste):
+        return None  # 아는 풀 곳이 없다 — 워커는 이런 설정으로 뜨지 않는다(`check_places`)
     where = "s.status = 'queued' AND s.deleted_at IS NULL"
     params: dict[str, Any] = {}
     if solvers is not None:
         where += " AND COALESCE(s.spec->>'solver', 'ansys') = ANY(:solvers)"
         params["solvers"] = list(solvers)
+    if not takes_local:
+        where += f" AND {STE_ROW.format(row='s')}"
+    elif not takes_ste:
+        where += f" AND NOT ({STE_ROW.format(row='s')})"
     running = ", ".join(f"'{one}'" for one in RUNNING_STATUSES)
     same_owner = (
         "r.requested_by_id IS NOT DISTINCT FROM s.requested_by_id AND r.deleted_at IS NULL "
         "AND COALESCE(r.spec->>'solver', 'ansys') = COALESCE(s.spec->>'solver', 'ansys')"
     )
-    total, per_user = ste_limits(db)
+    total, per_user = ste_limits(db) if takes_ste else (0, 0)
     if total or per_user:
         # **STE 동시 한도**(요청서 E-6) — 찬 STE 작업은 건너뛰고 다른 작업을 집는다. 셈과
         # 집기를 한 줄로 세운다: 워커 둘이 같은 빈자리를 함께 보면 한도를 넘는다(SKIP LOCKED
@@ -4694,9 +4756,11 @@ def beat(
     executor: str = "",
     solvers: list[str] | None = None,
     tools: dict[str, Any] | None = None,
+    places: list[str] | None = None,
 ) -> None:
-    """워커가 살아 있다고 적는다 — 없으면 줄을 만든다. 기동 때 정한 것(실행기 · 솔버 · 도구)은
-    처음 한 번 적고, 뒤의 신호는 상태 · 지금 작업 · 시각만 바꾼다."""
+    """워커가 살아 있다고 적는다 — 없으면 줄을 만든다. 기동 때 정한 것(실행기 · 솔버 · 풀 곳 ·
+    도구)은 처음 한 번 적고, 뒤의 신호는 상태 · 지금 작업 · 시각만 바꾼다. 풀 곳은 칸을 따로
+    두지 않고 `tools` 에 싣는다(`PLACES_KEY` — 비면 둘 다, ADR 0020)."""
     row = db.get(SimulationWorker, worker_id)
     if row is None:
         # **새 워커가 뜰 때 오래된 줄을 치운다.** 워커 id 가 호스트:PID 라 뜰 때마다 줄이 새로
@@ -4713,7 +4777,7 @@ def beat(
             version=version,
             executor=executor,
             solvers=list(solvers or []),
-            tools=dict(tools or {}),
+            tools={**dict(tools or {}), PLACES_KEY: list(places or [])},
         )
         db.add(row)
     row.state = state
@@ -4729,6 +4793,29 @@ def _alive(row: SimulationWorker, now: datetime) -> bool:
 def _takes(row: SimulationWorker, solver: str) -> bool:
     """이 워커가 그 솔버를 집나 — **비어 있으면 전부.**"""
     return not row.solvers or solver in row.solvers
+
+
+def places_of(row: SimulationWorker) -> list[str]:
+    """그 워커가 집는 풀 곳(`SIMULATION_PLACES` — 워커가 적은 값) — **비면 둘 다.** 풀 곳을
+    모르던 옛 워커의 줄에는 자리가 없다(둘 다 — 그때는 그렇게 집었다)."""
+    found = (row.tools or {}).get(PLACES_KEY)
+    return [str(one) for one in found] if isinstance(found, list) else []
+
+
+def _takes_place(row: SimulationWorker, place: str) -> bool:
+    """이 워커가 그 풀 곳의 작업을 집나 — **비어 있으면 둘 다**(`claim_next` 의 `places` 와
+    같다)."""
+    places = places_of(row)
+    return not places or place in places
+
+
+def _place_stranded(living: list[SimulationWorker], solver: str, place: str) -> bool:
+    """그 솔버를 집는 살아 있는 워커는 있는데 **그 풀 곳은 아무도 안 집나**(ADR 0020) — 작업
+    상세의 대기 까닭(`_hold_of`)과 서버 화면(`workers_overview` 의 `place_gaps`)이 이 한 판정을
+    쓴다. 그 솔버를 집는 워커가 아예 없으면 거짓이다 — 그때는 솔버의 「집을 워커가 없다」
+    (`workers_alive == 0`)가 먼저고, 같은 일을 두 번 말하지 않는다."""
+    able = [row for row in living if _takes(row, solver)]
+    return bool(able) and not any(_takes_place(row, place) for row in able)
 
 
 def _queue_counts(db: Session) -> dict[tuple[str, str], int]:
@@ -4761,9 +4848,24 @@ def _oldest_queued(db: Session) -> dict[str, datetime]:
     }
 
 
+def _queued_by_place(db: Session) -> dict[tuple[str, str], int]:
+    """(솔버, 풀 곳) → 대기 건수 — `claim_next` 와 같이 칸이 없으면 Ansys · 이 서버다."""
+    solver = func.coalesce(Simulation.spec["solver"].astext, "ansys")
+    place = func.coalesce(Simulation.spec["solve_on"].astext, "local")
+    return {
+        (str(name), str(where)): int(many)
+        for name, where, many in db.execute(
+            select(solver, place, func.count())
+            .where(Simulation.deleted_at.is_(None), Simulation.status == "queued")
+            .group_by(solver, place)
+        ).all()
+    }
+
+
 def workers_overview(db: Session) -> WorkersOut:
-    """서버 화면의 「워커 · 솔버」 — 워커마다 상태 · 집는 솔버 · 깔린 도구 · 하는 일, 솔버마다
-    줄(대기 · 도는 것 · 집을 워커), 그리고 **지금 Ansys 라이선스를 쥐었을 작업**."""
+    """서버 화면의 「워커 · 솔버」 — 워커마다 상태 · 집는 솔버 · 집는 풀 곳 · 깔린 도구 · 하는
+    일, 솔버마다 줄(대기 · 도는 것 · 집을 워커), **풀 곳이 맞는 워커가 없어 기다리는 작업**(ADR
+    0020), 그리고 **지금 Ansys 라이선스를 쥐었을 작업**."""
     now = _now()
     rows = list(
         db.scalars(
@@ -4798,7 +4900,10 @@ def workers_overview(db: Session) -> WorkersOut:
                 version=row.version,
                 executor=row.executor,
                 solvers=list(row.solvers or []),
-                tools=dict(row.tools or {}),
+                places=places_of(row),
+                tools={
+                    key: value for key, value in (row.tools or {}).items() if key != PLACES_KEY
+                },
                 state=state,
                 started_at=row.started_at,
                 last_seen_at=row.last_seen_at,
@@ -4835,6 +4940,11 @@ def workers_overview(db: Session) -> WorkersOut:
         )
         for name in names
     ]
+    gaps = [
+        PlaceGapOut(solver=solver, place=cast(SolveOn, place), queued=many)
+        for (solver, place), many in sorted(_queued_by_place(db).items())
+        if place in PLACES and _place_stranded(living, solver, place)
+    ]
     holders = [
         LicenseHolderOut(
             simulation_id=one.id,
@@ -4856,6 +4966,7 @@ def workers_overview(db: Session) -> WorkersOut:
     return WorkersOut(
         workers=workers,
         queues=queues,
+        place_gaps=gaps,
         license_holders=holders,
         alive=len(living),
     )

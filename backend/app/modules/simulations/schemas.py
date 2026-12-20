@@ -197,6 +197,10 @@ class ConditionsPreviewOut(BaseModel):
     """그 해석 종류에서 조건이 어떻게 다뤄지나 — 반영 · 넘김 · 막음."""
 
 
+#: 대기 중인 작업이 안 집히는 까닭의 갈래(`QueueOut.held_by`).
+HeldBy = Literal["places", "ste_limit"]
+
+
 class QueueOut(BaseModel):
     """대기 중인 작업이 **어디쯤 서 있나**(ADR 0011) — 같은 솔버의 줄. 「대기」 만 보이면
     사람도 AI 도 얼마나 기다릴지 모른다.
@@ -214,11 +218,15 @@ class QueueOut(BaseModel):
     running: int
     """그 솔버에서 지금 도는 작업."""
     workers_alive: int
-    """그 솔버를 집는 살아 있는 워커. -1 은 모른다(신호를 적는 워커가 없는 설치), 0 이면 워커가
-    뜰 때까지 움직이지 않는다."""
+    """그 솔버를 집는 살아 있는 워커(풀 곳은 따지지 않는다). -1 은 모른다(신호를 적는 워커가
+    없는 설치), 0 이면 워커가 뜰 때까지 움직이지 않는다."""
     held: str | None = None
-    """STE 동시 작업 한도(요청서 E-6)에 걸려 서 있으면 그 까닭 — 워커가 비어도 이 작업은
-    안 집힌다(다른 작업은 집힌다)."""
+    """워커가 비어도 이 작업이 **안 집히는 까닭** 한 줄(사람이 읽는다) — 갈래는 `held_by`."""
+    held_by: HeldBy | None = None
+    """`held` 의 갈래 — `places` 는 그 솔버를 집는 워커는 있는데 이 작업의 풀 곳(이 서버 ·
+    STE)을 집는 살아 있는 워커가 없다(ADR 0020 — 운영자가 워커를 실행할 때까지 움직이지
+    않는다), `ste_limit` 은 STE 동시 작업 한도(요청서 E-6)가 찼다(도는 STE 작업이 끝나면
+    집힌다 — 다른 작업은 그동안도 집힌다)."""
 
 
 class SimulationOut(SimulationSummaryOut):
@@ -848,6 +856,9 @@ class SimulationWorkerOut(BaseModel):
     executor: str
     solvers: list[str]
     """집는 솔버. **비면 전부.**"""
+    places: list[str]
+    """집는 풀 곳 — `local`(이 서버에서 푸는 작업) · `ste`(STE 클러스터로 푸는 작업). **비면 둘
+    다**(`SIMULATION_PLACES` 를 안 준 워커 · 옛 워커). 워커가 적은 값이다(ADR 0020)."""
     tools: dict[str, Any]
     """그 워커가 기동 때 찾은 도구 `{gmsh, ccx, ansys, exudyn}` — Exudyn 은 경로가 아니라
     판이다."""
@@ -870,6 +881,17 @@ class SolverQueueOut(BaseModel):
     """이 솔버를 집는 살아 있는 워커 수(「전부」 를 집는 워커 포함)."""
 
 
+class PlaceGapOut(BaseModel):
+    """그 솔버의 그 풀 곳 작업이 기다리는데 **그것을 집는 살아 있는 워커가 없다** — 그 솔버를
+    집는 워커는 있지만 풀 곳(`SIMULATION_PLACES`)이 다르다(ADR 0020). 운영자가 그 풀 곳을
+    집는 워커를 실행할 때까지 움직이지 않는다. 작업 상세의 대기 까닭(`QueueOut.held`)과 같은
+    판정이다."""
+
+    solver: str
+    place: Literal["local", "ste"]
+    queued: int
+
+
 class LicenseHolderOut(BaseModel):
     """Ansys 라이선스를 쥐고 있을 작업 — **모델링(Mechanical) · 솔버 단계**."""
 
@@ -885,6 +907,8 @@ class WorkersOut(BaseModel):
 
     workers: list[SimulationWorkerOut]
     queues: list[SolverQueueOut]
+    place_gaps: list[PlaceGapOut]
+    """풀 곳이 맞는 워커가 없어 기다리는 작업(솔버 · 풀 곳마다) — 비면 그런 일이 없다."""
     license_holders: list[LicenseHolderOut]
     """**해석 작업 기준**이다 — 사람이 따로 연 Mechanical 이나 다른 플랫폼이 쥔 것은 못
     본다."""

@@ -196,9 +196,10 @@ class SimulationWorker(Base):
     신호가 2분 끊기면 그 워커는 죽은 것이고, 잡고 있던 작업은 다른 워커가 되살린다
     (`services.requeue_stale`). CompCore 의 `workers` 표와 같은 계약이다.
 
-    **집는 솔버와 깔린 도구는 워커가 적는다.** `SIMULATION_SOLVERS` 는 워커마다 다른 환경
-    파일에서 오고(`worker-<N>.env`), 도구는 워커의 기계 · 이미지에 있다 — API 프로세스가 제
-    설정이나 제 `PATH` 로 답하면 그것은 그 워커의 사실이 아니다.
+    **집는 솔버 · 풀 곳과 깔린 도구는 워커가 적는다.** `SIMULATION_SOLVERS` ·
+    `SIMULATION_PLACES` 는 워커마다 다른 환경 파일에서 오고(`worker-<N>.env`), 도구는 워커의
+    기계 · 이미지에 있다 — API 프로세스가 제 설정이나 제 `PATH` 로 답하면 그것은 그 워커의
+    사실이 아니다.
     """
 
     __tablename__ = "simulation_workers"
@@ -213,7 +214,10 @@ class SimulationWorker(Base):
     solvers: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     """집는 솔버. **비면 전부** 집는다(`SIMULATION_SOLVERS` 를 안 준 워커)."""
     tools: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
-    """그 워커가 기동 때 찾은 도구 — `{gmsh, ccx, ansys}`(`app/core/toolcheck.py`)."""
+    """그 워커가 기동 때 찾은 도구 — `{gmsh, ccx, ansys}`(`app/core/toolcheck.py`). 집는 풀 곳
+    (`places` — 비면 둘 다, ADR 0020)도 여기 싣는다 — 기동 때 한 번 적는 값이라는 성질이 도구와
+    같아 칸(과 마이그레이션)을 따로 두지 않았다. 서버 화면은 `tools` 에서 빼고 따로 보인다
+    (`services.places_of`)."""
     state: Mapped[str] = mapped_column(String(20), default="idle", server_default="idle")
     """idle(기다림) · busy(작업 중) · stopping(끝내는 중) · stopped(멈춤)."""
     current_simulation_id: Mapped[uuid.UUID | None] = mapped_column(

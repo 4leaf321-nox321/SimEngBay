@@ -9,16 +9,22 @@
  * 있는데 하나면 여러 사람의 해석이 한 줄로 선다. 줄은 사람마다 번갈아 서지만, 줄 자체가 하나다.
  * Ansys 는 노드락 라이선스라 하나가 정상이므로 말하지 않는다.
  *
- * **집는 솔버와 깔린 도구는 워커가 적은 값이다** — 워커마다 환경 파일 · 이미지가 다르다. 서버
- * 상태(`/server/status`)와 **따로 묻는다**: 그쪽이 오류여도(뒤처진 DB) 이 카드는 떠야 한다.
+ * **집는 솔버 · 집는 풀 곳 · 깔린 도구는 워커가 적은 값이다** — 워커마다 환경 파일 · 이미지가 다르다.
+ * 서버 상태(`/server/status`)와 **따로 묻는다**: 그쪽이 오류여도(뒤처진 DB) 이 카드는 떠야 한다.
+ *
+ * **풀 곳(ADR 0020)** — STE 작업은 솔브 동안 워커 자리를 쥔 채 STE 를 기다리므로, 운영은 STE 만 집는
+ * 워커를 따로 실행한다(`SIMULATION_PLACES=ste`). 그러면 반대로 **그 솔버를 집는 워커는 있는데 그 풀 곳을
+ * 집는 워커는 없는** 일이 생긴다 — 솔버별 줄로는 안 보이므로(집을 워커 수가 0 이 아니다) 따로 빨갛게
+ * 적는다(`place_gaps`).
  */
 
 import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 
 import { simulationApi } from '@/modules/simulations/api'
-import type { WorkerRow } from '@/modules/simulations/api'
-import { SOLVER_LABELS } from '@/modules/simulations/labels'
+import type { WorkerRow, WorkersOverview } from '@/modules/simulations/api'
+import { SOLVE_ON_LABELS, SOLVER_LABELS } from '@/modules/simulations/labels'
+import type { SolveOn } from '@/modules/simulations/labels'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { StatusBadge } from '@/shared/components/StatusBadge'
@@ -49,6 +55,21 @@ function solversOf(row: WorkerRow): string {
   return row.solvers.length === 0
     ? '전부'
     : row.solvers.map((one) => SOLVER_LABELS[one] ?? one).join(' · ')
+}
+
+/** 집는 풀 곳 — 비면 둘 다(설정을 안 건드린 워커 · 풀 곳을 모르던 옛 워커). 모르는 이름은 그대로 보인다. */
+export function placesOf(row: Pick<WorkerRow, 'places'>): string {
+  return row.places.length === 0
+    ? '둘 다'
+    : row.places.map((one) => SOLVE_ON_LABELS[one as SolveOn] ?? one).join(' · ')
+}
+
+/** 풀 곳이 맞는 워커가 없어 기다리는 작업 — 운영자가 할 일까지 말한다(작업 상세의 대기 까닭과 같은 판정). */
+function placeGapLine(gap: WorkersOverview['place_gaps'][number]): string {
+  const solver = SOLVER_LABELS[gap.solver] ?? gap.solver
+  return gap.place === 'ste'
+    ? `STE 클러스터로 푸는 ${solver} 작업 ${gap.queued}개가 기다리지만 STE 작업을 집는 살아 있는 워커가 없습니다 — 지금 워커는 모두 이 서버 작업만 집습니다. STE 작업을 집는 워커를 실행하세요`
+    : `이 서버에서 푸는 ${solver} 작업 ${gap.queued}개가 기다리지만 이 서버 작업을 집는 살아 있는 워커가 없습니다 — 지금 워커는 모두 STE 작업만 집습니다. 이 서버 작업을 집는 워커를 실행하세요`
 }
 
 /**
@@ -86,6 +107,7 @@ export function WorkersCard() {
   const lonely = (data?.queues ?? []).find(
     (one) => one.solver === 'calculix' && one.workers_alive === 1,
   )
+  const placeGaps = data?.place_gaps ?? []
 
   return (
     <section className="space-y-3">
@@ -101,6 +123,17 @@ export function WorkersCard() {
           {SOLVER_LABELS[one.solver] ?? one.solver} 작업 {one.queued}개가 기다리지만 그 솔버를 집는 살아
           있는 워커가 없습니다. 워커를 실행하거나(<span className="font-mono">SIMULATION_SOLVERS</span>) 작업의
           솔버를 바꾸세요.
+        </div>
+      ))}
+
+      {placeGaps.map((gap) => (
+        // **솔버를 집는 워커는 있는데 그 풀 곳은 아무도 안 집는다**(ADR 0020) — 솔버별 줄로는 안 보인다.
+        <div
+          key={`${gap.solver}:${gap.place}`}
+          className="border-destructive/40 bg-destructive/5 text-destructive rounded-md border p-3 text-sm"
+        >
+          {placeGapLine(gap)}(<span className="font-mono">SIMULATION_PLACES</span>, 운영 안내서 「STE 전용
+          워커」).
         </div>
       ))}
 
@@ -128,6 +161,7 @@ export function WorkersCard() {
                 <TableHead>워커</TableHead>
                 <TableHead>상태</TableHead>
                 <TableHead>집는 솔버</TableHead>
+                <TableHead>집는 풀 곳</TableHead>
                 <TableHead>실행기</TableHead>
                 <TableHead>깔린 도구</TableHead>
                 <TableHead>마지막 신호</TableHead>
@@ -145,6 +179,7 @@ export function WorkersCard() {
                     <StatusBadge kind="worker" value={row.state} />
                   </TableCell>
                   <TableCell>{solversOf(row)}</TableCell>
+                  <TableCell>{placesOf(row)}</TableCell>
                   <TableCell className="font-mono text-xs">{row.executor || '—'}</TableCell>
                   <TableCell>
                     <Tools tools={row.tools} />

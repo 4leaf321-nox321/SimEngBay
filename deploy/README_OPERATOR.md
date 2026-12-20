@@ -213,7 +213,9 @@ journalctl -u '<slug>-worker@2' -n 5    # 「솔버 calculix,exudyn」 이 찍�
 ```
 
 파일이 없는 워커는 **전부** 집는다(설정을 안 건드린 설치는 그대로 돈다). 워커 수 자체는
-`WORKER_COUNT` 로 정한다(한 번 주면 기억한다).
+`WORKER_COUNT` 로 정한다(한 번 주면 기억한다). **STE 클러스터를 켰다면** 집을 풀 곳도 워커마다
+정한다(`SIMULATION_PLACES`) — STE 작업은 솔브 동안 워커 자리를 쥔 채 기다리므로 STE 만 집는 워커를
+따로 둔다(9.4 「STE 전용 워커」).
 
 **다물체 동역학(Exudyn)을 받는 판으로 올렸다면 `calculix` 만 적힌 `worker-N.env` 에 `,exudyn` 을
 더한다** — `deploy.sh` 는 이 파일을 쓰지 않는다(운영자의 파일이다). 안 더하면 다물체 작업이 대기에
@@ -604,7 +606,7 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
 | 갱신 뒤 온톨로지의 기준정보(DOE 의 차종 이름 등)가 비었다 | 0015 가 옛 수신 표를 지웠다 — 2절 「온톨로지」 대로 코어 구독을 걸고 첫 받기를 한다. `.env` 의 옛 `ONTOLOGY_SOURCE_*` 는 더 읽지 않는다 |
 | 서버 화면의 「뜻으로 찾기」 가 꺼짐 | 기본이다(이 배포는 Ollama 를 깔지 않는다) — 켜려면 2절 「온톨로지」 의 마지막 줄 |
 | 화면이 500, 로그에 "없는 컬럼" | 마이그레이션이 안 돌았다. `sudo ./deploy.sh update` |
-| **해석 작업이 「대기」 에서 안 움직인다** | 먼저 서버 화면의 「워커 · 솔버」 카드 — **그 솔버를 집는 워커가 있나**(CalculiX 작업인데 워커가 전부 `SIMULATION_SOLVERS=ansys` 면 영원히 대기한다). 워커가 아예 없으면 `systemctl status '<slug>-worker@1'` · `journalctl -u '<slug>-worker@1' -n 50`. 번들에 `worker.service.template` 이 없으면 설치가 건너뛴다(설치 로그에 「워커 유닛 건너뜀」) |
+| **해석 작업이 「대기」 에서 안 움직인다** | 먼저 서버 화면의 「워커 · 솔버」 카드 — **그 솔버를 집는 워커가 있나**(CalculiX 작업인데 워커가 전부 `SIMULATION_SOLVERS=ansys` 면 영원히 대기한다), **그 풀 곳을 집는 워커가 있나**(STE 작업인데 워커가 전부 `SIMULATION_PLACES=local` 이면 — 카드 맨 위와 작업 상세에 빨갛게 적힌다, 9.4 「STE 전용 워커」). 워커가 아예 없으면 `systemctl status '<slug>-worker@1'` · `journalctl -u '<slug>-worker@1' -n 50`. 번들에 `worker.service.template` 이 없으면 설치가 건너뛴다(설치 로그에 「워커 유닛 건너뜀」) |
 | **워커가 10초마다 다시 뜬다**(`journalctl` 에 `No module named app`) | v0.5.0 이하의 워커 유닛이 `/opt/app/backend` 로 옮기지 않고 띄웠다. v0.5.1 이상 번들로 `sudo ./deploy.sh update` — 유닛을 다시 그린다. 손으로 고친 유닛(`--pwd`)도 그때 덮이는데, 새 템플릿이 같은 일을 하므로 괜찮다. 지금은 install · update 끝에 「워커 N 이 떠 있지 않습니다」 와 마지막 기록이 찍힌다 |
 | 해석 작업이 `license` 로 실패한다 | **Ansys** 워커 수가 Mechanical 라이선스 수보다 많다. 줄이려면 `sudo WORKER_COUNT=1 ./deploy.sh update` 로 낮추거나, 아래 「솔버를 갈라 띄우기」 로 Ansys 워커만 하나로 둔다 |
 | **「새 해석 작업」 의 「CAD 폴더에서 선택」 이 「공용 폴더가 설정돼 있지 않습니다」** | `DOE_ROOT_HOST_DIR` 를 한 번도 안 줬다. `sudo DOE_ROOT_HOST_DIR=… ./deploy.sh update` — 그 뒤로는 기억한다 |
@@ -1008,3 +1010,46 @@ STE 가 그때 안 닿으면 관리자의 일은 그대로 되고, 감사 「ste
 | 풀 곳이 「STE 클러스터 — 허용되지 않음」 | 그 사람이 허용되지 않았다 — 관리 › 계정 「STE 허용」 |
 | 작업이 `ste_not_allowed` 로 끝났다 | 대기 중에 허용이 해제됐다(또는 정지) — 허용하고 다시 걸거나 「이 서버에서 다시 풀기」 |
 | 자동 파이프라인의 「빠진 것」 에 `permission` / `solve_on` | STE 로 푸는 profile 인데 서비스 계정이 허용되지 않았다 — 관리 › 계정에서 그 계정을 「STE 허용」 |
+| STE 작업이 「STE 작업을 집는 워커가 없습니다」 로 대기에 머문다 | 살아 있는 워커가 모두 `SIMULATION_PLACES=local` 이다 — STE 전용 워커가 멈췄거나 `WORKER_COUNT` 를 줄이며 내려갔다. 아래 「STE 전용 워커」 대로 STE 를 집는 워커를 둔다 |
+| 이 서버 작업이 「이 서버에서 푸는 작업을 집는 워커가 없습니다」 로 대기에 머문다 | 살아 있는 워커가 모두 `SIMULATION_PLACES=ste` 다 — 이 서버 작업을 집는 워커(`local` 이나 빈 값)를 둔다 |
+| 이 서버의 해석이 STE 작업이 도는 동안 몇 시간씩 대기한다 | 워커가 STE 잡을 기다리며 자리를 쥐고 있다 — 아래 「STE 전용 워커」 |
+
+#### STE 전용 워커 — 이 서버의 해석이 STE 에 묶이지 않게
+
+**STE 작업도 워커 하나가 처음부터 끝까지 맡는다** — 메시 · 덱은 이 서버에서 만들고, 솔브를 STE 잡으로 낸 뒤 **그 잡이
+끝날 때까지 워커 자리를 쥔 채 기다린다**(15초마다 묻는다, 길면 8시간). 그동안 그 워커는 다른 작업을 집지 않는다. STE
+동시 한도(기본 4)만큼 STE 작업이 돌면 워커 넷이 묶이므로, 워커가 넷 이하인 설치는 이 서버에서 풀 작업이 몇 시간씩
+대기에 머문다. 결정과 까닭은 저장소의 `docs/adr/0020-워커마다-집을-풀-곳을-정한다.md`.
+
+그래서 **STE 만 집는 워커를 따로 두고, 나머지 워커는 이 서버 작업만 집게** 한다. 워커마다 `worker-N.env` 의
+`SIMULATION_PLACES` 로 정한다 — `local`(이 서버에서 푸는 작업) · `ste`(STE 로 푸는 작업), 쉼표로 둘 다. 비우거나 안
+적으면 둘 다 집는다(설정을 안 건드린 설치는 그대로 돈다). STE 로 푸는 작업은 CalculiX 뿐이라 STE 전용 워커에는
+`SIMULATION_SOLVERS=calculix` 도 적는다(안 적으면 워커가 기동 기록에 경고를 남긴다).
+
+```bash
+# 예: 이 서버 해석 워커 3개(1 번 Ansys · 2~3 번 CalculiX) + STE 전용 워커 4개(4~7 번)
+cd ~/apps/<slug>
+printf 'SIMULATION_SOLVERS=ansys\nSIMULATION_PLACES=local\n' > worker-1.env
+for i in 2 3; do printf 'SIMULATION_SOLVERS=calculix,exudyn\nSIMULATION_PLACES=local\n' > worker-$i.env; done
+for i in 4 5 6 7; do printf 'SIMULATION_SOLVERS=calculix\nSIMULATION_PLACES=ste\n' > worker-$i.env; done
+# 번들 폴더에서 — 워커 수를 늘리고 다시 띄운다. 끝에 「STE 전용 워커 4 개 … 권장 수에 세지 않습니다」 가 찍힌다
+sudo APP_SLUG=<slug> WORKER_COUNT=7 ./deploy.sh update
+journalctl -u '<slug>-worker@4' -n 5    # 「솔버 calculix, 풀 곳 ste」 가 찍힌다
+```
+
+- **몇 개 — STE 동시 한도와 같게(기본 4).** 더 두어도 한도를 넘는 STE 작업은 대기에서 기다리므로 남는 워커는 놀고,
+  적으면 한도만큼 STE 에 내지 못한다. 한도를 0(없음)으로 두었다면 STE 전용 워커 수가 곧 동시에 도는 STE 작업
+  수다. 관리 › 서버 「해석 설정」 에서 한도를 바꾸면 이 수도 맞춘다.
+- **STE 전용 워커는 번호 끝에 둔다.** `WORKER_COUNT` 를 줄이면 번호가 큰 워커부터 내려간다 — 이 서버 워커를 줄이려다
+  STE 전용 워커를 내리지 않게, 줄이기 전에 `worker-N.env` 를 다시 나눈다.
+- **권장 워커 수에 세지 않는다** — `deploy.sh` 는 `worker-N.env` 에 `SIMULATION_PLACES=ste` 만 적힌 워커를 「권장 워커
+  수」 에서 빼고 그 수를 한 줄로 말한다. 대부분 STE 를 기다리기만 한다. 다만 **메시와 결과 뽑기는 이 서버에서** 하므로
+  그동안은 이 서버의 코어 · 메모리를 쓰고, 워커 묶음의 상한(위 2절 「워커 묶음」)은 STE 전용 워커에도 그대로다.
+- **메시의 스레드 수는 워커마다 정하지 않는다** — gmsh · ccx 가 받는 스레드 수(`OMP_NUM_THREADS`)는 작업마다 고정되는
+  「점당 스레드 수」(관리 › 서버 「해석 설정」, 기본 2 — STE 잡이 청하는 ncpu 와 같은 값, 고유치 덱의 STE 잡만 1)다.
+  `worker-N.env` 에 적은 `OMP_NUM_THREADS` 는 작업의 값에 진다.
+- **모두 `local` 이면 STE 작업은 까닭을 단 채 기다린다** — STE 전용 워커가 멈추거나 빠지면 STE 작업이 대기에 남고, 작업
+  상세에 「STE 작업을 집는 워커가 없습니다 — 운영자가 STE 작업을 집는 워커를 실행해야 합니다」 가, 「워커 · 솔버」 카드
+  맨 위에 같은 뜻이 빨갛게 적힌다. 반대로 모두 `ste` 면 이 서버 작업이 같은 식으로 기다린다. 「대기」 배지만 남고 아무도
+  말해 주지 않는 일은 없다.
+- 확인은 「워커 · 솔버」 카드의 「집는 풀 곳」 칸 — 워커마다 「이 서버」 · 「STE 클러스터」 · 「둘 다」.

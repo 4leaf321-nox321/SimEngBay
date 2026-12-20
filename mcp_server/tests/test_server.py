@@ -678,6 +678,40 @@ def test_대기_중이면_줄의_어디쯤인지와_워커가_없는지를_말�
     assert "워커가 없다" in _run(server.job_get, "j1")["next"]
 
 
+def test_워커가_비어도_안_집히는_대기는_까닭과_할_일을_가른다() -> None:
+    """그 풀 곳을 집는 워커가 없으면(ADR 0020) 기다리라고 하지 않고 사람에게 알리게 하고, STE
+    동시 한도면(E-6) 그 까닭을 전하며 다시 묻게 한다."""
+    line = {"solver": "calculix", "queued": 7, "mine_ahead": 2, "people": 3, "running": 4}
+    stranded = "STE 작업을 집는 워커가 없습니다 — 운영자가 그 워커를 실행해야 합니다."
+    _serve(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "id": "j1",
+                "status": "queued",
+                "queue": {**line, "workers_alive": 4, "held": stranded, "held_by": "places"},
+            },
+        )
+    )
+    told = _run(server.job_get, "j1")["next"]
+    assert stranded in told
+    assert "끝났다고 말하지 않는다" in told and "wait_seconds" not in told
+
+    full = "STE 동시 작업 한도(이 서버 전체 4개)가 찼습니다 — 도는 STE 작업이 끝나면 집힙니다."
+    _serve(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "id": "j1",
+                "status": "queued",
+                "queue": {**line, "workers_alive": 4, "held": full, "held_by": "ste_limit"},
+            },
+        )
+    )
+    told = _run(server.job_get, "j1")["next"]
+    assert full in told and "wait_seconds=25" in told
+
+
 def test_실패한_작업은_단계의_오류와_조건_줄을_싣는다() -> None:
     _serve(
         lambda _r: httpx.Response(
@@ -1007,9 +1041,19 @@ def test_서버_상태는_누구나_솔버_요약_관리자는_워커까지() ->
     # 관리자가 아니면 /workers 가 404·403 — 요약만 준다.
     assert _run(server.server_status) == {"solvers": solvers}
 
+    gaps = [{"solver": "calculix", "place": "ste", "queued": 2}]
     detail = {
         "queues": [{"solver": "calculix", "queued": 3, "running": 1}],
-        "workers": [{"id": "h:1", "state": "busy", "hostname": "h", "tools": {"ccx": "/x"}}],
+        "workers": [
+            {
+                "id": "h:1",
+                "state": "busy",
+                "hostname": "h",
+                "places": ["local"],
+                "tools": {"ccx": "/x"},
+            }
+        ],
+        "place_gaps": gaps,
         "license_holders": [],
         "alive": 1,
     }
@@ -1023,8 +1067,17 @@ def test_서버_상태는_누구나_솔버_요약_관리자는_워커까지() ->
     assert got["queues"] == detail["queues"]
     # 설치 경로(도구) · 호스트는 싣지 않는다 — 판단에 필요한 것만.
     assert got["workers"] == [
-        {"id": "h:1", "state": "busy", "solvers": None, "silent_seconds": None, "job": None}
+        {
+            "id": "h:1",
+            "state": "busy",
+            "solvers": None,
+            "places": ["local"],
+            "silent_seconds": None,
+            "job": None,
+        }
     ]
+    # 풀 곳이 맞는 워커가 없어 기다리는 작업(ADR 0020) — 운영자가 할 일이라 그대로 싣는다.
+    assert got["place_gaps"] == gaps
 
 
 def test_DOE_모드_수_바꿔_다시_걸기는_제_경로로_모드_수를_싣는다() -> None:

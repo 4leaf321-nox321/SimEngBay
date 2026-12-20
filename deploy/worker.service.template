@@ -35,6 +35,17 @@ WorkingDirectory=@@INSTALL_DIR@@
 #     echo SIMULATION_SOLVERS=ansys           > @@INSTALL_DIR@@/worker-1.env  # 라이선스 하나
 #     echo SIMULATION_SOLVERS=calculix,exudyn > @@INSTALL_DIR@@/worker-2.env  # 코어 수만큼
 #
+# **STE 전용 워커**(ADR 0020) — STE 작업은 솔브 동안 워커 자리를 쥔 채 STE 잡을 기다린다(길면
+# 8시간). 그동안 이 서버의 해석이 밀리지 않게 STE 만 집는 워커를 STE 동시 한도(기본 4)만큼 뒤
+# 번호에 더 두고(WORKER_COUNT 를 그만큼 늘린다), 나머지 워커는 이 서버 작업만 집게 한다:
+#
+#     echo SIMULATION_PLACES=local >> @@INSTALL_DIR@@/worker-1.env   # 1~2 번: 이 서버 작업만
+#     echo SIMULATION_PLACES=local >> @@INSTALL_DIR@@/worker-2.env
+#     printf 'SIMULATION_SOLVERS=calculix\nSIMULATION_PLACES=ste\n' > @@INSTALL_DIR@@/worker-3.env
+#
+# (3~6 번 모두 같게 — STE 로 푸는 작업은 CalculiX 뿐이다.) 풀 곳(`SIMULATION_PLACES`)을 안 적은
+# 워커는 둘 다 집는다.
+#
 # 안 두면 그 워커는 **전부** 집는다(설정을 안 건드린 설치는 그대로 돈다).
 EnvironmentFile=-@@INSTALL_DIR@@/worker-%i.env
 

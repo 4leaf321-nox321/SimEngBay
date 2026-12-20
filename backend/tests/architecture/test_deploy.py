@@ -326,6 +326,53 @@ _no_bash = pytest.mark.skipif(
 )
 
 
+@_no_bash
+def test_STE_전용_워커는_worker_env_의_풀_곳으로_센다(tmp_path: Path) -> None:
+    """권장 워커 수에서 빼는 워커(ADR 0020) — `SIMULATION_PLACES` 가 `ste` 뿐인 워커.
+    systemd 가 읽는 대로 읽는다: 같은 이름이면 마지막 줄, 따옴표 · 빈칸 · CR(Windows 에서 쓴
+    파일)은 빼고, `#` 줄은 주석이다. 파일이 없거나 비었으면 둘 다 집는 워커다."""
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    pieces = [_piece(text, name) for name in ("worker_env_get", "ste_only_workers")]
+    install = tmp_path / "install"
+    install.mkdir()
+    files = {
+        1: "SIMULATION_PLACES=ste\n",  # 센다
+        2: 'SIMULATION_SOLVERS=calculix\r\nSIMULATION_PLACES = "ste"\r\n',  # 센다
+        3: "SIMULATION_PLACES=local,ste\n",
+        4: "SIMULATION_PLACES=ste\nSIMULATION_PLACES=local\n",
+        5: "# SIMULATION_PLACES=ste\nSIMULATION_SOLVERS=calculix\n",
+        6: "SIMULATION_PLACES=ste,\n",  # 센다
+        8: "SIMULATION_PLACES='ste'\n",  # 센다 — 7 번은 파일이 없다
+        9: "SIMULATION_PLACES=\n",
+    }
+    for number, body in files.items():
+        (install / f"worker-{number}.env").write_text(body, encoding="utf-8")
+    script = "set -euo pipefail\n" + "\n".join(pieces) + "\nste_only_workers\n"
+    done = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", script],
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "INSTALL_DIR": str(install),
+            "WORKER_COUNT": "9",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "4"
+
+
+def test_워커_유닛_템플릿이_STE_전용_워커를_보여_준다() -> None:
+    """운영자가 템플릿 주석을 보고 쓴다 — STE 로 푸는 작업은 CalculiX 뿐이라 둘을 함께
+    적는다."""
+    template = (DEPLOY / "worker.service.template").read_text(encoding="utf-8")
+    assert "SIMULATION_SOLVERS=calculix\\nSIMULATION_PLACES=ste" in template
+    assert "SIMULATION_PLACES=local" in template
+    guide = (DEPLOY / "README_OPERATOR.md").read_text(encoding="utf-8")
+    assert "#### STE 전용 워커" in guide
+
+
 def test_prepare_는_apptainer_를_기본_저장소에서_바로_찾지_않는다() -> None:
     """패키지 목록에 apptainer 를 넣으면 새 우분투 서버에서 apt 가 통째로 실패한다."""
     text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")

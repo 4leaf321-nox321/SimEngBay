@@ -1190,17 +1190,55 @@ MemorySwapMax=0
 EOF
 }
 
+# 그 워커의 `worker-<N>.env` 에 적힌 값(같은 이름이 여럿이면 마지막 줄) — 없으면 빈 값. 따옴표 ·
+# 빈칸 · CR(Windows 에서 쓴 파일)은 뺀다.
+worker_env_get() {  # $1 = 워커 번호, $2 = 이름
+    local file="$INSTALL_DIR/worker-$1.env"
+    [[ -f "$file" ]] || return 0
+    sed -n "s|^[[:space:]]*$2[[:space:]]*=||p" "$file" | tail -n1 | tr -d "\r\"' \t"
+}
+
+# **STE 전용 워커 수**(ADR 0020) — `worker-<N>.env` 에 `SIMULATION_PLACES=ste` 만 적힌 워커. STE 작업은
+# 솔브 동안 STE 잡을 기다리기만 해서 이 서버의 코어 · 메모리를 거의 안 쓴다(메시 · 추출만 여기서 한다).
+# 비었거나 `local` 이 섞이면 이 서버에서 푸는 워커다.
+ste_only_workers() {
+    local i n=0 places one only
+    local -a parts
+    for (( i = 1; i <= WORKER_COUNT; i++ )); do
+        places="$(worker_env_get "$i" SIMULATION_PLACES)"
+        [[ -n "$places" ]] || continue
+        only=1
+        IFS=',' read -ra parts <<< "$places"
+        for one in "${parts[@]}"; do
+            [[ -z "$one" || "$one" == ste ]] || only=0
+        done
+        (( only )) && n=$(( n + 1 ))
+    done
+    echo "$n"
+}
+
 # 권장 워커 수 — 코어로도 메모리로도 넘지 않게. 넘게 띄워도 묶음이 지키지만, 그때는 해석끼리
-# 서로 느려지거나(코어) 큰 해석이 끊긴다(메모리). 말만 하고 막지 않는다.
+# 서로 느려지거나(코어) 큰 해석이 끊긴다(메모리). 말만 하고 막지 않는다. **STE 전용 워커는 세지
+# 않는다** — 대부분 STE 를 기다리기만 한다(ADR 0020).
 worker_advice() {
     worker_limits
     local by_cpu=$(( SLICE_CPU_PERCENT / 100 / WORKER_JOB_CPUS )); (( by_cpu < 1 )) && by_cpu=1
     local by_mem=$(( SLICE_MEM_MB / WORKER_JOB_MEM_MB )); (( by_mem < 1 )) && by_mem=1
     local advised=$(( by_cpu < by_mem ? by_cpu : by_mem ))
+    local light heavy
+    light="$(ste_only_workers)"
+    heavy=$(( WORKER_COUNT - light ))
     info "워커 묶음 상한: CPU ${SLICE_CPU_PERCENT}% · 메모리 $SLICE_MEMORY_MAX (이 서버 코어 $HOST_CPUS · 메모리 $(( HOST_MEM_MB / 1024 ))G) — 권장 워커 수 $advised 개 이하"
-    if (( WORKER_COUNT > advised )); then
-        warn "워커 $WORKER_COUNT 개는 이 서버에 많습니다 — 한 해석이 코어 ${WORKER_JOB_CPUS}개 · 메모리 $(( WORKER_JOB_MEM_MB / 1024 ))G 남짓을 쓰면 해석끼리 느려지거나 큰 해석이 「메모리 부족」 으로 끊깁니다."
-        echo "    sudo APP_SLUG=$APP_SLUG WORKER_COUNT=$advised ./deploy.sh update"
+    if (( light > 0 )); then
+        info "STE 전용 워커 $light 개(worker-N.env 의 SIMULATION_PLACES=ste)는 권장 수에 세지 않습니다 — 솔브 동안 STE 를 기다리기만 합니다. 이 서버에서 푸는 워커는 $heavy 개입니다."
+    fi
+    if (( heavy > advised )); then
+        if (( light > 0 )); then
+            warn "이 서버에서 푸는 워커 $heavy 개는 이 서버에 많습니다 — 한 해석이 코어 ${WORKER_JOB_CPUS}개 · 메모리 $(( WORKER_JOB_MEM_MB / 1024 ))G 남짓을 쓰면 해석끼리 느려지거나 큰 해석이 「메모리 부족」 으로 끊깁니다. WORKER_COUNT 를 줄이면 번호가 큰 워커부터 내려가니, worker-N.env 를 다시 나눠 STE 전용 워커를 뒤 번호에 둔 뒤 줄이세요."
+        else
+            warn "워커 $WORKER_COUNT 개는 이 서버에 많습니다 — 한 해석이 코어 ${WORKER_JOB_CPUS}개 · 메모리 $(( WORKER_JOB_MEM_MB / 1024 ))G 남짓을 쓰면 해석끼리 느려지거나 큰 해석이 「메모리 부족」 으로 끊깁니다."
+        fi
+        echo "    sudo APP_SLUG=$APP_SLUG WORKER_COUNT=$(( advised + light )) ./deploy.sh update"
     fi
 }
 

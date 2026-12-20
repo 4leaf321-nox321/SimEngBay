@@ -667,6 +667,70 @@ def test_작은_서버에_워커가_많으면_권장_수를_말한다(bundle: Pa
     assert "WORKER_COUNT=1 ./deploy.sh update" in said
 
 
+def _worker_env(install: Path, number: int, body: str) -> None:
+    install.mkdir(parents=True, exist_ok=True)
+    (install / f"worker-{number}.env").write_text(body, encoding="utf-8")
+
+
+def test_STE_전용_워커는_권장_워커_수에_세지_않는다(bundle: Path, tmp_path: Path) -> None:
+    """ADR 0020 — STE 만 집는 워커는 솔브 동안 STE 를 기다리기만 한다. 그 수를 한 줄로
+    말한다."""
+    install = tmp_path / "apps" / "testplatform"
+    _worker_env(install, 1, "SIMULATION_SOLVERS=ansys\nSIMULATION_PLACES=local\n")
+    for number in (2, 3, 4, 5):
+        _worker_env(install, number, "SIMULATION_SOLVERS=calculix\nSIMULATION_PLACES=ste\n")
+    etc = tmp_path / "etc"
+    # 코어 4 · 메모리 8 GB 면 권장 1 개 — STE 전용 넷을 빼면 이 서버에서 푸는 워커는 하나다.
+    quiet = render(
+        bundle,
+        etc,
+        INSTALL_DIR=str(install),
+        HOST_CPUS="4",
+        HOST_MEM_MB="8192",
+        WORKER_COUNT="5",
+    )
+    said = quiet.stdout + quiet.stderr
+    assert "권장 워커 수 1 개 이하" in said
+    assert "STE 전용 워커 4 개(worker-N.env 의 SIMULATION_PLACES=ste)는 권장 수에 세지" in said
+    assert "이 서버에서 푸는 워커는 1 개입니다" in said
+    assert "많습니다" not in said
+
+    # 6 번은 파일이 없다 — 둘 다 집는 워커라 이 서버에서 푸는 워커로 센다.
+    loud = render(
+        bundle,
+        etc,
+        INSTALL_DIR=str(install),
+        HOST_CPUS="4",
+        HOST_MEM_MB="8192",
+        WORKER_COUNT="6",
+    )
+    said = loud.stdout + loud.stderr
+    assert "이 서버에서 푸는 워커 2 개는 이 서버에 많습니다" in said
+    # 줄이면 번호가 큰 워커부터 내려간다 — STE 전용 워커를 뒤 번호에 두고 줄이라고 말한다.
+    assert "worker-N.env 를 다시 나눠 STE 전용 워커를 뒤 번호에 둔 뒤 줄이세요" in said
+    assert "WORKER_COUNT=5 ./deploy.sh update" in said
+
+
+def test_STE_전용_워커가_없으면_권장_수의_말은_그대로다(bundle: Path, tmp_path: Path) -> None:
+    """둘 다 집는 워커(`local,ste` · 빈 값)는 이 서버에서 푸는 워커다 — 옛 설치는 말이 같다."""
+    install = tmp_path / "apps" / "testplatform"
+    _worker_env(install, 1, "SIMULATION_PLACES=local,ste\n")
+    _worker_env(install, 2, "SIMULATION_SOLVERS=calculix\n")
+    etc = tmp_path / "etc"
+    done = render(
+        bundle,
+        etc,
+        INSTALL_DIR=str(install),
+        HOST_CPUS="4",
+        HOST_MEM_MB="8192",
+        WORKER_COUNT="2",
+    )
+    said = done.stdout + done.stderr
+    assert "STE 전용 워커" not in said
+    assert "워커 2 개는 이 서버에 많습니다" in said
+    assert "WORKER_COUNT=1 ./deploy.sh update" in said
+
+
 def test_사람이_정한_상한은_기억한다(bundle: Path, tmp_path: Path) -> None:
     etc = tmp_path / "etc"
     render(

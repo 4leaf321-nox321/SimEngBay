@@ -10,10 +10,14 @@
  * 비밀이라 `.env` 에 남는다. 대신 STE 묶음 끝의 「연결 점검」 이 **사람 토큰 없이** 그 값들로 STE 에
  * 닿는지 · 위임 비밀이 맞는지를 본다(`GET /server/ste-check` — STE 의 health · sso/verify, 2026-12-18). 2026-12-19
  * 부터 이 서버가 쓰는 창구(STE 의 `/openapi.json`)와 client 이름도 본다.
+ *
+ * STE 묶음 머리에 「STE 를 쓸 수 있는 사람 N명」 — 누가 쓰나는 사람마다 시스템 관리자가 관리 › 계정에서
+ * 정한다(2026-12-20 사용자 결정). 서버가 센 수(`/accounts/summary` 의 `ste_allowed`)를 그대로 쓴다.
  */
 
 import { useState } from 'react'
 
+import { accountApi } from '@/modules/accounts/api'
 import { api } from '@/shared/api/client'
 import type { RuntimeSetting, SteCheck } from '@/shared/api/types'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -218,6 +222,21 @@ function SteCheckPanel() {
   )
 }
 
+/**
+ * STE 를 쓸 수 있는 사람의 수 — 정지 · 삭제된 계정은 세지 않는다(서버가 센다). 못 읽으면 줄을 두지 않는다.
+ */
+function SteUsersLine() {
+  const summary = useResource(() => accountApi.summary(), [])
+  const count = summary.data?.ste_allowed
+  if (typeof count !== 'number') return null
+  return (
+    <p className="text-sm" data-testid="ste-users">
+      STE 를 쓸 수 있는 사람 <span className="font-medium">{count.toLocaleString()}명</span> — 관리 › 계정에서
+      정합니다
+    </p>
+  )
+}
+
 export function RuntimeSettingsCard() {
   const settings = useResource(() => api.get<RuntimeSetting[]>('/server/settings'), [])
   if (settings.error) return <ErrorNotice error={settings.error} />
@@ -235,6 +254,7 @@ export function RuntimeSettingsCard() {
       {GROUPS.map((group) => (
         <div key={group.key} className="space-y-2">
           <h3 className="text-sm font-medium">{group.title}</h3>
+          {group.key === 'ste' && <SteUsersLine />}
           <ul className="space-y-2">
             {rows
               .filter((row) => row.group === group.key)

@@ -26,7 +26,7 @@ from app.config import get_settings
 from app.core.calculix import ste
 from app.modules.simulations import services
 from app.modules.simulations.models import Simulation
-from tests.api.conftest import Signed
+from tests.api.conftest import Signed, allow_ste
 from tests.fake_ste import CLIENT, UNAVAILABLE, FakeSte, Job, cluster_info, nodes
 
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
@@ -41,6 +41,13 @@ SPEC = {
     "material_from": "spec",
     "mesh": {"element_size_mm": 5},
 }
+
+
+@pytest.fixture
+def member(member: Signed, db: Session) -> Signed:
+    """이 파일의 사람은 **STE 사용이 허용돼 있다** — 2026-12-20 사용자 결정으로 기본은 아무도
+    못 쓴다. 허용이 없을 때의 길은 `test_ste_access.py` 가 본다."""
+    return allow_ste(db, member)
 
 
 @pytest.fixture(autouse=True)

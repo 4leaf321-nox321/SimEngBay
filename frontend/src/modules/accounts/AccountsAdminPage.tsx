@@ -3,6 +3,10 @@
  *
  * **승인 대기가 맨 위에 온다.** 관리자가 할 일이 목록 맨 위에 있어야 한다 —
  * 이름순으로 두면 대기 하나를 찾으려고 세 쪽을 넘겨야 하고, 그러면 며칠씩 방치된다.
+ *
+ * **STE 를 쓸 수 있는 사람도 여기서 정한다**(2026-12-20 사용자 결정). STE 는 위임 비밀로 부르는 쪽이 준
+ * 아무 이메일에 계정을 만들어 주고 「누가 쓰나」 를 부르는 쪽에 맡긴다 — 그래서 이 화면이 거른다. 목록의
+ * 「STE」 칸이 누가 허용됐는지 보이고, 단추는 「STE 허용 · STE 허용 해제」(확인 창을 거친다).
  */
 
 import { useState } from 'react'
@@ -86,6 +90,9 @@ export default function AccountsAdminPage() {
   // **시스템 관리자 지정은 한 번 누르면 끝나는 일이 아니다.** 그 계정은 전 부서의 자료와
   // 계정 · 서버 설정을 다루게 된다 — 잘못 누른 것을 알아채는 자리가 어디에도 없다.
   const [promoting, setPromoting] = useState<Account | null>(null)
+  // **STE 사용 허용도 확인을 거친다** — 허용하면 그 사람 명의로 STE 잡이 나가고(STE 가 계정을 만든다),
+  // 해제하면 대기 중인 그 사람의 STE 작업이 솔브 직전에 멈춘다.
+  const [steOf, setSteOf] = useState<Account | null>(null)
   const [note, setNote] = useState('')
   // **희망 부서가 없는 신청**(HWAX 포털로 들어온 신청 · 신청한 부서가 없어진 것) — 그대로
   // 승인하면 서버가 「부서를 골라 주세요」 로 거절하는데 고를 자리가 없었다. 승인할 때 묻는다.
@@ -292,6 +299,7 @@ export default function AccountsAdminPage() {
               <TableHead>아이디</TableHead>
               <TableHead>이름</TableHead>
               <TableHead>상태</TableHead>
+              <TableHead>STE</TableHead>
               <TableHead>소속</TableHead>
               <TableHead>신청/승인</TableHead>
               <TableHead className="text-right">처리</TableHead>
@@ -317,6 +325,14 @@ export default function AccountsAdminPage() {
                 </TableCell>
                 <TableCell>
                   <StatusBadge kind="account" value={one.status} />
+                </TableCell>
+                {/* 누가 STE 를 쓸 수 있나 — 정지 · 삭제된 계정은 칸이 켜져 있어도 못 쓴다(서버가 본다). */}
+                <TableCell className="text-sm">
+                  {one.ste_allowed ? (
+                    <span className="font-medium text-emerald-700 dark:text-emerald-400">허용</span>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
                 </TableCell>
                 {/* **이름으로 적는다.** slug(hq)는 주소지 부서 이름이 아니고, 사람은
                     자기 부서를 「본사」 로 안다. 대표 소속을 앞에 두고 별표를 붙인다. */}
@@ -385,6 +401,9 @@ export default function AccountsAdminPage() {
                         onClick={() => setPromoting(one)}
                       >
                         {one.is_system_admin ? '관리자 해제' : '관리자 지정'}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setSteOf(one)}>
+                        {one.ste_allowed ? 'STE 허용 해제' : 'STE 허용'}
                       </Button>
                       <Button
                         size="sm"
@@ -467,6 +486,39 @@ export default function AccountsAdminPage() {
           setPromoting(null)
         }}
         onClose={() => setPromoting(null)}
+      />
+
+      <ConfirmDialog
+        open={steOf !== null}
+        title={
+          steOf?.ste_allowed
+            ? `${steOf?.email} 의 STE 사용 허용을 해제합니다`
+            : `${steOf?.email} 의 STE 사용을 허용합니다`
+        }
+        description={
+          steOf?.ste_allowed ? (
+            <>
+              STE 에서 새로 푸는 일(작업 생성 · 다시 실행 · DOE 가져오기 · MCP · 자동 파이프라인)이 곧바로
+              막히고, 대기 중인 그 사람의 STE 작업은 솔브 직전에 실패로 끝납니다 — 이 서버로 몰래 풀지
+              않습니다. <b>지금 STE 에서 도는 잡은 끝까지 두고</b>, 모두 끝나면 이 서버가 받은 그 사람의 STE
+              토큰을 폐기합니다(포털 · STE 웹의 토큰은 그대로입니다).
+            </>
+          ) : (
+            <>
+              이 계정은 새 해석 작업 · DOE 가져오기의 「풀 곳」 에서 <b>STE 클러스터</b>를 선택할 수 있게
+              됩니다. 솔브는 이 사람 명의의 STE 잡으로 나가고, STE 는 처음 보는 이메일이면 계정을
+              생성합니다 — 누가 STE 를 쓰는지는 이 화면이 정합니다. 되돌리려면 같은 자리에서 해제합니다.
+            </>
+          )
+        }
+        confirmLabel={steOf?.ste_allowed ? 'STE 허용 해제' : 'STE 허용'}
+        destructive={Boolean(steOf?.ste_allowed)}
+        onConfirm={async () => {
+          if (!steOf) return
+          await act(() => accountApi.setSteAllowed(steOf.id, !steOf.ste_allowed))
+          setSteOf(null)
+        }}
+        onClose={() => setSteOf(null)}
       />
 
       <ConfirmDialog

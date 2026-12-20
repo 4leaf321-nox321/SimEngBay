@@ -24,6 +24,7 @@ from app.modules.accounts.schemas import (
     RejectRequest,
     SignupOut,
     SignupRequest,
+    SteAccessRequest,
     SystemAdminRequest,
     TemporaryPasswordResponse,
     TokenRevokeRequest,
@@ -54,7 +55,7 @@ def signup(payload: SignupRequest, db: Session = Depends(get_db)) -> SignupOut:
 def account_summary(
     _: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> AccountSummaryOut:
-    """활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가.
+    """활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가, STE 를 쓸 수 있는 사람이 몇 명인가.
 
     관리자가 1명이면 화면이 안내 한 줄을 띄운다 — 그 사람이 잠기면 복구 경로가
     서버 콘솔뿐이다.
@@ -62,6 +63,7 @@ def account_summary(
     return AccountSummaryOut(
         active_system_admins=services.active_system_admin_count(db),
         pending=services.pending_count(db),
+        ste_allowed=services.ste_allowed_count(db),
     )
 
 
@@ -203,6 +205,22 @@ def set_system_admin(
 ) -> AccountOut:
     user = services.set_system_admin(
         db, user_id=account_id, grant=payload.is_system_admin, actor=admin
+    )
+    return services.account_out(db, user)
+
+
+@router.post("/{account_id}/ste", response_model=AccountOut)
+def set_ste_access(
+    account_id: uuid.UUID,
+    payload: SteAccessRequest,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AccountOut:
+    """STE 사용을 허용 · 해제한다(2026-12-20 사용자 결정 — 시스템 관리자가 정한다). 감사
+    `account.ste_changed`. 해제는 새 STE 사용을 곧바로 막고, 이 서버가 받은 그 사람의 STE
+    토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다(이미 도는 잡은 끝까지 둔다)."""
+    user = services.set_ste_allowed(
+        db, user_id=account_id, allowed=payload.ste_allowed, actor=admin
     )
     return services.account_out(db, user)
 

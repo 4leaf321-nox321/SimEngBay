@@ -91,6 +91,11 @@ PROFILE_TOGGLED = "autopipe.profile_toggled"
 #: 폴더 · 설정 문제(박스의 일)로 읽는 가져오기 오류 — 그 밖의 가져오기 오류는 profile 의
 #: 스펙 문제다(`input`).
 _INFRA_CODES = frozenset(code("SIMULATIONS", n) for n in (14, 19, 20, 21))
+#: STE 로 풀 수 없는 까닭(`simulations_services.ste_refusal`) — 설정 없음은 박스의 일(`infra`),
+#: 사용 허용 없음은 시스템 관리자의 일(`permission`). 둘 다 이름은 `solve_on`.
+_STE_CODES = frozenset(
+    {simulations_services.STE_UNCONFIGURED, simulations_services.STE_FORBIDDEN}
+)
 #: 스터디 id 의 꼴 — 16진수(사이에 `-` 가 있어도 된다). 경로 · 이름은 받지 않는다(이름으로
 #: 찾으면 엉뚱한 스터디를 건다, `simulations_services.doe_folders`).
 _STUDY_ID = re.compile(r"[0-9A-Fa-f][0-9A-Fa-f-]{5,119}")
@@ -553,6 +558,18 @@ def folder_hash(folder: Path) -> str:
     return digest.hexdigest()
 
 
+def _ste_lack(refused: AppError) -> tuple[str, str, str]:
+    """STE 를 못 쓰는 까닭 → 빠진 것 한 줄(종류 · 이름 · 까닭)."""
+    if refused.code == simulations_services.STE_FORBIDDEN:
+        return (
+            "permission",
+            "solve_on",
+            "STE 로 푸는 profile 인데 서비스 계정에 STE 사용이 허용되지 않았습니다 — 시스템 "
+            "관리자가 관리 › 계정에서 그 계정의 STE 사용을 허용해야 합니다.",
+        )
+    return "infra", "solve_on", refused.message
+
+
 def _upstream_study(upstream: dict[str, Any] | None) -> tuple[str | None, str]:
     """앞 단계 봉투들의 `artifacts` 에서 `compcore_study` 하나 → (스터디 id, 못 찾은 까닭)."""
     found: list[str] = []
@@ -679,13 +696,13 @@ def _examine(
             seen.lack("permission", "service_account", problem)
         return seen
     assert account.user is not None
-    if str(version.spec.get("solve_on") or "") in policy.HUMAN_ONLY_SOLVE_ON:
-        seen.lack(
-            "permission",
-            "solve_on",
-            "STE 로 푸는 profile 입니다 — STE 는 사람 명의로만 풀어 서비스 계정으로는 낼 수 "
-            "없습니다.",
-        )
+    if str(version.spec.get("solve_on") or "") == "ste":
+        # **STE 는 서비스 계정에도 시스템 관리자가 허용했을 때만**(2026-12-20 사용자 결정 —
+        # 관리 › 계정). 가져오기와 같은 판정(`ste_refusal`)이라 「확인에서는 된다던 것이 걸 때
+        # 막히는」 일이 없다. 폴더를 보기 전에 말한다 — 폴더가 없어도 이 까닭은 보인다.
+        refused = simulations_services.ste_refusal(db, account.user)
+        if refused is not None:
+            seen.lack(*_ste_lack(refused))
 
     study_id, why = _upstream_study(upstream)
     if study_id is None:
@@ -729,7 +746,11 @@ def _examine(
             db, user=account.user, path_text=str(folder), spec_raw=version.spec
         )
     except AppError as failure:
-        if failure.code in _INFRA_CODES:
+        if failure.code in _STE_CODES:
+            # 위에서 이미 말했으면 두 번 적지 않는다(같은 판정이다).
+            if not any(one.name == "solve_on" for one in seen.missing):
+                seen.lack(*_ste_lack(failure))
+        elif failure.code in _INFRA_CODES:
             seen.lack("infra", "doe_folder", failure.message)
         else:
             seen.lack(
@@ -761,14 +782,6 @@ def _examine(
             "input",
             policy.INPUT_STUDY_KIND,
             "걸 수 있는 설계점이 없습니다" + (f" — {_skip_text(rows)}" if rows else ""),
-        )
-    if not any(one.name == "solve_on" for one in seen.missing) and any(
-        one.solve_on in policy.HUMAN_ONLY_SOLVE_ON for one in plan.planned
-    ):
-        seen.lack(
-            "permission",
-            "solve_on",
-            "STE 로 풀 점이 있습니다 — STE 는 사람 명의로만 풉니다.",
         )
     criteria = [Criterion.model_validate(one) for one in version.criteria or []]
     objective = Objective.model_validate(version.objective) if version.objective else None

@@ -120,10 +120,6 @@ MAX_POINT_NOTES = 20
 #: 까닭 한 줄의 길이 상한(글자).
 NOTE_CHARS = 300
 
-#: STE 는 **건 사람 명의로만** 낸다(`calculix/ste.py` — AGENTS.md 「STE 에서 풀 때」) — 서비스
-#: 계정으로는 못 내므로 막는다.
-HUMAN_ONLY_SOLVE_ON = ("ste",)
-
 #: `idem_key` — 엔진이 만드는 64자 소문자 16진수(계약 §2). `fullmatch` 로 본다.
 IDEM_KEY = re.compile(r"[0-9a-f]{64}")
 

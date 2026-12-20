@@ -370,6 +370,8 @@ class FakeSte:
         self.slurm_ids = iter(range(4101, 10**6))
         #: 기록 — 시험이 본다.
         self.mints: list[tuple[str, str]] = []
+        #: 회수 요청(`/api/auth/sso/revoke`, 문을 지난 것) — (이메일, client, 통로 전부였나).
+        self.revokes: list[tuple[str, str, bool]] = []
         #: 낸 토큰 전부(죽인 것까지) — 작업 폴더 · 장부에 새지 않았나 보는 시험.
         self.issued: list[str] = []
         self.requests: list[tuple[str, str, str | None]] = []
@@ -396,9 +398,9 @@ class FakeSte:
                 self.tokens.pop(token, None)
 
     def fault(self, route: str, *codes: int) -> None:
-        """다음 `route` 요청 몇 번을 이 코드로 답한다(`sso` · `verify` · `me` · `health` ·
-        `openapi` · `new_upload` · `put` · `submit` · `listing` · `status` · `cancel` ·
-        `patch` · `result` · `summary` · `file` · `cluster` · `app`)."""
+        """다음 `route` 요청 몇 번을 이 코드로 답한다(`sso` · `verify` · `revoke` · `me` ·
+        `health` · `openapi` · `new_upload` · `put` · `submit` · `listing` · `status` ·
+        `cancel` · `patch` · `result` · `summary` · `file` · `cluster` · `app`)."""
         self.faults.setdefault(route, []).extend(codes)
 
     def now(self) -> str:
@@ -535,6 +537,9 @@ class FakeSte:
         return httpx.Response(204)
 
     def _revoke(self, request: httpx.Request) -> httpx.Response:
+        """STE `sso_revoke` — 꺼짐 404 · 비밀 401 · 이메일 꼴 401, 없는 사람은 `revoked: 0`
+        (멱등). 기본은 부른 client 의 토큰만, `X-Heax-Revoke-All: 1` 이면 통로와 상관없이
+        전부."""
         client, refused = self._delegation(request)
         if refused is not None:
             return refused
@@ -542,6 +547,7 @@ class FakeSte:
         if refused is not None:
             return refused
         every = request.headers.get("x-heax-revoke-all") == "1"
+        self.revokes.append((email, client, every))
         gone = [key for key in self.active if key[0] == email and (every or key[1] == client)]
         for key in gone:
             self.tokens.pop(self.active.pop(key), None)

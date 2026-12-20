@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -688,14 +688,44 @@ def test_남이_건_스터디는_받지_않는다(
     assert "이미 해석을 건 스터디" in str(taken) and "member" in str(taken)
 
 
-def test_STE_profile_과_부서_밖의_서비스_계정은_permission(
+def test_STE_profile_은_서비스_계정의_STE_사용_허용을_확인에서_말한다(
+    client: TestClient,
+    admin: Signed,
+    auto: Auto,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-20 사용자 결정 — STE 는 시스템 관리자가 허용한 계정만 쓴다(서비스 계정도).
+    **걸 때 실패하지 않고 확인에서 말한다** — 설정이 없으면 박스의 일(`infra`), 허용이 없으면
+    시스템 관리자의 일(`permission`). 허용하면 빠진 것이 없다(전에는 STE 를 통째로 막았다)."""
+    _folder, study_id = _study(auto)
+    on_ste = _profile(client, admin, spec={**MODAL, "solver": "calculix", "solve_on": "ste"})
+    settings = get_settings()
+
+    monkeypatch.setattr(settings, "ste_sso_secret", "")
+    got = _check(client, auto.headers, on_ste["slug"], _upstream(study_id))
+    assert ("infra", "solve_on") in _missing(got)
+    assert ("permission", "solve_on") not in _missing(got), "설정이 먼저다"
+
+    monkeypatch.setattr(settings, "ste_base_url", "http://ste.test/ste")
+    monkeypatch.setattr(settings, "ste_sso_secret", "ste-secret")
+    got = _check(client, auto.headers, on_ste["slug"], _upstream(study_id))
+    assert ("permission", "solve_on") in _missing(got)
+    why = next(one["why"] for one in got["missing"] if one["name"] == "solve_on")
+    assert "관리 › 계정" in why and "서비스 계정" in why
+    assert [one["name"] for one in got["missing"]].count("solve_on") == 1, "한 번만 적는다"
+    assert got["ready"] is False
+
+    db.execute(update(User).where(User.id == auto.user_id).values(ste_allowed=True))
+    db.commit()
+    got = _check(client, auto.headers, on_ste["slug"], _upstream(study_id))
+    assert not any(name == "solve_on" for _kind, name in _missing(got)), got["missing"]
+
+
+def test_부서_밖의_서비스_계정은_permission(
     client: TestClient, admin: Signed, auto: Auto, db: Session
 ) -> None:
     _folder, study_id = _study(auto)
-    ste = _profile(client, admin, spec={**MODAL, "solver": "calculix", "solve_on": "ste"})
-    got = _check(client, auto.headers, ste["slug"], _upstream(study_id))
-    assert ("permission", "solve_on") in _missing(got)
-
     plain = _profile(client, admin)
     db.query(WorkspaceMember).filter(
         WorkspaceMember.workspace_id == auto.workspace_id,

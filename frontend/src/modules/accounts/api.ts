@@ -46,6 +46,12 @@ export const accountApi = {
     api.post<Account>(`/accounts/${id}/home-workspace`, { workspace_slug: workspaceSlug }),
   setSystemAdmin: (id: string, grant: boolean) =>
     api.post<Account>(`/accounts/${id}/system-admin`, { is_system_admin: grant }),
+  /**
+   * STE 사용 허용 · 해제(2026-12-20 사용자 결정 — 시스템 관리자가 사람마다 정한다). 해제는 새 STE 사용을
+   * 곧바로 막고, 이 서버가 받은 그 사람의 STE 토큰은 도는 STE 잡이 끝나면 폐기된다(서버가 한다).
+   */
+  setSteAllowed: (id: string, allowed: boolean) =>
+    api.post<Account>(`/accounts/${id}/ste`, { ste_allowed: allowed }),
   resetPassword: (id: string) => api.post<TemporaryPassword>(`/accounts/${id}/reset-password`),
   remove: (id: string) => api.delete<Account>(`/accounts/${id}`),
   /** 그 사람의 액세스 토큰 — **폐기된 것까지**(언제 끊겼는지도 이 목록이 답한다). */

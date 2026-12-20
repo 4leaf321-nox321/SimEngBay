@@ -3,6 +3,8 @@
  *
  * **STE 를 못 고르면 까닭을 그대로 보인다** — 서버가 그 사람 명의로 물어 본 답이다(설정 없음 ·
  * STE 가 그 사람을 거절함 · 응답 없음 · STE 에 CalculiX 앱이 없음, `GET /simulations/solve-places`).
+ * **STE 사용은 시스템 관리자가 사람마다 허용한다**(2026-12-20 사용자 결정, 관리 › 계정) — 허용되지 않은
+ * 사람에게는 서버가 STE 를 묻지 않고 `allowed: false` 로 답하고, 선택지는 「허용되지 않음」 으로 닫힌다.
  * 고를 수 있으면 대기열 요약(남은 코어 · 내 대기 잡)을 옆에 둔다 — 92% 할당이면 기다릴 수 있다는
  * 것을 미리 안다.
  *
@@ -63,18 +65,23 @@ export function SolveOnSelect({ id, value, solver, onChange }: Props) {
 
   const ste = places.find((one) => one.place === 'ste')
   const calculix = solver === 'calculix'
-  const steOk = calculix && ste?.available === true
+  // 허용은 서버가 정한다 — 화면은 받은 값으로만 가른다(칸이 없는 옛 서버는 허용으로 본다).
+  const allowed = ste?.allowed !== false
+  const steOk = calculix && allowed && ste?.available === true
 
   // 고를 수 없게 됐으면(솔버를 Ansys 로 바꿈) 이 서버로 돌린다 — 몰래 STE 로 남기지 않는다.
   useEffect(() => {
     if (value === 'ste' && !steOk && places.length > 0) onChange('local')
   }, [value, steOk, places.length, onChange])
 
-  const why = !calculix
-    ? 'STE 에서는 CalculiX 만 풉니다.'
-    : ste && !ste.available
+  const why =
+    ste && !allowed
       ? ste.reason
-      : null
+      : !calculix
+        ? 'STE 에서는 CalculiX 만 풉니다.'
+        : ste && !ste.available
+          ? ste.reason
+          : null
   const chosen = value === 'ste' ? ste : places.find((one) => one.place === 'local')
   const queue = value === 'ste' && ste ? queueLine(ste) : null
 
@@ -90,7 +97,7 @@ export function SolveOnSelect({ id, value, solver, onChange }: Props) {
         <option value="local">{SOLVE_ON_LABELS.local} (기본)</option>
         <option value="ste" disabled={!steOk}>
           {SOLVE_ON_LABELS.ste}
-          {steOk ? '' : ' — 지금 고를 수 없음'}
+          {steOk ? '' : allowed ? ' — 지금 고를 수 없음' : ' — 허용되지 않음'}
         </option>
       </select>
       {chosen?.note && <p className="text-muted-foreground text-xs">{chosen.note}</p>}

@@ -559,9 +559,17 @@ class Settings(BaseSettings):
     ste_sso_secret: str = ""
     """STE 의 위임 비밀(`STE_SSO_SECRET`). **STE 에 하나뿐이라 포털 · 게이트웨이가 쓰는 것과
     같은 값이다** — 요청서 S-1 의 「SimEngBay 전용 비밀」 은 STE 에 없다(STE 소스로 확인,
-    SmartTwinExplorer 5ec328e). 이 값을 쥔 쪽은 **아무 이메일(STE 관리자 포함)의 토큰을 찍을
-    수 있다** — STE 는 「누가 쓰나」 를 부르는 쪽에 맡긴다. 그래서 `.env` 에만 둔다(화면 · DB ·
-    로그에 두지 않는다). 요청서와 **따로** 받는다(P-3). 비우면 STE 가 꺼진다."""
+    SmartTwinExplorer 5ec328e). **2026-12-20 사용자 결정: HWAX 연계와 같은 방법** — 이 서버가
+    HWAX 게이트웨이처럼 포털과 같은 이 비밀을 쥐고 같은 머리 넷으로 `POST /api/auth/sso` 를
+    부른다(`docs/adr/0019`).
+
+    이 값을 쥔 쪽은 **아무 이메일(STE 관리자 포함)의 토큰을 찍을 수 있다** — STE 는 「누가
+    쓰나」 를 부르는 쪽에 맡기고, 이 서버는 시스템 관리자가 허용한 사람(`users.ste_allowed`)만
+    STE 로 푼다. 다루는 규칙은 `HEAX_SSO_SECRET` 과 같다: 요청서 · 메시지 · 로그에 쓰지 않고
+    **따로** 받는다(P-3), `.env` 에만 두고 그 파일은 권한 600(화면 · DB 에 두지 않는다),
+    포털과 **함께만** 바꾼다(STE 에 하나라 한쪽만 바꾸면 포털 · 게이트웨이의 위임이 401
+    이다), 맞는지는 서버 화면 「연결 점검」 의 `sso/verify` 로 본다(토큰을 만들지 않는다).
+    비우면 STE 가 꺼진다."""
     ste_sso_client: str = ""
     """`X-Heax-Client` — STE 는 (사람, client)마다 토큰을 하나만 살려 둔다. 같은 사람의 STE
     웹 · 게이트웨이 · 포털 토큰을 죽이지 않으려면 그쪽과 다른 이름이어야 한다. STE 의 규칙대로
@@ -580,13 +588,16 @@ class Settings(BaseSettings):
     자원으로 `--cpus-per-task=ncpu` 와 시간 한도 8시간(앱에 고정)만 청하고, 메모리는 Slurm
     기본(노드가 주는 만큼)이다. 정적은 SPOOLES 어림이 이것의 70 % 를 넘으면 반복 솔버로 푼다.
     이름(`STE_MEM_GB_MAX`)은 그대로 둔다 — 지난 작업의 `run_settings` 에 이 이름으로 남아
-    있다."""
-    ste_solve_max_inflight: int = 0
+    있다. 기본 64 GB 를 그대로 두는 것은 2026-12-20 사용자 결정이다(운영 노드 메모리 ·
+    DefMem 을 STE 팀에 청해 두었다 — 알면 맞춘다)."""
+    ste_solve_max_inflight: int = 4
     """동시에 도는 STE 작업 수 상한 — 이 서버 전체(요청서 E-6, `STE_SOLVE_MAX_INFLIGHT`). 넘는
-    STE 작업은 이 서버 대기열에서 기다린다. 0 이면 한도 없음(워커 수가 곧 한도)."""
-    ste_solve_max_inflight_per_user: int = 0
-    """사람마다의 같은 상한(`STE_SOLVE_MAX_INFLIGHT_PER_USER`). 0 이면 한도 없음. STE 쪽 한도
-    (요청서 S-5)와 겹쳐도 둔다 — DOE 한 번이 그 사람의 STE 몫을 다 쓰지 않게."""
+    STE 작업은 이 서버 대기열에서 기다린다. **기본 4 는 2026-12-20 사용자 결정**(전에는 0 —
+    워커 수가 곧 한도). 0 이면 한도 없음. 서버 화면 「해석 설정」 에서 고친 값이 먼저다."""
+    ste_solve_max_inflight_per_user: int = 2
+    """사람마다의 같은 상한(`STE_SOLVE_MAX_INFLIGHT_PER_USER`). **기본 2 는 2026-12-20 사용자
+    결정**. 0 이면 한도 없음. STE 쪽 한도(요청서 S-5)와 겹쳐도 둔다 — DOE 한 번이 그 사람의
+    STE 몫을 다 쓰지 않게."""
     ste_token_dir: str = ""
     """같은 기계의 워커가 사람별 STE 토큰을 나눠 둘 폴더(0700, 파일 0600). 비우면
     `/dev/shm/<client>-ste-<uid>`(메모리) — STE 는 같은 사람 · 같은 client 의 직전 토큰을

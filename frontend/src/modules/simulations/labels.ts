@@ -47,8 +47,11 @@ export function solveOnOf(spec: Record<string, unknown> | null | undefined): Sol
 export const AUTO_RUN_LABEL = '자동'
 export const AUTO_RUN_HINT = '자동 파이프라인이 실행한 작업 — 실행이 끝나면 자동으로 게시됩니다'
 
-/** STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). */
-export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected', 'ste_transfer'])
+/**
+ * STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). `ste_not_allowed` 는
+ * 건 사람의 STE 사용이 솔브 직전에 허용돼 있지 않았던 것(2026-12-20 사용자 결정 — 관리 › 계정)이다.
+ */
+export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected', 'ste_transfer', 'ste_not_allowed'])
 
 export function solverOf(spec: Record<string, unknown> | null | undefined): string {
   const value = spec?.solver
@@ -91,6 +94,8 @@ export const FAILURE_LABELS: Record<string, string> = {
   ste_rejected:
     'STE 가 잡을 받지 않았거나 STE 쪽 실행 환경이 잡을 못 돌렸습니다 — 메시지의 STE 사유를 확인합니다',
   ste_transfer: 'STE 와 덱 · 결과를 주고받다 달라졌습니다 — 다시 실행하거나 이 서버에서 풉니다',
+  ste_not_allowed:
+    'STE 사용이 허용되지 않아 STE 에 잡을 내지 않았습니다 — 이 서버에서 다시 풀거나 시스템 관리자에게 STE 사용 허용을 청합니다',
   mechanism_invalid: '기구가 맞지 않습니다 — 메시지의 조인트 · 파트를 CompCore 에서 확인하고 다시 내보냅니다',
   internal: '내부 오류입니다 — 서버 로그를 확인합니다',
 }

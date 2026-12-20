@@ -662,7 +662,9 @@ async def recipe_schema(ctx: Context) -> Any:
 
     `solve_places` — **어디서 풀 수 있나**(`local` 이 서버 · `ste` STE 클러스터). STE 는 **이
     사람 명의로** 물어 본 답이다: 못 고르면 `reason`(사람에게 그대로 전한다), 고를 수 있으면
-    `queue`(남은 코어 · 내 대기 잡). STE 는 CalculiX 만, 메시 · 추출은 이 서버에서 한다."""
+    `queue`(남은 코어 · 내 대기 잡). STE 는 CalculiX 만, 메시 · 추출은 이 서버에서 한다. STE
+    사용은 시스템 관리자가 사람마다 허용한다 — 허용되지 않았으면 `allowed: false` 와 그
+    까닭이다(STE 에 묻지도 않는다 — 사용자에게 시스템 관리자에게 청하라고 전한다)."""
     recipes = await _get(ctx, "/api/simulations/recipes")
     if _failed(recipes):
         return recipes
@@ -1102,7 +1104,9 @@ async def job_retry(ctx: Context, job_id: str, solve_on: str | None = None) -> A
 
     `solve_on` 을 주면 **풀 곳을 바꿔** 다시 건다 — STE 가 안 돼(`ste_auth` · `ste_unavailable`
     · `ste_rejected` · `ste_transfer`) 실패한 작업을 `local`(이 서버)로. 서버는 STE 가 안 될
-    때 몰래 이 서버로 풀지 않는다 — 바꾸는 것은 사용자가 그렇게 하자고 할 때만."""
+    때 몰래 이 서버로 풀지 않는다 — 바꾸는 것은 사용자가 그렇게 하자고 할 때만. 건 사람의 STE
+    사용 허용이 해제돼 솔브 직전에 멈춘 작업(`ste_not_allowed`)도 같다 — 그대로 STE 로 다시
+    걸면 서버가 거절한다(SIMULATIONS-0048, 허용은 시스템 관리자가 관리 › 계정에서 정한다)."""
     got = await _post(
         ctx,
         f"/api/simulations/{_seg(job_id)}/retry",

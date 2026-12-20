@@ -11,6 +11,9 @@ const get = vi.hoisted(() => vi.fn())
 const put = vi.hoisted(() => vi.fn())
 const del = vi.hoisted(() => vi.fn())
 vi.mock('@/shared/api/client', () => ({ api: { get, put, delete: del } }))
+// STE 묶음 머리의 「쓸 수 있는 사람 N명」 은 계정 요약에서 온다 — 설정 목록(`get`)과 따로 센다.
+const summary = vi.hoisted(() => vi.fn())
+vi.mock('@/modules/accounts/api', () => ({ accountApi: { summary } }))
 
 const BONDING: RuntimeSetting = {
   key: 'calculix_bonding',
@@ -62,7 +65,10 @@ async function show(rows: RuntimeSetting[]) {
 }
 
 describe('서버 화면 · 해석 설정', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    summary.mockResolvedValue({ active_system_admins: 1, pending: 0, ste_allowed: 3 })
+  })
 
   it('지금 값 · 출처 · 언제 듣나를 보인다', async () => {
     await show([BONDING, POLL])
@@ -88,6 +94,22 @@ describe('서버 화면 · 해석 설정', () => {
     del.mockResolvedValue({ ...POLL, value: '20', source: 'env' })
     fireEvent.click(await screen.findByRole('button', { name: '서버 설정 지우기' }))
     await waitFor(() => expect(del).toHaveBeenCalledWith('/server/settings/ste_poll_seconds'))
+  })
+
+  it('STE 묶음 머리에 쓸 수 있는 사람의 수와 정하는 곳을 보인다', async () => {
+    // 2026-12-20 사용자 결정 — 누가 쓰나는 시스템 관리자가 관리 › 계정에서 사람마다 정한다.
+    await show([POLL])
+    expect(await screen.findByTestId('ste-users')).toHaveTextContent(
+      'STE 를 쓸 수 있는 사람 3명 — 관리 › 계정에서 정합니다',
+    )
+  })
+
+  it('계정 요약을 못 읽으면 그 줄을 두지 않는다 — 0명으로 지어내지 않는다', async () => {
+    summary.mockRejectedValue(new Error('읽기 실패'))
+    await show([POLL])
+    await screen.findByText('STE 상태를 묻는 간격')
+    await waitFor(() => expect(summary).toHaveBeenCalled())
+    expect(screen.queryByTestId('ste-users')).toBeNull()
   })
 
   it('STE 묶음의 연결 점검은 클릭할 때만 묻고, 닿나 · 창구 · 위임 비밀 · client 를 보인다', async () => {

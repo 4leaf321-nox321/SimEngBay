@@ -18,7 +18,16 @@ E-3. 메시 · 덱 쓰기 · 결과 뽑기는 그대로 이 서버에서 하고,
 위임 비밀은 STE 에 **하나**다(`STE_SSO_SECRET` — 포털 · 게이트웨이가 쓰는 것과 같은 값). 쥔
 쪽은 아무 이메일(STE 관리자 포함)의 토큰을 찍을 수 있고, STE 는 「누가 쓰나」 를 부르는 쪽에
 맡긴다. client 이름(`X-Heax-Client`)은 STE 의 규칙대로여야 하고 다른 통로의 이름이면 안 된다
-(`client_problem`).
+(`client_problem`). **2026-12-20 사용자 결정: HWAX 연계와 같은 방법** — 이 서버가 HWAX
+게이트웨이처럼 그 하나뿐인 비밀을 쥐고 같은 머리 넷으로 위임을 부른다.
+
+## 누가 쓰나 — 시스템 관리자가 정한다 (2026-12-20 사용자 결정)
+
+STE 가 거르지 않으니 이 서버가 거른다: 시스템 관리자가 사람마다 켠 사람(`users.ste_allowed`)만
+STE 로 푼다. 거르는 곳은 이 모듈 밖(`simulations.services.require_ste` — 작업 만들기 · 재시도 ·
+DOE · MCP · 자동 파이프라인, 워커는 솔브 직전)이다. 허용을 끄거나 계정을 정지 · 삭제하면 그
+사람의 도는 STE 잡이 끝난 뒤 이 서버의 client 로 받은 토큰을 회수한다(`revoke` — STE 의 포털
+토큰은 만료가 없다). 회수는 그 client 의 것만이다(`X-Heax-Revoke-All` 을 보내지 않는다).
 
 ## STE 계약 — STE 소스로 확인했다 (2026-12-19)
 
@@ -57,9 +66,11 @@ SmartTwinExplorer main 5ec328e · KooSolverContainer master a6a1536 의 소스�
   /api/jobs/{id}` `{"sync_wanted": false}`(`SteCcx._unsync`).
 - 오류 본문은 `{"detail": …}`. 맞는 길이 없는 POST 는 405 다(웹 화면을 함께 내는 STE).
 
-운영 STE 의 판은 모른다 — 스테이징(859a02d)에는 calculix 앱이 없다. 앱이 없으면 풀 곳 고르기가
-그렇게 말한다(`probe`). CA 묶음(`GET /api/sync/ca.pem`)은 받아 오지 않는다 — 처음 받는 CA 를
-믿을 근거가 없다(관리자가 `STE_CA_BUNDLE` 로 준다).
+운영 STE 에는 calculix 앱이 있다고 들었다(2026-12-20 사용자 — 스테이징 859a02d 에는 없었다).
+확인은 앱 정보다: 허용된 사람이 풀 곳을 고를 때 그 사람 명의로 묻고(`probe`), 없으면 그렇게
+말한다(앱 정보는 사람 토큰이 있어야 물을 수 있어 서버 화면의 연결 점검은 묻지 않는다). CA
+묶음(`GET /api/sync/ca.pem`)은 받아 오지 않는다 — 처음 받는 CA 를 믿을 근거가 없다(관리자가
+`STE_CA_BUNDLE` 로 준다).
 
 ## 취소를 STE 까지 (E-4, 2026-11-26)
 
@@ -143,7 +154,8 @@ RENEW_MARGIN_SECONDS = 600.0
 DEFAULT_TOKEN_SECONDS = 43200
 #: **STE 잡이 쓸 수 있다고 볼 메모리**(GB)의 범위와 기본 — STE 의 calculix 앱은 메모리를 청할
 #: 수 없어(`--mem` 이 없다) 잡은 Slurm 이 노드에서 주는 만큼으로 돈다. 그 몫을 알 때까지(운영
-#: slurm.conf 의 DefMem — STE 담당에게 물을 것) 이 값을 그 잡의 메모리로 본다.
+#: slurm.conf 의 DefMem — STE 담당에게 물을 것) 이 값을 그 잡의 메모리로 본다. 기본 64 GB 를
+#: 그대로 두는 것은 2026-12-20 사용자 결정이다.
 MEM_GB_MIN = 2
 MEM_GB_MAX = 64
 #: STE calculix 앱의 잡 시간 한도 — `app.yaml` 의 `slurm.time: "08:00:00"`(앱에 고정, 인자로
@@ -159,6 +171,9 @@ ENDPOINTS = {
     "sso": "/api/auth/sso",
     # 위임 비밀이 맞나 — 사람 · 토큰을 안 건드린다(204 · 401 · 404). 서버 화면의 연결 점검.
     "sso_verify": "/api/auth/sso/verify",
+    # 그 사람 명의로 **이 client 가 받은** 토큰을 회수한다(`{ok, revoked}` — 없는 사람은 0).
+    # `X-Heax-Revoke-All` 은 보내지 않는다(`revoke`).
+    "sso_revoke": "/api/auth/sso/revoke",
     # 토큰이 살아 있나(그 사람 명의) — 풀 곳 고르기.
     "me": "/api/auth/me",
     # 닿나 · 어떤 창구가 있나 — 인증 없음.
@@ -456,14 +471,91 @@ class Tokens:
         if self.directory is None:
             yield _Shared(None)
             return
-        key = hashlib.sha256(f"{self.config.client}\n{email}".encode()).hexdigest()[:32]
-        lock = os.open(self.directory / f"{key}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        with _slot(self.directory, self.config.client, email) as path:
+            yield _Shared(path)
+
+
+@contextlib.contextmanager
+def _slot(directory: Path, client: str, email: str) -> Iterator[Path]:
+    """그 사람의 나눠 둔 토큰 파일 — **파일 잠금을 쥔 채로** 그 자리를 준다. 이름은 (client,
+    이메일)의 해시라 폴더를 들여다봐도 누구의 것인지 안 보인다. 잠금 파일은 지우지 않는다 —
+    지우면 잠금을 기다리던 쪽과 새로 연 쪽이 서로 다른 파일을 잠근다."""
+    key = hashlib.sha256(f"{client}\n{email}".encode()).hexdigest()[:32]
+    lock = os.open(directory / f"{key}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield directory / f"{key}.json"
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
+def forget_token(config: SteConfig, email: str) -> bool:
+    """**이 기계에 나눠 둔 그 사람의 토큰을 지운다** — 지웠으면 참. 폴더가 없으면 만들지
+    않는다(나눠 둔 것이 없다). 다른 기계의 워커가 나눠 둔 것은 그 기계에 남지만, STE 에서
+    회수한 토큰이라 쓰면 401 이다 — 그리고 그 사람의 STE 사용이 막혀 있으면 워커가 솔브 전에
+    멈춘다."""
+    directory = config.token_dir
+    if directory is None or not directory.is_dir():
+        return False
+    usable = _usable_dir(directory)
+    if usable is None:
+        return False
+    with _slot(usable, config.client, email) as path:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            yield _Shared(self.directory / f"{key}.json")
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            os.close(lock)
+            path.unlink()
+        except FileNotFoundError:
+            return False
+    return True
+
+
+def revoke(config: SteConfig, email: str) -> int:
+    """그 사람 명의로 **이 서버(client)가 받은** STE 토큰을 STE 에서 회수한다 — 회수한
+    수(없는 사람 · 이미 회수한 것은 0, 멱등). STE `POST /api/auth/sso/revoke`(머리 셋: 위임
+    비밀 · 이메일 · client).
+
+    **`X-Heax-Revoke-All` 은 보내지 않는다** — 보내면 그 사람의 포털 · STE 웹 · 게이트웨이
+    토큰까지 통로와 상관없이 끊긴다. 이 서버가 거둘 것은 자기 client 의 것뿐이다. client
+    이름이 다른 통로의 것이면(`client_problem`) 묻지도 않는다 — 그 통로의 토큰을 회수하게
+    된다.
+
+    STE 를 부르기 전에 이 기계에 나눠 둔 토큰부터 지운다(`forget_token`) — STE 가 안 닿아도
+    이 기계는 그 토큰을 더 쓰지 않는다. 못 닿음 · 5xx 는 `ste_unavailable`, 거절(4xx)은
+    `ste_auth`.
+    """
+    forget_token(config, email)
+    problem = client_problem(config.client)
+    if problem:
+        raise StageFailure("ste_auth", problem)
+    headers = {
+        "X-Heax-Gateway-Secret": config.secret,
+        "X-Heax-User-Email": email,
+        "X-Heax-Client": config.client,
+    }
+    try:
+        with http_client(config, timeout=PROBE_TIMEOUT) as http:
+            response = http.post(config.base_url + ENDPOINTS["sso_revoke"], headers=headers)
+    except httpx.HTTPError as failure:
+        raise StageFailure(
+            "ste_unavailable",
+            f"STE 에 닿지 못해 {email} 의 STE 토큰을 회수하지 "
+            f"못했습니다({type(failure).__name__}).",
+        ) from failure
+    if response.status_code >= 500:
+        raise StageFailure(
+            "ste_unavailable",
+            f"STE 가 토큰 회수에 {response.status_code} 로 답했습니다: {_detail(response)}",
+        )
+    if response.status_code != 200:
+        raise StageFailure(
+            "ste_auth",
+            f"STE 가 {email} 의 토큰 회수를 받지 않았습니다(HTTP {response.status_code}): "
+            f"{_detail(response)}",
+        )
+    revoked = _json_dict(response).get("revoked")
+    if isinstance(revoked, bool) or not isinstance(revoked, int):
+        return 0
+    return revoked
 
 
 def _alive(entry: tuple[str, float]) -> bool:
@@ -1040,7 +1132,8 @@ class SteCcx:
         self._app()
         # **고유치 덱은 한 스레드**(`solve.eigen_env` — 여러 스레드의 SPOOLES 는 같은 덱에도
         # 다른 고유치를 냈다). STE 의 calculix 앱은 ncpu 하나를 모든 단계(OMP ·
-        # CCX_NPROC_*)에 같이 준다 — 방정식 풀이만 한 스레드로 둘 길이 없어 잡 전체를 하나로.
+        # CCX_NPROC_*)에 같이 준다 — 방정식 풀이만 한 스레드로 둘 길이 없어 잡 전체를 하나로
+        # (2026-12-20 사용자 결정으로 유지 — STE 가 방정식 풀이 스레드를 따로 받으면 바꾼다).
         single = str((env_extra or {}).get("CCX_NPROC_EQUATION_SOLVER") or "").strip() == "1"
         ncpu = self._ncpu(1 if single else self.threads)
         if timeout_seconds > STE_TIME_LIMIT_SECONDS:

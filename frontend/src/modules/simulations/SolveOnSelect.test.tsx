@@ -17,6 +17,7 @@ const LOCAL: SolvePlace = {
   place: 'local',
   label: '이 서버',
   available: true,
+  allowed: true,
   reason: null,
   queue: null,
   note: '메시 · 솔브 · 추출을 모두 이 서버에서 합니다.',
@@ -25,6 +26,7 @@ const STE: SolvePlace = {
   place: 'ste',
   label: 'STE 클러스터',
   available: true,
+  allowed: true,
   reason: null,
   queue: {
     nodes_total: 24,
@@ -77,6 +79,31 @@ describe('풀 곳', () => {
     expect(await screen.findByText(/「calculix」 앱이 없습니다/)).toBeInTheDocument()
     const option = screen.getByRole('option', { name: /STE 클러스터 — 지금 고를 수 없음/ }) as HTMLOptionElement
     expect(option.disabled).toBe(true)
+  })
+
+  it('STE 사용이 허용되지 않은 사람은 고를 수 없고 까닭을 본다', async () => {
+    // 2026-12-20 사용자 결정: 시스템 관리자가 사람마다 허용한다 — 화면은 서버가 준 값으로만 가른다.
+    solvePlaces.mockResolvedValue([
+      LOCAL,
+      {
+        ...STE,
+        available: false,
+        allowed: false,
+        queue: null,
+        reason: '시스템 관리자가 STE 사용을 허용한 사람만 STE 에서 풀 수 있습니다 — 관리 › 계정에서 정합니다.',
+      },
+    ])
+    render(<SolveOnSelect id="s" value="local" solver="calculix" onChange={vi.fn()} />)
+    expect(await screen.findByText(/STE 사용을 허용한 사람만/)).toBeInTheDocument()
+    const option = screen.getByRole('option', { name: /STE 클러스터 — 허용되지 않음/ }) as HTMLOptionElement
+    expect(option.disabled).toBe(true)
+  })
+
+  it('허용이 풀리면 STE 로 골라 둔 값을 이 서버로 돌린다', async () => {
+    solvePlaces.mockResolvedValue([LOCAL, { ...STE, available: true, allowed: false }])
+    const onChange = vi.fn()
+    render(<SolveOnSelect id="s" value="ste" solver="calculix" onChange={onChange} />)
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('local'))
   })
 
   it('Ansys 로 바꾸면 이 서버로 돌린다 — STE 는 CalculiX 만', async () => {

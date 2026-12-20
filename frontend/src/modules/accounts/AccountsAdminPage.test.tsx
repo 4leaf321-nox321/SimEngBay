@@ -16,6 +16,7 @@ const accountApi = vi.hoisted(() => ({
   list: vi.fn(),
   summary: vi.fn(),
   setSystemAdmin: vi.fn(),
+  setSteAllowed: vi.fn(),
   resetPassword: vi.fn(),
   approve: vi.fn(),
   reject: vi.fn(),
@@ -37,6 +38,7 @@ const ACCOUNT: Account = {
   display_name: '홍길동',
   status: 'active',
   is_system_admin: false,
+  ste_allowed: false,
   must_change_password: false,
   home_workspace_slug: 'hq',
   home_workspace_name: '본사',
@@ -179,6 +181,47 @@ describe('계정 관리 · 시스템 관리자 지정', () => {
     await userEvent.click(screen.getByRole('button', { name: '관리자 지정' }))
     await userEvent.click(screen.getByRole('button', { name: '취소' }))
     expect(accountApi.setSystemAdmin).not.toHaveBeenCalled()
+  })
+})
+
+describe('계정 관리 · STE 사용 허용', () => {
+  // 2026-12-20 사용자 결정 — STE 를 쓸 수 있는 사람은 시스템 관리자가 사람마다 정한다.
+  beforeEach(() => vi.clearAllMocks())
+
+  it('목록의 「STE」 칸이 누가 허용됐는지 보인다', async () => {
+    await open({ ...ACCOUNT, ste_allowed: true })
+    expect(screen.getByRole('columnheader', { name: 'STE' })).toBeInTheDocument()
+    expect(within(screen.getByText('홍길동').closest('tr') as HTMLElement).getByText('허용')).toBeInTheDocument()
+  })
+
+  it('허용은 확인을 거쳐 서버에 보낸다', async () => {
+    accountApi.setSteAllowed.mockResolvedValue({ ...ACCOUNT, ste_allowed: true })
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'STE 허용' }))
+    // **확인 전에는 아무 일도 없다.**
+    expect(accountApi.setSteAllowed).not.toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog', { name: /hong 의 STE 사용을 허용합니다/ })
+    expect(within(dialog).getByText(/STE 클러스터/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'STE 허용' }))
+    await waitFor(() => expect(accountApi.setSteAllowed).toHaveBeenCalledWith('acc-1', true))
+  })
+
+  it('해제는 도는 잡을 끝까지 두고 토큰을 폐기한다고 말한다', async () => {
+    accountApi.setSteAllowed.mockResolvedValue(ACCOUNT)
+    await open({ ...ACCOUNT, ste_allowed: true })
+    await userEvent.click(screen.getByRole('button', { name: 'STE 허용 해제' }))
+    const dialog = await screen.findByRole('dialog', { name: /hong 의 STE 사용 허용을 해제합니다/ })
+    expect(within(dialog).getByText(/지금 STE 에서 도는 잡은 끝까지 두고/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/STE 토큰을 폐기합니다/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'STE 허용 해제' }))
+    await waitFor(() => expect(accountApi.setSteAllowed).toHaveBeenCalledWith('acc-1', false))
+  })
+
+  it('창을 닫으면 그대로다', async () => {
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: 'STE 허용' }))
+    await userEvent.click(screen.getByRole('button', { name: '취소' }))
+    expect(accountApi.setSteAllowed).not.toHaveBeenCalled()
   })
 })
 

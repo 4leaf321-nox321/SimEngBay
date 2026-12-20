@@ -38,6 +38,9 @@ class AccountSummaryOut(BaseModel):
     active_system_admins: int
     pending: int
     """승인 대기 수. 관리 화면에 들어가야만 보이면 대기가 며칠씩 방치된다."""
+    ste_allowed: int = 0
+    """STE 사용을 허용받은 활성 계정 수 — 서버 화면의 STE 묶음이 「STE 를 쓸 수 있는 사람
+    N명」 으로 보인다(2026-12-20 사용자 결정 — 시스템 관리자가 관리 › 계정에서 정한다)."""
 
 
 class AccountWorkspaceOut(BaseModel):
@@ -64,6 +67,8 @@ class AccountOut(BaseModel):
     display_name: str
     status: str
     is_system_admin: bool
+    ste_allowed: bool
+    """STE(클러스터)에서 풀어도 되나 — 시스템 관리자가 정한다(`SteAccessRequest`)."""
     must_change_password: bool
     home_workspace_slug: str | None
     home_workspace_name: str | None
@@ -140,6 +145,17 @@ class SystemAdminRequest(BaseModel):
     """
 
     is_system_admin: bool
+
+
+class SteAccessRequest(BaseModel):
+    """STE 사용을 허용하거나 해제한다 — 시스템 관리자(2026-12-20 사용자 결정).
+
+    시스템 관리자 지정과 같은 꼴(참 · 거짓 한 칸)이다. **해제는 그 자리에서 새 STE 사용을
+    막고**, 이 서버가 받은 그 사람의 STE 토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다 — 이미
+    도는 잡은 끝까지 둔다.
+    """
+
+    ste_allowed: bool
 
 
 class TemporaryPasswordResponse(BaseModel):

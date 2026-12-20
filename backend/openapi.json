@@ -602,7 +602,7 @@
           "accounts"
         ],
         "summary": "Account Summary",
-        "description": "활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가.\n\n관리자가 1명이면 화면이 안내 한 줄을 띄운다 — 그 사람이 잠기면 복구 경로가\n서버 콘솔뿐이다.",
+        "description": "활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가, STE 를 쓸 수 있는 사람이 몇 명인가.\n\n관리자가 1명이면 화면이 안내 한 줄을 띄운다 — 그 사람이 잠기면 복구 경로가\n서버 콘솔뿐이다.",
         "operationId": "account_summary_api_accounts_summary_get",
         "responses": {
           "200": {
@@ -1056,6 +1056,60 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SystemAdminRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/{account_id}/ste": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Set Ste Access",
+        "description": "STE 사용을 허용 · 해제한다(2026-12-20 사용자 결정 — 시스템 관리자가 정한다). 감사\n`account.ste_changed`. 해제는 새 STE 사용을 곧바로 막고, 이 서버가 받은 그 사람의 STE\n토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다(이미 도는 잡은 끝까지 둔다).",
+        "operationId": "set_ste_access_api_accounts__account_id__ste_post",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Account Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SteAccessRequest"
               }
             }
           }
@@ -25984,6 +26038,10 @@
             "type": "boolean",
             "title": "Is System Admin"
           },
+          "ste_allowed": {
+            "type": "boolean",
+            "title": "Ste Allowed"
+          },
           "must_change_password": {
             "type": "boolean",
             "title": "Must Change Password"
@@ -26082,6 +26140,7 @@
           "display_name",
           "status",
           "is_system_admin",
+          "ste_allowed",
           "must_change_password",
           "home_workspace_slug",
           "home_workspace_name",
@@ -26104,6 +26163,11 @@
           "pending": {
             "type": "integer",
             "title": "Pending"
+          },
+          "ste_allowed": {
+            "type": "integer",
+            "title": "Ste Allowed",
+            "default": 0
           }
         },
         "type": "object",
@@ -64355,6 +64419,11 @@
             "type": "string",
             "title": "Note",
             "default": ""
+          },
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "default": true
           }
         },
         "type": "object",
@@ -65761,6 +65830,20 @@
         ],
         "title": "StayOut",
         "description": "머무는 기간 — 기간마다의 값이 최근 `periods` 기간의 합이다(ADR 0023)."
+      },
+      "SteAccessRequest": {
+        "properties": {
+          "ste_allowed": {
+            "type": "boolean",
+            "title": "Ste Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ste_allowed"
+        ],
+        "title": "SteAccessRequest",
+        "description": "STE 사용을 허용하거나 해제한다 — 시스템 관리자(2026-12-20 사용자 결정).\n\n시스템 관리자 지정과 같은 꼴(참 · 거짓 한 칸)이다. **해제는 그 자리에서 새 STE 사용을\n막고**, 이 서버가 받은 그 사람의 STE 토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다 — 이미\n도는 잡은 끝까지 둔다."
       },
       "SteCheckOut": {
         "properties": {

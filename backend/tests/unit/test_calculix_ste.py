@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import stat
@@ -714,6 +715,95 @@ def test_남이_읽을_수_있는_토큰_폴더는_쓰지_않는다(
     monkeypatch.setenv(ste.TOKEN_DIR_ENV, str(loose))
     config = ste.SteConfig.from_env()
     assert ste.Tokens(config, ste.http_client()).directory is None
+
+
+# --- 토큰 회수(R9, 2026-12-20) ----------------------------------------------------------
+
+
+def _shared_token(config: ste.SteConfig) -> None:
+    http = ste.http_client()
+    session = ste.SteSession(config, ME, http=http, tokens=ste.Tokens(config, http))
+    assert session.call("GET", ste.ENDPOINTS["me"], what="me").status_code == 200
+
+
+def test_회수는_머리_셋으로_이_client_의_토큰만_거두고_나눠_둔_것을_지운다(
+    fake: FakeSte, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """STE `sso_revoke` — `X-Heax-Revoke-All` 을 보내면 그 사람의 포털 · STE 웹 토큰까지
+    끊긴다. 이 서버는 자기 client 의 것만 거둔다. 없는 사람 · 이미 거둔 것은 0(멱등)."""
+    heads: list[httpx.Headers] = []
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(ste.ENDPOINTS["sso_revoke"]):
+            heads.append(request.headers)
+        return fake.handle(request)
+
+    monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(recording))
+    config = ste.SteConfig.from_env()
+    _shared_token(config)
+    fake.active[(ME, "hwax-portal")] = "portal-token"
+    fake.tokens["portal-token"] = (ME, "hwax-portal")
+    assert list((tmp_path / "tokens").glob("*.json"))
+
+    assert ste.revoke(config, ME) == 1
+    assert fake.revokes == [(ME, CLIENT, False)]
+    assert (ME, "hwax-portal") in fake.active, "포털 토큰은 그대로"
+    assert not list((tmp_path / "tokens").glob("*.json")), "이 기계에 나눠 둔 것도"
+    assert list((tmp_path / "tokens").glob("*.lock")), (
+        "잠금 파일은 남긴다(지우면 잠금이 갈린다)"
+    )
+    [sent] = heads
+    assert {key for key in sent if key.startswith("x-heax-")} == {
+        "x-heax-gateway-secret",
+        "x-heax-user-email",
+        "x-heax-client",
+    }, "통로 전부를 끊는 머리(x-heax-revoke-all)는 보내지 않는다"
+
+    assert ste.revoke(config, ME) == 0, "멱등"
+    assert ste.revoke(config, "nobody@example.local") == 0, "없는 사람도 성공"
+
+
+def test_회수가_거절되거나_STE_가_아프면_까닭을_말하고_나눠_둔_것은_먼저_지운다(
+    fake: FakeSte, tmp_path: Path
+) -> None:
+    config = ste.SteConfig.from_env()
+    _shared_token(config)
+    fake.fault("revoke", 503)
+    with pytest.raises(StageFailure) as down:
+        ste.revoke(config, ME)
+    assert down.value.code == "ste_unavailable"
+    assert not list((tmp_path / "tokens").glob("*.json")), "STE 가 안 닿아도 이 기계는 안 쓴다"
+
+    wrong = dataclasses.replace(config, secret="wrong-secret")
+    with pytest.raises(StageFailure) as refused:
+        ste.revoke(wrong, ME)
+    assert refused.value.code == "ste_auth" and "401" in refused.value.message
+
+    fake.secret = ""
+    with pytest.raises(StageFailure) as off:
+        ste.revoke(config, ME)
+    assert off.value.code == "ste_auth" and "404" in off.value.message
+    assert not fake.revokes, "문을 지난 회수는 없다"
+
+
+def test_다른_통로의_client_이름이면_회수를_묻지도_않는다(fake: FakeSte) -> None:
+    """client 가 `hwax-portal` 이면 회수가 포털의 토큰을 끊는다 — 부르지 않는다."""
+    config = dataclasses.replace(ste.SteConfig.from_env(), client="hwax-portal")
+    with pytest.raises(StageFailure) as caught:
+        ste.revoke(config, ME)
+    assert caught.value.code == "ste_auth"
+    assert not fake.revokes and not fake.requests
+
+
+def test_나눠_둔_토큰이_없거나_폴더가_없으면_지울_것이_없다(
+    fake: FakeSte, tmp_path: Path
+) -> None:
+    config = ste.SteConfig.from_env()
+    assert ste.forget_token(config, ME) is False, "폴더가 없다 — 만들지 않는다"
+    assert not (tmp_path / "tokens").exists()
+    _shared_token(config)
+    assert ste.forget_token(config, ME) is True
+    assert ste.forget_token(config, ME) is False
 
 
 # --- STE 가 아프면 ----------------------------------------------------------------------

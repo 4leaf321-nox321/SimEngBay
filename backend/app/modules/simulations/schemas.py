@@ -919,6 +919,11 @@ class SolvePlaceOut(BaseModel):
     reason: str | None = None
     queue: SteQueueOut | None = None
     note: str = ""
+    allowed: bool = True
+    """이 사람에게 이 풀 곳이 허용됐나 — STE 는 시스템 관리자가 사람마다 켠다(2026-12-20
+    사용자 결정, 관리 › 계정). 거짓이면 `available` 도 거짓이고 STE 를 묻지 않았다(그 사람
+    명의로 토큰을 받지 않는다). 설정이 없는 서버는 허용과 상관없이 「설정 없음」 이
+    까닭이다."""
 
 
 class RetryIn(BaseModel):

@@ -51,6 +51,10 @@ ACCOUNT_SUSPENDED = "account.suspended"
 ACCOUNT_ACTIVATED = "account.activated"
 """정지했던 계정을 다시 켰다 — 정지와 같은 이름으로 적으면 기록만 보고는 어느 쪽인지 모른다."""
 ACCOUNT_ADMIN_CHANGED = "account.admin_changed"
+ACCOUNT_STE_CHANGED = "account.ste_changed"
+"""시스템 관리자가 그 사람의 STE 사용을 허용하거나 해제했다(2026-12-20 사용자 결정) —
+changes 에 `ste_allowed` 의 전후. 해제 뒤 STE 토큰 회수는 해석 쪽이 따로 남긴다
+(`ste.revoke`)."""
 ACCOUNT_HOME_CHANGED = "account.home_changed"
 ACCOUNT_WORKSPACES_CHANGED = "account.workspaces_changed"
 ACCOUNT_DELETED = "account.deleted"

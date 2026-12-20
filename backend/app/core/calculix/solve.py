@@ -44,6 +44,10 @@ ITERATIVE_LINE = "*STATIC, SOLVER=ITERATIVE CHOLESKY"
 SPOOLES_MB = (165_000, 2370.0, 1.4)
 #: 남은 메모리의 이만큼을 넘을 것 같으면 반복 솔버로 푼다.
 MEMORY_SHARE = 0.7
+#: 어림과 견주는 메모리의 이름 — 이 기계는 남은 메모리, STE 는 잡이 쓸 수 있다고 **가정한**
+#: 메모리다(STE 는 잡 메모리를 청할 수 없다 — `ste.SteCcx.available_mb`).
+LOCAL_MEMORY = "남은 메모리"
+STE_MEMORY = "STE 잡이 쓸 수 있다고 본 메모리"
 #: 반복 솔버를 못 쓰는 덱 — 고유치 · 조화 · 동해석은 직접 솔버뿐이고, 접촉 쌍은 마찰이 비대칭
 #: 행렬을 만든다(ccx 의 반복 솔버는 대칭 양정치만 푼다).
 #:
@@ -323,7 +327,8 @@ def solve(
     다시 푼다 — 덱에 범위를 주지 않으므로 낮은 것부터 구한다.
 
     **풀 곳**(`solve_on`)이 `ste` 면 ccx 한 번이 STE 잡 한 번이다(`ste.py`) — 위의 판정 ·
-    재시도 · 모드 찾기는 그대로 이 코드가 한다. 쓸 수 있는 메모리는 잡에 청한 메모리다.
+    재시도 · 모드 찾기는 그대로 이 코드가 한다. STE 는 잡 메모리를 청할 수 없어(노드가 주는
+    만큼) 쓸 수 있는 메모리는 설정으로 **가정한 값**이다(`ste.SteCcx.available_mb`).
     """
     deck = workdir / DECK_NAME
     if not deck.is_file():
@@ -335,14 +340,15 @@ def solve(
     )
     dof = degrees_of_freedom(text)
     plan = plan_solver(text, ccx.available_mb(spooles_mb(dof)), dof=dof)
+    memory = STE_MEMORY if ccx.where == "ste" else LOCAL_MEMORY
     iterative = plan.iterative
     if iterative:
         deck.write_text(with_iterative(text), encoding="utf-8")
     logger.info(
-        "CalculiX 자유도 %s · SPOOLES 어림 %.0f MB · %s 메모리 %s MB → %s",
+        "CalculiX 자유도 %s · SPOOLES 어림 %.0f MB · %s %s MB → %s",
         f"{plan.dof:,}",
         plan.estimate_mb,
-        "STE 잡" if ccx.where == "ste" else "남은",
+        memory,
         f"{plan.available_mb:.0f}" if plan.available_mb is not None else "?",
         "반복 솔버" if iterative else "직접 솔버",
     )
@@ -354,7 +360,7 @@ def solve(
     except StageFailure as failure:
         forced = os.environ.get(LINEAR_SOLVER_ENV, "").strip().lower() == "spooles"
         if failure.code != "out_of_memory" or iterative or not plan.can_iterate or forced:
-            raise _with_estimate(failure, plan) from failure
+            raise _with_estimate(failure, plan, memory) from failure
         # **끊기면 반복 솔버로 한 번 더** — 어림이 빗나갔거나 옆 작업이 메모리를 가져갔다.
         logger.warning("CalculiX 가 메모리로 끊겼습니다 — 반복 솔버로 다시 풉니다")
         deck.write_text(with_iterative(text), encoding="utf-8")
@@ -362,7 +368,7 @@ def solve(
         try:
             done = ccx.run(deck, timeout_seconds=timeout_seconds, env_extra=env_extra)
         except StageFailure as again:
-            raise _with_estimate(again, plan) from again
+            raise _with_estimate(again, plan, memory) from again
     _judged(workdir, done)
 
     # **찾을 주파수 범위** — 범위 안이 모자라고 범위 위쪽에 못 닿았으면 모드를 늘려 다시 푼다.
@@ -405,7 +411,7 @@ def solve(
     if retried:
         summary["solver_retry"] = "직접 솔버가 메모리로 끊겨 반복 솔버로 다시 풀었습니다."
     elif plan.tight and not plan.can_iterate:
-        summary["memory_warning"] = _tight_message(plan)
+        summary["memory_warning"] = _tight_message(plan, memory)
     summary.update(_mass_check(workdir))
     if searched is not None and solved is not None:
         # 범위를 채우려고 몇 번 · 몇 개까지 풀었나 — 큰 모델이면 시간이 그만큼 든다.
@@ -493,26 +499,24 @@ def _jacobian_failure(workdir: Path, log: str) -> StageFailure:
     )
 
 
-def _tight_message(plan: SolverPlan) -> str:
+def _tight_message(plan: SolverPlan, memory: str = LOCAL_MEMORY) -> str:
     return (
-        f"메모리 어림 {plan.estimate_mb:,.0f} MB 가 남은 메모리 "
+        f"메모리 어림 {plan.estimate_mb:,.0f} MB 가 {memory} "
         f"{plan.available_mb or 0:,.0f} MB 의 {MEMORY_SHARE:.0%} 를 넘습니다(자유도 "
         f"{plan.dof:,}) — 고유치 · 조화 · 접촉 · 강체 묶음(원격점 · 강체) · 원통 지지가 든 "
         "해석은 반복 솔버를 못 써 직접 솔버로 풉니다."
     )
 
 
-def _with_estimate(failure: StageFailure, plan: SolverPlan) -> StageFailure:
+def _with_estimate(
+    failure: StageFailure, plan: SolverPlan, memory: str = LOCAL_MEMORY
+) -> StageFailure:
     """메모리로 끊긴 실패에 어림을 붙인다 — 「얼마나 모자랐나」 를 알아야 크기를 고른다."""
     if failure.code != "out_of_memory":
         return failure
     shown = (
         f" 자유도 {plan.dof:,} · 직접 솔버 메모리 어림 {plan.estimate_mb:,.0f} MB"
-        + (
-            f" · 남은 메모리 {plan.available_mb:,.0f} MB"
-            if plan.available_mb is not None
-            else ""
-        )
+        + (f" · {memory} {plan.available_mb:,.0f} MB" if plan.available_mb is not None else "")
         + "."
     )
     return StageFailure("out_of_memory", failure.message + shown, details=failure.details)

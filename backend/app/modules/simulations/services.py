@@ -30,7 +30,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -1463,16 +1463,9 @@ def create(
             details={"recipe": spec.recipe, "runnable": list(RUNNABLE_RECIPES)},
         )
 
-    if spec.solve_on == "ste" and not ste_ready(db):
-        # 걸어 두면 솔브 단계에서 `ste_auth` 로 끝난다 — 만들 때 말한다.
-        raise AppError(
-            code("SIMULATIONS", 41),
-            "이 서버에 STE 가 설정돼 있지 않아 STE 에서 풀 수 없습니다 — 풀 곳을 "
-            "「이 서버」 로 고르세요(관리자: 서버 화면의 STE 주소 · .env 의 STE_SSO_SECRET).",
-            status=400,
-        )
     if spec.solve_on == "ste":
-        _refuse_ste_build(db, user)
+        # 설정 · 사용 허용(2026-12-20 사용자 결정) · ccx 지문 — 모든 길이 지나는 한 곳.
+        require_ste(db, user)
 
     # **레시피부터 본다.** `static` 은 구속을 필수로 받는 스펙이라 순서가 거꾸로면 「실행기가
     # 없다」 대신 「지문이 없다」 고 답하고, 사람은 지문을 만들어 다시 왔다가 또 거절당한다.
@@ -2477,7 +2470,9 @@ def plan_doe(db: Session, *, user: User, path_text: str, spec_raw: dict[str, Any
 
     `import_doe` 와 같은 길(`_read_doe` · `_with_cad_modes` · `_doe_targets`)을 지난다. 자동
     파이프라인의 `auto_check` 가 「읽기만 한다」(계약 — DB · 큐 · 파일을 안 바꾼다)를 지키며
-    걸 수 있는 점을 미리 세는 자리다(ADR 0018). 스펙이 틀리면 가져오기와 같은 오류로 막는다."""
+    걸 수 있는 점을 미리 세는 자리다(ADR 0018). 스펙이 틀리면 가져오기와 같은 오류로 막는다.
+    STE 사용 허용은 여기서 막지 않는다 — `auto_check` 가 같은 판정(`ste_refusal`)으로 따로
+    말하고 나머지도 다 본다(막으면 빠진 것 하나만 보인다)."""
     doe = _read_doe(path_text)
     _refuse_solver(spec_raw)
     spec_raw, spec = _with_cad_modes(doe, spec_raw)
@@ -2586,9 +2581,18 @@ def import_doe(
     # 값으로 푼다.
     fixed = runtime.snapshot(db)
     skipped: list[DoePointPreview] = []
-    for target in _doe_targets(
+    targets: Iterable[_DoeTarget] = _doe_targets(
         db, user, doe, spec_raw, spec, chosen, already, skipped, exclude
-    ):
+    )
+    if spec.solve_on == "ste":
+        # 점마다 `create` 가 다시 보지만 **하나도 만들기 전에 한 번** — 점마다 커밋하므로 앞
+        # 점이 만들어진 뒤에 막히면 반만 가져온 DOE 가 남는다. 사슬마다 풀 곳이 갈릴 수
+        # 있어(다물체 사슬은 이 서버로, `_doe_cases`) 걸 것을 먼저 다 보고 STE 로 풀 것이
+        # 있을 때만.
+        targets = list(targets)
+        if any(one.case_spec.solve_on == "ste" for one in targets):
+            require_ste(db, user)
+    for target in targets:
         point, case, key = target.point, target.case, target.key
         assert point.step is not None  # usable 이 보장한다
         meta = {
@@ -3498,8 +3502,12 @@ def retry(
             status=409,
             details={"auto_run": str(run)},
         )
-    if solve_on is not None:
+    if solve_on is not None and solve_on != solve_on_of(simulation):
         _move_solve_place(db, user, simulation, solve_on)
+    elif solve_on_of(simulation) == "ste":
+        # **그대로 STE 로 다시 걸어도 같은 검사** — STE 잡은 건 사람 명의로 나간다(다시 거는
+        # 시스템 관리자가 아니라). 그 사이 허용이 해제됐으면 「이 서버에서 다시」 를 고른다.
+        require_ste(db, _requester(db, simulation))
     simulation.status = "queued"
     simulation.stages = _initial_stages()
     simulation.summary = None
@@ -3538,13 +3546,8 @@ def _move_solve_place(db: Session, user: User, simulation: Simulation, solve_on:
                 "STE 에서 풀 수 있는 것은 CalculiX 작업뿐입니다.",
                 status=400,
             )
-        if not ste_ready(db):
-            raise AppError(
-                code("SIMULATIONS", 41),
-                "이 서버에 STE 가 설정돼 있지 않아 STE 에서 풀 수 없습니다.",
-                status=400,
-            )
-        _refuse_ste_build(db, user)
+        # 허용은 **건 사람**의 것을 본다 — STE 잡은 그 사람 명의로 나간다.
+        require_ste(db, _requester(db, simulation))
         spec["solve_on"] = "ste"
     else:
         spec.pop("solve_on", None)
@@ -3629,7 +3632,8 @@ STE_CLAIM_LOCK = 0x535445
 
 
 def ste_limits(db: Session) -> tuple[int, int]:
-    """STE 동시 작업 한도(전체, 사람별) — 서버 설정 → `.env` → 0(한도 없음). 요청서 E-6."""
+    """STE 동시 작업 한도(전체, 사람별) — 서버 설정 → `.env` → 기본(전체 4 · 사람당 2,
+    2026-12-20 사용자 결정). 0 이면 한도 없음. 요청서 E-6."""
     now = runtime.effective(db)
     return (
         int(now["ste_solve_max_inflight"].value or 0),
@@ -3805,6 +3809,10 @@ def requeue_stale(db: Session) -> int:
             simulation.started_at = None
             simulation.heartbeat_at = None
     db.commit()
+    # 죽은 워커의 STE 작업은 이제 도는 STE 잡이 아니다 — 그 사람의 STE 사용이 해제됐으면 미뤄
+    # 둔 회수를 한다(되살린 작업은 다시 집힐 때 솔브 직전에 거절된다).
+    for requester_id in {one.requested_by_id for one in stale if solve_on_of(one) == "ste"}:
+        _settle_quietly(db, requester_id)
     return len(stale)
 
 
@@ -4959,15 +4967,17 @@ def machine_env(settings: Settings) -> tuple[tuple[str, str], ...]:
 
 
 def ste_env(settings: Settings) -> tuple[tuple[str, str], ...]:
-    """STE 의 **비밀 쪽**(위임 비밀 · client · 토큰 폴더) — 서버 화면에 두지 않는 것. 실행기가
-    STE 로 푸는 솔브 단계의 자식에만 싣는다. 주소 · 앱 · 폴링은 서버 설정이다(`stage_env`).
-    **비밀이 비면 아무것도 안 싣는다** — 그때 STE 로 건 작업은 자식이 `ste_auth` 로 끝낸다."""
+    """STE 의 **`.env` 쪽**(위임 비밀 · client · 토큰 폴더 · CA 파일) — 서버 화면에 두지 않는
+    것(비밀이거나 기계의 사실). 실행기가 STE 로 푸는 솔브 단계의 자식에만 싣는다. 주소 · 앱 ·
+    폴링은 서버 설정이다(`stage_env`). **비밀이 비면 아무것도 안 싣는다** — 그때 STE 로 건
+    작업은 자식이 `ste_auth` 로 끝낸다."""
     if not settings.ste_sso_secret.strip():
         return ()
     pairs = {
         ste.SECRET_ENV: settings.ste_sso_secret.strip(),
         ste.CLIENT_ENV: settings.ste_sso_client.strip(),
         ste.TOKEN_DIR_ENV: settings.ste_token_dir.strip(),
+        ste.CA_BUNDLE_ENV: settings.ste_ca_bundle.strip(),
     }
     return tuple((key, value) for key, value in pairs.items() if value)
 
@@ -4980,9 +4990,9 @@ def ste_ready(db: Session) -> bool:
 
 
 def ste_config(db: Session) -> ste.SteConfig | None:
-    """API 쪽에서 STE 를 부를 설정 — 서버 설정(주소 · 앱 · 폴링 · 메모리 상한) + `.env`(비밀 ·
-    client · 토큰 폴더). 자식은 같은 값을 환경으로 받는다(`stage_env` · `ste_env`). 주소나
-    비밀이 비면 `None`."""
+    """API 쪽에서 STE 를 부를 설정 — 서버 설정(주소 · 앱 · 폴링 · 잡 메모리 가정) +
+    `.env`(비밀 · client · 토큰 폴더 · CA 파일). 자식은 같은 값을 환경으로 받는다
+    (`stage_env` · `ste_env`). 주소나 비밀이 비면 `None`."""
     settings = get_settings()
     now = runtime.effective(db)
     base = now["ste_base_url"].value.strip().rstrip("/")
@@ -5000,7 +5010,63 @@ def ste_config(db: Session) -> ste.SteConfig | None:
         poll_grace_seconds=float(now["ste_poll_grace_seconds"].value),
         mem_gb_max=int(now["ste_mem_gb_max"].value),
         token_dir=Path(given) if given else ste.default_token_dir(client),
+        ca_bundle=settings.ste_ca_bundle.strip(),
     )
+
+
+#: STE 를 못 쓰는 까닭의 코드 — 설정이 없다(박스의 일) · 그 사람에게 사용 허용이 없다(시스템
+#: 관리자의 일, 2026-12-20 사용자 결정). 자동 파이프라인의 확인이 둘을 가른다.
+STE_UNCONFIGURED = code("SIMULATIONS", 41)
+STE_FORBIDDEN = code("SIMULATIONS", 48)
+STE_NOT_ALLOWED = (
+    "시스템 관리자가 STE 사용을 허용한 사람만 STE 에서 풀 수 있습니다 — 관리 › 계정에서 "
+    "정합니다."
+)
+
+
+def ste_allowed(user: User | None) -> bool:
+    """그 사람이 STE 로 풀어도 되나 — 시스템 관리자가 켰고(`users.ste_allowed`) 계정이 살아
+    있을 때(2026-12-20 사용자 결정). **시스템 관리자라고 저절로 되지 않는다.**"""
+    return user is not None and user.ste_allowed and user.can_sign_in
+
+
+def ste_refusal(db: Session, user: User | None) -> AppError | None:
+    """**STE 로 풀 수 없는 까닭**(설정 · 사용 허용) — 풀 수 있으면 `None`. STE 를 부르지
+    않는다(토큰도 받지 않는다) — 자동 파이프라인의 확인(읽기만)도 이것을 쓴다."""
+    if not ste_ready(db):
+        # 걸어 두면 솔브 단계에서 `ste_auth` 로 끝난다 — 만들 때 말한다.
+        return AppError(
+            STE_UNCONFIGURED,
+            "이 서버에 STE 가 설정돼 있지 않아 STE 에서 풀 수 없습니다 — 풀 곳을 "
+            "「이 서버」 로 고르세요(관리자: 서버 화면의 STE 주소 · .env 의 STE_SSO_SECRET).",
+            status=400,
+        )
+    if not ste_allowed(user):
+        who = f" 허용되지 않은 계정: {user.display_name or user.email}." if user else ""
+        return Forbidden(STE_FORBIDDEN, STE_NOT_ALLOWED + who)
+    return None
+
+
+def require_ste(db: Session, user: User | None) -> None:
+    """**STE 로 풀어도 되나 — 모든 길이 지나는 한 곳.** 작업 만들기(`create` — 화면 · MCP · DOE
+    가져오기 · 메시 수렴 · 모드 바꿔 다시 · 자동 파이프라인)와 다시 걸기(`retry` · 풀 곳
+    바꾸기 · 스터디 다시 돌리기)가 부른다. 자동 파이프라인의 `auto_check` 는 같은 판정
+    (`ste_refusal`)을 읽기만 한다. 차례: ① 설정(SIMULATIONS-0041) ② 사용 허용
+    (SIMULATIONS-0048, 2026-12-20 사용자 결정) ③ ccx 지문(SIMULATIONS-0044). 워커는 솔브
+    직전에 ②를 다시 본다(`execute` — 대기 중에 해제될 수 있다).
+
+    **허용을 지문보다 먼저 본다** — 지문은 그 사람 명의로 STE 앱 정보를 묻는다(토큰을 받는다).
+    허용이 없는 사람 명의로는 토큰을 받지 않는다. `user` 는 **작업을 건 사람**이다 — STE 잡은
+    그 사람 명의로 나간다(남의 작업을 다시 거는 시스템 관리자가 아니라)."""
+    refused = ste_refusal(db, user)
+    if refused is not None:
+        raise refused
+    if user is not None:
+        _refuse_ste_build(db, user)
+
+
+def _requester(db: Session, simulation: Simulation) -> User | None:
+    return db.get(User, simulation.requested_by_id) if simulation.requested_by_id else None
 
 
 SOLVE_PLACE_LABELS = {"local": "이 서버", "ste": "STE 클러스터"}
@@ -5010,9 +5076,13 @@ _probes: dict[tuple[str, str, str], tuple[float, ste.Probe]] = {}
 
 
 def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
-    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 그 사람 명의로 토큰을 받아
-    대기열을 물어 본다 — 설정이 없거나 · STE 가 그 사람을 거절하거나(그 문장을 그대로) · 응답이
-    없으면 까닭을 단다. 30초 동안은 같은 답을 쓴다."""
+    """**풀 곳마다 지금 이 사람이 고를 수 있나**(요청서 E-2). STE 는 닿나(`/api/health`) · 그
+    사람 명의의 토큰이 사나(`/api/auth/me`) · CalculiX 앱이 있고 쓸 수 있나(`/api/apps/{앱}`)로
+    판정하고, 대기열(`/api/cluster`)과 그 사람의 잡 수(`/api/jobs?mine=1`)는 덤으로 묻는다
+    (`ste.probe` — 대기열이 5xx 여도 고를 수 있다). 설정이 없거나 · 그 사람에게 STE 사용이
+    허용되지 않았거나(2026-12-20 사용자 결정 — 이때는 STE 를 묻지 않는다) · 닿지 않거나 · STE
+    가 그 사람을 거절하거나 · 앱이 없으면(STE 의 문장을 그대로) 까닭을 단다. 30초 동안은 같은
+    답을 쓴다."""
     local = SolvePlaceOut(
         place="local",
         label=SOLVE_PLACE_LABELS["local"],
@@ -5033,6 +5103,20 @@ def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
                 note=note,
             ),
         ]
+    if not ste_allowed(user):
+        # **묻지 않는다** — 묻는 것이 그 사람 명의로 토큰을 받는 일이다(허용을 해제해 회수한
+        # 토큰을 창 하나 열었다고 다시 받으면 안 된다).
+        return [
+            local,
+            SolvePlaceOut(
+                place="ste",
+                label=SOLVE_PLACE_LABELS["ste"],
+                available=False,
+                allowed=False,
+                reason=STE_NOT_ALLOWED,
+                note=note,
+            ),
+        ]
     key = (user.email, config.base_url, config.client)
     cached = _probes.get(key)
     if cached is not None and time.monotonic() - cached[0] < PROBE_SECONDS:
@@ -5042,13 +5126,8 @@ def solve_places(db: Session, *, user: User) -> list[SolvePlaceOut]:
         _probes[key] = (time.monotonic(), found)
     queue: SteQueueOut | None = None
     if found.queue:
-        mine = found.queue.get("mine") or {}
         try:
-            queue = SteQueueOut(
-                **{key: value for key, value in found.queue.items() if key != "mine"},
-                mine_running=mine.get("running"),
-                mine_pending=mine.get("pending"),
-            )
+            queue = SteQueueOut(**found.queue)
         except ValidationError:
             queue = None
     available, reason = found.available, found.reason
@@ -5287,6 +5366,12 @@ def execute(
             if on_ste and simulation.requested_by_id
             else None
         )
+        # **솔브 직전에 사용 허용을 다시 본다**(2026-12-20 사용자 결정) — 대기 중에 해제 ·
+        # 정지될 수 있다. 상태(`solving`)를 적고 커밋한 **뒤에** 본다: 해제가 이 뒤에 오면
+        # 회수가 이 작업을 「도는 STE 잡」 으로 세어 끝날 때까지 미룬다(`settle_ste_access`).
+        # 거절한 작업도 단계가 끝나면 다시 셈한다 — 그사이 해제가 이 작업을 세어 미뤘을 수
+        # 있다.
+        refused = _ste_refused_now(db, simulation) if on_ste else None
         ctx = StageContext(
             stage=stage,
             spec=simulation.spec,
@@ -5302,6 +5387,10 @@ def execute(
         # 작업 객체는 그대로다.
         db.commit()
         try:
+            if refused:
+                # 자식을 띄우지 않는다 — 토큰도 받지 않고 STE 에 아무것도 내지 않는다. **이
+                # 서버로 몰래 풀지도 않는다**(사람은 그것을 STE 결과로 읽는다).
+                raise StageFailure("ste_not_allowed", refused)
             result = runner.run(
                 ctx,
                 should_cancel=lambda: stopping() or _poll_stop(bind, simulation_id, worker_id),
@@ -5319,7 +5408,11 @@ def execute(
             # 사람의 취소가 먼저다 — 둘이 겹치면 다시 대기로 돌리지 않는다(돌리면 멈춘 작업이
             # 다시 돈다).
             if stopping() and not _poll_stop(bind, simulation_id, worker_id):
-                return _requeue_interrupted(db, simulation, stage, closed)
+                requeued = _requeue_interrupted(db, simulation, stage, closed)
+                if on_ste:
+                    # 다시 대기로 돌아간 작업은 도는 STE 잡이 아니다 — 미뤄 둔 회수를 한다.
+                    _settle_quietly(db, simulation.requested_by_id)
+                return requeued
             # **실패가 아니다.** 사람이 멈춘 것이라 「남은 일」 에 안 올리고 실패로
             # 세지도 않는다.
             _set_stage(
@@ -5333,6 +5426,8 @@ def execute(
             simulation.finished_at = _now()
             db.commit()
             logger.info("해석 작업 %s 를 %s 단계에서 취소했습니다", simulation.id, stage)
+            if on_ste:
+                _settle_quietly(db, simulation.requested_by_id)
             db.refresh(simulation)
             return simulation
         except StageFailure as failure:
@@ -5389,6 +5484,10 @@ def execute(
             )
             return simulation
         db.commit()
+        if on_ste:
+            # STE 솔브가 끝났다(성공 · 실패 · 솔브 직전 거절 모두) — 그 사람의 STE 사용이
+            # 해제됐고 이것이 마지막 도는 STE 잡이면 이제 토큰을 거둔다.
+            _settle_quietly(db, simulation.requested_by_id)
 
     simulation.status = "failed" if failed_at else "done"
     simulation.finished_at = _now()
@@ -5404,6 +5503,136 @@ def execute(
 STE_SUBMIT = "ste.submit"
 #: 이쪽이 STE 잡을 취소한 것(요청서 E-4) — 낸 사람 명의로 취소하므로 그 사람으로 남긴다.
 STE_CANCEL = "ste.cancel"
+#: 이 서버(client)가 받은 그 사람의 STE 토큰을 STE 에서 회수한 것(또는 못 한 것 — `error`).
+#: STE 사용 해제 · 계정 정지 · 삭제 뒤, 그 사람의 도는 STE 잡이 없어졌을 때(R9).
+STE_REVOKE = "ste.revoke"
+
+
+def _ste_refused_now(db: Session, simulation: Simulation) -> str | None:
+    """STE 로 풀 작업을 **솔브 직전에** — 건 사람의 STE 사용이 지금도 허용돼 있나. 아니면
+    단계에 남길 한 줄. **DB 의 지금 값으로 본다** — 워커 세션의 사본은 커밋해도 낡은 채다
+    (`expire_on_commit=False`), 해제는 다른 요청이 적는다. 건 사람이 없으면 거절하지 않는다 —
+    자식이 그 사람 명의를 못 세워 `ste_auth` 로 끝낸다(지금 그대로)."""
+    if simulation.requested_by_id is None:
+        return None
+    row = db.execute(
+        select(
+            User.ste_allowed, User.status, User.deleted_at, User.email, User.display_name
+        ).where(User.id == simulation.requested_by_id)
+    ).one_or_none()
+    if row is None or (row.ste_allowed and row.status == "active" and row.deleted_at is None):
+        return None
+    why = (
+        "계정이 정지 · 삭제됐습니다"
+        if row.status != "active" or row.deleted_at is not None
+        else "시스템 관리자가 STE 사용을 허용하지 않았습니다"
+    )
+    return (
+        f"건 사람({row.display_name or row.email})의 STE 사용이 허용돼 있지 않아 STE 에 잡을 "
+        f"내지 않았습니다({why} — 관리 › 계정). 이 서버로 몰래 풀지 않습니다 — 「이 서버에서 "
+        "다시 풀기」 로 다시 걸거나, 허용받은 뒤 다시 거세요."
+    )
+
+
+def _running_on_ste(db: Session, user_id: uuid.UUID) -> int:
+    """그 사람의 **STE 에서 도는** 작업 수 — 솔브 단계가 돌고 있는 STE 작업. 메시 · 추출 중인
+    것은 토큰을 안 쓴다(솔브 직전에 워커가 허용을 다시 본다). 솔브가 막 끝나 상태가 아직
+    `solving` 인 작업은 세지 않는다(단계 기록이 `running` 이 아니다) — 둘이 함께 끝나도 나중에
+    커밋한 쪽이 상대가 끝난 것을 보고 거둔다."""
+    return (
+        db.scalar(
+            select(func.count()).where(
+                Simulation.requested_by_id == user_id,
+                Simulation.deleted_at.is_(None),
+                Simulation.status == "solving",
+                func.coalesce(Simulation.spec["solve_on"].astext, "local") == "ste",
+                Simulation.stages.contains([{"name": "solving", "status": "running"}]),
+            )
+        )
+        or 0
+    )
+
+
+def settle_ste_access(
+    db: Session, user_id: uuid.UUID | None, *, actor: User | None = None
+) -> str:
+    """**STE 사용이 해제된 사람의 STE 토큰을 거둔다**(R9 — STE 의 포털 토큰은 만료가 없다).
+
+    아직 허용돼 있으면(다시 켰다) 아무것도 안 한다(`kept`). 그 사람의 **도는 STE 잡이 있으면
+    끝까지 두고**(`waiting` — STE 솔브 단계가 끝날 때마다 `execute` 가 다시 부른다), 없으면
+    이 서버의 client 로 받은 토큰을 STE 에서 회수하고 이 기계에 나눠 둔 것을 지운다
+    (`ste.revoke` — `revoked`). STE 가 안 닿으면 로그와 감사(`error`)만 남긴다(`failed`) —
+    관리자의 해제 · 정지는 이미 커밋됐고 막지 않는다. STE 설정이 없으면 거둘 길이 없다
+    (`off`). 몇 번 불러도 같다 — 워커의 길에서 거둘 것이 없으면(0개) 감사를 쌓지 않는다.
+
+    **트랜잭션을 쥔 채 STE 를 부르지 않는다** — 셈한 뒤 커밋하고 부른다."""
+    if user_id is None:
+        return "kept"
+    user = db.execute(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if user is None or ste_allowed(user):
+        db.commit()
+        return "kept"
+    config = ste_config(db)
+    if config is None:
+        db.commit()
+        return "off"
+    if _running_on_ste(db, user.id):
+        db.commit()
+        logger.info(
+            "STE 사용이 해제된 %s 의 STE 잡이 돌고 있어 토큰 회수를 미룹니다", user.email
+        )
+        return "waiting"
+    email = user.email
+    db.commit()
+    for key in [one for one in _probes if one[0] == email]:
+        _probes.pop(key, None)
+    try:
+        revoked = ste.revoke(config, email)
+    except StageFailure as failure:
+        logger.warning("%s 의 STE 토큰을 회수하지 못했습니다: %s", email, failure.message)
+        changes: dict[str, Any] = {"client": config.client, "error": failure.message}
+        outcome = "failed"
+    else:
+        logger.info(
+            "%s 의 STE 토큰을 회수했습니다(client %s, %d개)", email, config.client, revoked
+        )
+        changes = {"client": config.client, "revoked": revoked}
+        outcome = "revoked"
+        if actor is None and not revoked:
+            # 워커의 길에서 거둘 것이 없었다(이미 거뒀다 — 솔브 직전에 거절한 DOE 의 점마다
+            # 온다) — 감사에 같은 줄을 쌓지 않는다. 관리자가 한 일 · 거둔 것 · 실패는 남긴다.
+            db.commit()
+            return outcome
+    audit.record(
+        db,
+        action=STE_REVOKE,
+        actor=actor,
+        target_table="users",
+        target_id=user.id,
+        target_label=email,
+        changes=changes,
+    )
+    db.commit()
+    return outcome
+
+
+def _settle_quietly(db: Session, user_id: uuid.UUID | None) -> None:
+    """워커의 길에서 — 회수가 실패해도 작업 기록을 망치지 않는다."""
+    try:
+        settle_ste_access(db, user_id)
+    except Exception:
+        db.rollback()
+        logger.warning("STE 토큰 회수를 확인하지 못했습니다(%s)", user_id, exc_info=True)
+
+
+def on_access_reduced(db: Session, user: User, actor: User | None) -> None:
+    """계정의 접근이 줄었다 — STE 사용 해제 · 정지 · 삭제
+    (`extensions.register_access_reduced`). 새 STE 사용은 이미 막혔다(`require_ste` · 워커가
+    계정을 본다). 이 서버가 받은 그 사람의 STE 토큰을 거둔다 — 도는 STE 잡이 없으면 지금,
+    있으면 마지막 잡이 끝날 때."""
+    settle_ste_access(db, user.id, actor=actor)
 
 
 def _close_ste_jobs(
@@ -5430,16 +5659,12 @@ def _close_ste_jobs(
             if config is None
             else "건 사람이 없어 그 명의로 취소하지 못했습니다"
         )
-        closed: list[dict[str, Any]] = []
-        for job in pending:
-            entry = {
-                "ste_job_id": job["ste_job_id"],
-                "ste_state": ste.CANCEL_REQUESTED,
-                "canceled_by": ste.CANCELED_HERE,
-                "cancel_error": f"{why} — STE 화면에서 멈추세요.",
-            }
-            ste.append_ledger(workdir, {"event": "end", **entry, "at": time.time()})
-            closed.append(entry)
+        closed = [
+            ste.mark_unclosed(
+                workdir, str(job["ste_job_id"]), f"{why} — STE 화면에서 멈추세요."
+            )
+            for job in pending
+        ]
         logger.warning("해석 작업 %s 의 STE 잡을 닫지 못했습니다: %s", simulation.id, why)
         return closed
     closed = ste.close_open(
@@ -5473,7 +5698,9 @@ def _closed_detail(closed: list[dict[str, Any]]) -> str:
     stopped = [one["ste_job_id"] for one in closed if one.get("ste_state") == "CANCELLED"]
     done = [one["ste_job_id"] for one in closed if one.get("discarded")]
     unsure = [
-        one["ste_job_id"] for one in closed if one.get("ste_state") == ste.CANCEL_REQUESTED
+        one["ste_job_id"]
+        for one in closed
+        if one.get("ste_state") == ste.CANCEL_REQUESTED and not one.get("cancel_error")
     ]
     parts = []
     if stopped:
@@ -5485,6 +5712,14 @@ def _closed_detail(closed: list[dict[str, Any]]) -> str:
             f"STE 잡 {' · '.join(unsure)} 은 취소를 청했지만 멈춘 것을 못 봤습니다 — STE "
             "화면에서 확인하세요"
         )
+    # **못 닫은 잡은 까닭과 함께**(STE 가 취소를 거절 · 못 닿음 · 설정 없음) — 그 잡은 STE
+    # 에서 계속 돌 수 있다.
+    parts.extend(
+        f"STE 잡 {one['ste_job_id']} 은 취소하지 못해 멈춘 것을 못 봤습니다: "
+        f"{str(one['cancel_error']).rstrip('.')}"
+        for one in closed
+        if one.get("ste_state") == ste.CANCEL_REQUESTED and one.get("cancel_error")
+    )
     return ". ".join(parts) + "." if parts else ""
 
 
@@ -5759,6 +5994,9 @@ def rerun_study(db: Session, *, user: User, study_id: str, modes: int) -> DoeImp
             f"이미 모드 {modes}개로 풀었습니다 — 다른 수를 주세요.",
             status=400,
         )
+    if any(solve_on_of(one) == "ste" for one in mine):
+        # 점마다 커밋하므로 먼저 한 번 — 반만 다시 건 DOE 가 남지 않게(`import_doe` 와 같다).
+        require_ste(db, user)
 
     created: list[uuid.UUID] = []
     skipped: list[DoePointPreview] = []

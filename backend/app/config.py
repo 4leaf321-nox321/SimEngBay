@@ -535,7 +535,7 @@ class Settings(BaseSettings):
     """OS 패키지를 루트 없이 풀어 쓸 때 ccx 가 따라올 라이브러리 자리(`OPENSOLVER_LD_PATH` →
     ccx 의 `LD_LIBRARY_PATH`)."""
     omp_num_threads: str = ""
-    """CalculiX 한 점의 스레드 수(`OMP_NUM_THREADS`, STE 잡의 `threads`). 비우면 2 — DOE 를
+    """CalculiX 한 점의 스레드 수(`OMP_NUM_THREADS`, STE 잡의 `ncpu`). 비우면 2 — DOE 를
     여러 점 동시에 푸는 것이 이 솔버를 쓰는 까닭이라, 한 점이 기계를 독차지하면 안 된다. 글자로
     둔다 — OpenMP 는 `4,2` 같은 꼴도 받고, 수 칸이면 그런 환경에서 앱이 못 뜬다."""
     calculix_bonding: str = ""
@@ -553,15 +553,29 @@ class Settings(BaseSettings):
     # `ste_auth` 로 끝난다(로컬로 몰래 풀지 않는다).
     ste_base_url: str = ""
     """STE 주소 — 포털 경로(`https://hwax.sec.samsung.net/ste`)나 안쪽 주소. `/api/…` 앞까지.
-    **서버 화면에서 고친 값이 먼저다** — 아래 앱 · 폴링 · 메모리 상한도 같다
+    **서버 화면에서 고친 값이 먼저다** — 아래 앱 · 폴링 · 잡 메모리 가정도 같다
     (`server/runtime.py`).
     비밀 · client · 토큰 폴더는 화면에 두지 않는다(`.env` 만)."""
     ste_sso_secret: str = ""
-    """**SimEngBay 전용** STE 위임 비밀(요청서 S-1 — 포털 · 게이트웨이의 `STE_SSO_SECRET` 과
-    다른 값). 요청서와 **따로** 받는다(P-3). 비우면 STE 가 꺼진다."""
+    """STE 의 위임 비밀(`STE_SSO_SECRET`). **STE 에 하나뿐이라 포털 · 게이트웨이가 쓰는 것과
+    같은 값이다** — 요청서 S-1 의 「SimEngBay 전용 비밀」 은 STE 에 없다(STE 소스로 확인,
+    SmartTwinExplorer 5ec328e). **2026-12-20 사용자 결정: HWAX 연계와 같은 방법** — 이 서버가
+    HWAX 게이트웨이처럼 포털과 같은 이 비밀을 쥐고 같은 머리 넷으로 `POST /api/auth/sso` 를
+    부른다(`docs/adr/0019`).
+
+    이 값을 쥔 쪽은 **아무 이메일(STE 관리자 포함)의 토큰을 찍을 수 있다** — STE 는 「누가
+    쓰나」 를 부르는 쪽에 맡기고, 이 서버는 시스템 관리자가 허용한 사람(`users.ste_allowed`)만
+    STE 로 푼다. 다루는 규칙은 `HEAX_SSO_SECRET` 과 같다: 요청서 · 메시지 · 로그에 쓰지 않고
+    **따로** 받는다(P-3), `.env` 에만 두고 그 파일은 권한 600(화면 · DB 에 두지 않는다),
+    포털과 **함께만** 바꾼다(STE 에 하나라 한쪽만 바꾸면 포털 · 게이트웨이의 위임이 401
+    이다), 맞는지는 서버 화면 「연결 점검」 의 `sso/verify` 로 본다(토큰을 만들지 않는다).
+    비우면 STE 가 꺼진다."""
     ste_sso_client: str = ""
-    """`X-Heax-Client` — STE 가 받는 곳마다 비밀 · 토큰을 가른다. 같은 사람의 포털 토큰을
-    죽이지 않으려면 포털 · 게이트웨이와 다른 이름이어야 한다. 비우면 `app_slug`."""
+    """`X-Heax-Client` — STE 는 (사람, client)마다 토큰을 하나만 살려 둔다. 같은 사람의 STE
+    웹 · 게이트웨이 · 포털 토큰을 죽이지 않으려면 그쪽과 다른 이름이어야 한다. STE 의 규칙대로
+    소문자 · 숫자 · `-` · `_` 32자까지이고 `web` · `gateway` · `hwax-portal` 은 안 된다 —
+    어기면 토큰을 받지 않고(`ste_auth`) 서버 화면의 「연결 점검」 이 그렇게 말한다
+    (`ste.client_problem`). 비우면 `app_slug`."""
     ste_calculix_app: str = "calculix"
     """STE 앱 이름(`apps/<id>/app.yaml`)."""
     ste_poll_seconds: float = 15.0
@@ -570,18 +584,30 @@ class Settings(BaseSettings):
     """잡 상태를 못 읽어도 참는 시간(초) — STE 재기동 한 번에 몇 시간짜리 해석을 버리지
     않는다."""
     ste_mem_gb_max: int = 64
-    """잡 하나에 청할 메모리 상한(GB). SPOOLES 어림 x 1.5 가 이것을 넘으면 정적은 반복
-    솔버로 푼다."""
-    ste_solve_max_inflight: int = 0
+    """STE 잡이 쓸 수 있다고 볼 메모리(GB) — **청하는 값이 아니다.** STE 의 calculix 앱은
+    자원으로 `--cpus-per-task=ncpu` 와 시간 한도 8시간(앱에 고정)만 청하고, 메모리는 Slurm
+    기본(노드가 주는 만큼)이다. 정적은 SPOOLES 어림이 이것의 70 % 를 넘으면 반복 솔버로 푼다.
+    이름(`STE_MEM_GB_MAX`)은 그대로 둔다 — 지난 작업의 `run_settings` 에 이 이름으로 남아
+    있다. 기본 64 GB 를 그대로 두는 것은 2026-12-20 사용자 결정이다(운영 노드 메모리 ·
+    DefMem 을 STE 팀에 청해 두었다 — 알면 맞춘다)."""
+    ste_solve_max_inflight: int = 4
     """동시에 도는 STE 작업 수 상한 — 이 서버 전체(요청서 E-6, `STE_SOLVE_MAX_INFLIGHT`). 넘는
-    STE 작업은 이 서버 대기열에서 기다린다. 0 이면 한도 없음(워커 수가 곧 한도)."""
-    ste_solve_max_inflight_per_user: int = 0
-    """사람마다의 같은 상한(`STE_SOLVE_MAX_INFLIGHT_PER_USER`). 0 이면 한도 없음. STE 쪽 한도
-    (요청서 S-5)와 겹쳐도 둔다 — DOE 한 번이 그 사람의 STE 몫을 다 쓰지 않게."""
+    STE 작업은 이 서버 대기열에서 기다린다. **기본 4 는 2026-12-20 사용자 결정**(전에는 0 —
+    워커 수가 곧 한도). 0 이면 한도 없음. 서버 화면 「해석 설정」 에서 고친 값이 먼저다."""
+    ste_solve_max_inflight_per_user: int = 2
+    """사람마다의 같은 상한(`STE_SOLVE_MAX_INFLIGHT_PER_USER`). **기본 2 는 2026-12-20 사용자
+    결정**. 0 이면 한도 없음. STE 쪽 한도(요청서 S-5)와 겹쳐도 둔다 — DOE 한 번이 그 사람의
+    STE 몫을 다 쓰지 않게."""
     ste_token_dir: str = ""
     """같은 기계의 워커가 사람별 STE 토큰을 나눠 둘 폴더(0700, 파일 0600). 비우면
     `/dev/shm/<client>-ste-<uid>`(메모리) — STE 는 같은 사람 · 같은 client 의 직전 토큰을
     지우므로, 워커마다 따로 받으면 서로의 토큰을 죽인다."""
+    ste_ca_bundle: str = ""
+    """STE 인증서를 믿을 CA 파일(PEM, `STE_CA_BUNDLE`) — STE 포털 인증서가 사설 CA 일
+    때(cae00 포털은 자체서명이었다). 주면 **그 파일의 CA 만** 믿는다. 비우면 httpx 기본
+    검증(certifi 묶음 · `SSL_CERT_FILE`). 컨테이너 안에서 보이는 경로를 적는다
+    (`/data/filestore` 아래 등 — 이미지의 `/etc` 는 호스트 것이 아니다). 기계의 사실이라
+    화면이 아니라 `.env` 에 둔다."""
 
     work_dir: Path | None = None
     """작업 폴더의 뿌리. 비우면 `filestore_dir/simulations`. **windows-bridge 면 NTFS 쪽**

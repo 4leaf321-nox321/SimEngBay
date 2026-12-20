@@ -25,7 +25,7 @@ from app.database import SessionLocal
 from app.modules.server import runtime
 from app.modules.simulations import services
 from app.modules.simulations.models import RUNNING_STATUSES, Simulation
-from tests.api.conftest import Signed
+from tests.api.conftest import Signed, allow_ste
 
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 SPEC = {
@@ -49,6 +49,19 @@ def _quiet(db: Session) -> None:
     ):
         row.status = "canceled"
     db.commit()
+
+
+@pytest.fixture
+def member(member: Signed, db: Session) -> Signed:
+    """이 파일의 사람은 **STE 사용이 허용돼 있다** — 2026-12-20 사용자 결정으로 기본은 아무도
+    못 쓴다. 허용이 없을 때의 길은 `test_ste_access.py` 가 본다."""
+    return allow_ste(db, member)
+
+
+@pytest.fixture
+def admin(admin: Signed, db: Session) -> Signed:
+    """시스템 관리자도 STE 는 허용받아야 쓴다 — 이 파일의 관리자는 허용돼 있다."""
+    return allow_ste(db, admin)
 
 
 @pytest.fixture(autouse=True)

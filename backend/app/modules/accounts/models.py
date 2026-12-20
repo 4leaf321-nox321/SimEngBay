@@ -46,6 +46,13 @@ class User(Base):
     is_system_admin: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false"
     )
+    ste_allowed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    """**STE(Slurm 클러스터)에서 풀어도 되나** — 시스템 관리자가 사람마다 정한다(2026-12-20
+    사용자 결정, 관리 › 계정). STE 는 위임 비밀로 부르는 쪽이 준 아무 이메일에 계정을 만들어
+    주고 「누가 쓰나」 를 부르는 쪽에 맡긴다 — 그래서 이 서버가 거른다
+    (`simulations.services.require_ste`). 시스템 관리자라고 저절로 켜지지 않는다. 끄면 새 STE
+    사용은 곧바로 막히고, 이 서버가 받은 그 사람의 STE 토큰은 도는 STE 잡이 끝난 뒤
+    회수된다(`settle_ste_access`)."""
 
     home_workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True),

@@ -167,8 +167,11 @@ CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다. `ansys
 - **풀 곳**: 기본은 이 서버다. 사용자가 STE 클러스터를 말하면 `recipe_schema` 의 `solve_places` 로
   고를 수 있나 보고(못 고르면 `reason` 을 그대로 전한다) `jobs_create(…, solve_on="ste")` — CalculiX 만,
   솔브만 STE 에서 하고 잡은 **그 사람 명의**로 나간다. STE 가 안 돼 실패하면(`ste_auth` ·
-  `ste_unavailable` · `ste_rejected`) 서버는 몰래 이 서버로 풀지 않는다 — 사용자가 원하면
-  `job_retry(job_id, solve_on="local")`.
+  `ste_unavailable` · `ste_rejected` · `ste_transfer`) 서버는 몰래 이 서버로 풀지 않는다 — 사용자가 원하면
+  `job_retry(job_id, solve_on="local")`. **STE 는 시스템 관리자가 허용한 사람만 쓴다** — 허용되지 않았으면
+  `solve_places` 의 STE 가 `allowed: false` 이고, STE 로 걸면 SIMULATIONS-0048 로 거절된다. 대기 중에 허용이
+  해제된 작업은 `ste_not_allowed` 로 끝난다 — 사용자에게 시스템 관리자(관리 › 계정)에게 청하거나 이 서버에서 다시
+  풀자고 전한다.
 
 <!--@ conditions -->
 ## 조건 — CAD 가 보낸 것이 어떻게 걸리나

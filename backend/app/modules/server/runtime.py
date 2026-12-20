@@ -9,8 +9,9 @@
 무엇이 여기 오나(`KNOBS`):
 
 - **결과를 바꾸는 값**(`frozen`) — 본딩 방식 · 정적 선형 솔버 · 형상 맞춤 허용오차 · 점당
-  스레드 수 · STE 잡 메모리 상한. **작업을 만들 때 그 작업의 `run_settings` 에 적는다** — 다시
-  돌려도 같은 값, DOE 한 번의 점들은 같은 값. 고친 값은 그 뒤에 거는 작업부터 듣는다.
+  스레드 수 · STE 잡이 쓸 수 있다고 볼 메모리. **작업을 만들 때 그 작업의 `run_settings` 에
+  적는다** — 다시 돌려도 같은 값, DOE 한 번의 점들은 같은 값. 고친 값은 그 뒤에 거는 작업부터
+  듣는다.
 - **결과를 안 바꾸는 STE 연결** — 주소 · 앱 이름 · 폴링 간격 · 참는 시간. 단계가 시작할 때
   지금 값을 읽는다(고정하면 STE 주소가 옮긴 뒤 다시 돌려도 옛 주소로 간다).
 
@@ -75,9 +76,11 @@ class Knob:
 
 
 #: STE 동시 작업 한도(요청서 E-6) — 워커가 작업을 집을 때 읽는다(`claim_next`). 자식에는
-#: 안 간다.
+#: 안 간다. 기본 전체 4 · 사람당 2 는 **2026-12-20 사용자 결정**이다(전에는 0 = 한도 없음).
 INFLIGHT_ENV = "STE_SOLVE_MAX_INFLIGHT"
 INFLIGHT_PER_USER_ENV = "STE_SOLVE_MAX_INFLIGHT_PER_USER"
+INFLIGHT_DEFAULT = 4
+INFLIGHT_PER_USER_DEFAULT = 2
 
 
 KNOBS: tuple[Knob, ...] = (
@@ -123,18 +126,21 @@ KNOBS: tuple[Knob, ...] = (
         "calculix",
         "integer",
         "2",
-        "CalculiX 한 점의 스레드 수(STE 잡의 threads). DOE 여러 점을 동시에 풀므로 작게 둔다.",
+        "CalculiX 한 점의 스레드 수(STE 잡의 ncpu — 고유치 덱은 1). DOE 여러 점을 동시에 "
+        "풀므로 작게 둔다.",
         minimum=1,
         maximum=64,
     ),
     Knob(
         "ste_mem_gb_max",
         ste.MEM_MAX_ENV,
-        "STE 잡 메모리 상한",
+        "STE 잡이 쓸 수 있다고 볼 메모리",
         "ste",
         "integer",
         str(ste.MEM_GB_MAX),
-        "SPOOLES 어림 x 1.5 가 이것을 넘으면 정적은 반복 솔버로 푼다.",
+        "STE 는 잡 메모리를 청할 수 없다(노드가 주는 만큼 · 시간 한도는 8시간 고정) — 이만큼 "
+        "쓸 수 있다고 보고, 정적은 SPOOLES 어림이 이것의 70 % 를 넘으면 반복 솔버로 푼다. "
+        "기본 64 GB 는 2026-12-20 사용자 결정(운영 노드의 메모리를 알면 맞춘다).",
         minimum=ste.MEM_GB_MIN,
         maximum=750,
         unit="GB",
@@ -156,7 +162,8 @@ KNOBS: tuple[Knob, ...] = (
         "ste",
         "name",
         ste.DEFAULT_APP,
-        "STE 의 `apps/<id>` — CalculiX 2.21 SIF 를 부르는 앱.",
+        "STE 의 `apps/<id>` — KooCalculiX 솔루션(ccx SIF)을 부르는 앱. 풀 곳 고르기가 이 "
+        "앱이 있나 본다.",
         frozen=False,
     ),
     Knob(
@@ -191,9 +198,9 @@ KNOBS: tuple[Knob, ...] = (
         "STE 동시 작업 한도",
         "ste",
         "integer",
-        "0",
+        str(INFLIGHT_DEFAULT),
         "이 서버 전체에서 동시에 도는 STE 작업 수. 넘는 것은 이 서버 대기열에서 기다린다. "
-        "0 이면 한도 없음(워커 수가 곧 한도).",
+        "기본 4 는 2026-12-20 사용자 결정. 0 이면 한도 없음(워커 수가 곧 한도).",
         frozen=False,
         minimum=0,
         maximum=10000,
@@ -206,9 +213,9 @@ KNOBS: tuple[Knob, ...] = (
         "STE 사람별 동시 작업 한도",
         "ste",
         "integer",
-        "0",
+        str(INFLIGHT_PER_USER_DEFAULT),
         "한 사람이 동시에 돌리는 STE 작업 수 — DOE 한 번이 그 사람의 STE 몫을 다 쓰지 "
-        "않게. 0 이면 한도 없음.",
+        "않게. 기본 2 는 2026-12-20 사용자 결정. 0 이면 한도 없음.",
         frozen=False,
         minimum=0,
         maximum=10000,

@@ -226,6 +226,7 @@ def test_코어가_읽는_환경_이름은_워커가_자식에_넘긴다() -> No
         ste_sso_secret="x",
         ste_sso_client="x",
         ste_token_dir="x",
+        ste_ca_bundle="x",
     )
     passed = {name for name, _ in services.machine_env(every) + services.ste_env(every)}
     passed |= {knob.env for knob in runtime.KNOBS}

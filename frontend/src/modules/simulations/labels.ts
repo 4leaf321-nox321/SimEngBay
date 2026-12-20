@@ -56,8 +56,11 @@ export const AUTO_RUN_HINT = '자동 파이프라인이 실행한 작업 — 실
 export const AUTO_RETRY_BLOCKED =
   '자동 파이프라인이 실행한 작업은 그 자리에서 다시 실행하지 않습니다 — 엔진에 답한 결과가 바뀝니다. DOE 를 다시 가져오면 실패한 점을 새 작업으로 실행합니다.'
 
-/** STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). */
-export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected'])
+/**
+ * STE 가 안 돼 실패한 코드 — 「이 서버에서 다시 풀기」 를 권한다(서버는 몰래 바꾸지 않는다). `ste_not_allowed` 는
+ * 건 사람의 STE 사용이 솔브 직전에 허용돼 있지 않았던 것(2026-12-20 사용자 결정 — 관리 › 계정)이다.
+ */
+export const STE_FAILURES = new Set(['ste_auth', 'ste_unavailable', 'ste_rejected', 'ste_transfer', 'ste_not_allowed'])
 
 export function solverOf(spec: Record<string, unknown> | null | undefined): string {
   const value = spec?.solver
@@ -96,8 +99,12 @@ export const FAILURE_LABELS: Record<string, string> = {
     '메모리가 모자라 멈췄습니다 — 요소 크기를 키우거나 동시에 도는 해석 수(워커 수)를 줄입니다',
   worker_lost: '워커가 응답하지 않았습니다 — 워커 프로세스를 확인합니다',
   ste_auth: 'STE 에 건 사람 명의로 들어가지 못했습니다 — STE 권한 · 서버의 STE 설정을 보거나 이 서버에서 다시 풉니다',
-  ste_unavailable: 'STE 가 응답하지 않았습니다 — 잠시 뒤 다시 걸거나 이 서버에서 풉니다',
-  ste_rejected: 'STE 가 업로드 · 제출을 거절했습니다 — 메시지의 STE 사유를 확인합니다',
+  ste_unavailable: 'STE 가 응답하지 않았거나 잡의 끝을 적지 못했습니다 — 잠시 뒤 다시 걸거나 이 서버에서 풉니다',
+  ste_rejected:
+    'STE 가 잡을 받지 않았거나 STE 쪽 실행 환경이 잡을 못 돌렸습니다 — 메시지의 STE 사유를 확인합니다',
+  ste_transfer: 'STE 와 덱 · 결과를 주고받다 달라졌습니다 — 다시 실행하거나 이 서버에서 풉니다',
+  ste_not_allowed:
+    'STE 사용이 허용되지 않아 STE 에 잡을 내지 않았습니다 — 이 서버에서 다시 풀거나 시스템 관리자에게 STE 사용 허용을 청합니다',
   mechanism_invalid: '기구가 맞지 않습니다 — 메시지의 조인트 · 파트를 CompCore 에서 확인하고 다시 내보냅니다',
   internal: '내부 오류입니다 — 서버 로그를 확인합니다',
 }

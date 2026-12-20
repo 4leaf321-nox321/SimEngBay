@@ -51,6 +51,7 @@ def account_out(db: Session, user: User) -> AccountOut:
         display_name=user.display_name,
         status=user.status,
         is_system_admin=user.is_system_admin,
+        ste_allowed=user.ste_allowed,
         must_change_password=user.must_change_password,
         home_workspace_slug=home.slug if home else None,
         home_workspace_name=home.name if home else None,
@@ -80,6 +81,22 @@ def active_system_admin_count(db: Session) -> int:
             .select_from(User)
             .where(
                 User.is_system_admin.is_(True),
+                User.status == "active",
+                User.deleted_at.is_(None),
+            )
+        )
+        or 0
+    )
+
+
+def ste_allowed_count(db: Session) -> int:
+    """STE 사용을 허용받은 **활성** 계정 수 — 정지 · 삭제된 계정은 칸이 켜져 있어도 못 쓴다."""
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.ste_allowed.is_(True),
                 User.status == "active",
                 User.deleted_at.is_(None),
             )
@@ -421,6 +438,11 @@ def set_status(db: Session, *, user_id: uuid.UUID, status: str, actor: User) -> 
     )
     db.commit()
     db.refresh(user)
+    if status != "active":
+        # **바깥에 남긴 자격도 거둔다**(STE 토큰 — 만료가 없다). 개인 토큰(PAT)을 남기는 위의
+        # 까닭과 다르다: STE 토큰은 이 서버가 필요할 때 다시 받는다(다시 켜도 끊긴 채 남지
+        # 않는다). 이미 도는 STE 잡은 끝까지 두고 그 뒤에 회수한다(해석 쪽).
+        extensions.access_reduced(db, user, actor)
     return user
 
 
@@ -442,6 +464,40 @@ def set_system_admin(db: Session, *, user_id: uuid.UUID, grant: bool, actor: Use
     )
     db.commit()
     db.refresh(user)
+    return user
+
+
+def set_ste_allowed(db: Session, *, user_id: uuid.UUID, allowed: bool, actor: User) -> User:
+    """STE 사용을 허용 · 해제한다 — 시스템 관리자(2026-12-20 사용자 결정).
+
+    **해제는 그 자리에서 새 STE 사용을 막는다** — 작업 만들기 · 재시도 · DOE 가져오기 · MCP ·
+    자동 파이프라인이 모두 지나는 해석 쪽 검사가 이 칸을 보고, 워커는 솔브 직전에 다시 본다.
+    이 서버가 받은 그 사람의 STE 토큰은 STE 에서 회수한다 — 도는 STE 잡이 있으면 끝까지 두고
+    마지막 잡이 끝날 때(`access_reduced` → 해석 쪽). **바뀌지 않아도(이미 해제) 회수는 다시 해
+    본다** — 멱등이고, 지난번에 STE 가 안 닿았을 수 있다.
+
+    지운 계정에는 허용하지 않는다 — 되살리는 길이 없어 켜 둘 까닭이 없다. 정지 · 대기 계정은
+    켤 수 있다(다시 활성화되어야 쓴다).
+    """
+    user = get_account(db, user_id)
+    if allowed and user.deleted_at is not None:
+        raise Conflict(code("ACCOUNTS", 13), "지운 계정에는 STE 사용을 허용할 수 없습니다.")
+    before = user.ste_allowed
+    if before != allowed:
+        user.ste_allowed = allowed
+        audit.record(
+            db,
+            action=audit.ACCOUNT_STE_CHANGED,
+            actor=actor,
+            target_table="users",
+            target_id=user.id,
+            target_label=user.email,
+            changes={"ste_allowed": {"before": before, "after": allowed}},
+        )
+        db.commit()
+        db.refresh(user)
+    if not allowed:
+        extensions.access_reduced(db, user, actor)
     return user
 
 
@@ -636,6 +692,8 @@ def delete_account(db: Session, *, user_id: uuid.UUID, actor: User) -> User:
     )
     db.commit()
     db.refresh(user)
+    # 바깥에 남긴 자격(STE 토큰)도 — 도는 STE 잡은 끝까지 두고 그 뒤에(해석 쪽).
+    extensions.access_reduced(db, user, actor)
     return user
 
 

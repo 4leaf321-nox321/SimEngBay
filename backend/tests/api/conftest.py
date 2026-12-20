@@ -117,6 +117,15 @@ def member(client: TestClient, db: Session, workspace: Workspace) -> Signed:
     return Signed(email=user.email, token=_login(client, user.email), workspace=workspace.slug)
 
 
+def allow_ste(db: Session, who: Signed, allowed: bool = True) -> Signed:
+    """**STE 사용을 허용해 둔다** — 2026-12-20 사용자 결정으로 시스템 관리자가 사람마다 정한다
+    (기본은 아무도 못 쓴다). STE 로 푸는 길을 보는 시험의 준비물이다 — 허용하는 길 자체
+    (`POST /accounts/{id}/ste` · 감사)는 `test_ste_access.py` 가 본다."""
+    db.execute(update(User).where(User.email == who.email).values(ste_allowed=allowed))
+    db.commit()
+    return who
+
+
 def only_mine_queued(db: Session) -> None:
     """**집는 차례를 보는 시험은 대기열을 비우고 시작한다.** 시험 DB 는 스위트가 함께 쓰고
     `claim_next` 는 DB 전체에서 집는다(사람마다 번갈아) — 앞 시험이 남긴 대기 작업이 있으면

@@ -602,7 +602,7 @@
           "accounts"
         ],
         "summary": "Account Summary",
-        "description": "활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가.\n\n관리자가 1명이면 화면이 안내 한 줄을 띄운다 — 그 사람이 잠기면 복구 경로가\n서버 콘솔뿐이다.",
+        "description": "활성 시스템 관리자가 몇 명인가, 대기가 몇 건인가, STE 를 쓸 수 있는 사람이 몇 명인가.\n\n관리자가 1명이면 화면이 안내 한 줄을 띄운다 — 그 사람이 잠기면 복구 경로가\n서버 콘솔뿐이다.",
         "operationId": "account_summary_api_accounts_summary_get",
         "responses": {
           "200": {
@@ -1056,6 +1056,60 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SystemAdminRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/{account_id}/ste": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Set Ste Access",
+        "description": "STE 사용을 허용 · 해제한다(2026-12-20 사용자 결정 — 시스템 관리자가 정한다). 감사\n`account.ste_changed`. 해제는 새 STE 사용을 곧바로 막고, 이 서버가 받은 그 사람의 STE\n토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다(이미 도는 잡은 끝까지 둔다).",
+        "operationId": "set_ste_access_api_accounts__account_id__ste_post",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Account Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SteAccessRequest"
               }
             }
           }
@@ -21518,6 +21572,28 @@
         }
       }
     },
+    "/api/server/ste-check": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Ste Check",
+        "description": "**STE 연결 점검** — 지금 주소(서버 설정 → `.env`) · `.env` 의 위임 비밀 · CA 파일로\n닿나(`GET /api/health`) · 이 서버가 쓰는 창구가 있나(`GET /openapi.json`) · 비밀이\n맞나(`POST /api/auth/sso/verify`) · client 이름을 STE 에 쓸 수 있나를 본다. 사람 토큰을\n받지 않는다 — 누구의 STE 토큰도 바뀌지 않는다(`ste.check_connection`).",
+        "operationId": "ste_check_api_server_ste_check_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SteCheckOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/server/profile": {
       "get": {
         "tags": [
@@ -26166,6 +26242,10 @@
             "type": "boolean",
             "title": "Is System Admin"
           },
+          "ste_allowed": {
+            "type": "boolean",
+            "title": "Ste Allowed"
+          },
           "must_change_password": {
             "type": "boolean",
             "title": "Must Change Password"
@@ -26264,6 +26344,7 @@
           "display_name",
           "status",
           "is_system_admin",
+          "ste_allowed",
           "must_change_password",
           "home_workspace_slug",
           "home_workspace_name",
@@ -26286,6 +26367,11 @@
           "pending": {
             "type": "integer",
             "title": "Pending"
+          },
+          "ste_allowed": {
+            "type": "integer",
+            "title": "Ste Allowed",
+            "default": 0
           }
         },
         "type": "object",
@@ -64962,6 +65048,11 @@
             "type": "string",
             "title": "Note",
             "default": ""
+          },
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "default": true
           }
         },
         "type": "object",
@@ -66369,9 +66460,80 @@
         "title": "StayOut",
         "description": "머무는 기간 — 기간마다의 값이 최근 `periods` 기간의 합이다(ADR 0023)."
       },
-      "SteQueueOut": {
+      "SteAccessRequest": {
         "properties": {
-          "partition": {
+          "ste_allowed": {
+            "type": "boolean",
+            "title": "Ste Allowed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ste_allowed"
+        ],
+        "title": "SteAccessRequest",
+        "description": "STE 사용을 허용하거나 해제한다 — 시스템 관리자(2026-12-20 사용자 결정).\n\n시스템 관리자 지정과 같은 꼴(참 · 거짓 한 칸)이다. **해제는 그 자리에서 새 STE 사용을\n막고**, 이 서버가 받은 그 사람의 STE 토큰은 도는 STE 잡이 끝나면 STE 에서 회수한다 — 이미\n도는 잡은 끝까지 둔다."
+      },
+      "SteCheckOut": {
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "client": {
+            "type": "string",
+            "title": "Client"
+          },
+          "ca_bundle": {
+            "type": "string",
+            "title": "Ca Bundle"
+          },
+          "reachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reachable"
+          },
+          "reach_note": {
+            "type": "string",
+            "title": "Reach Note"
+          },
+          "secret": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "wrong",
+              "off",
+              "unknown",
+              "missing"
+            ],
+            "title": "Secret"
+          },
+          "secret_note": {
+            "type": "string",
+            "title": "Secret Note"
+          },
+          "contract": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "missing",
+              "unknown"
+            ],
+            "title": "Contract",
+            "default": "unknown"
+          },
+          "contract_note": {
+            "type": "string",
+            "title": "Contract Note",
+            "default": ""
+          },
+          "client_note": {
             "anyOf": [
               {
                 "type": "string"
@@ -66380,7 +66542,45 @@
                 "type": "null"
               }
             ],
-            "title": "Partition"
+            "title": "Client Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "base_url",
+          "client",
+          "ca_bundle",
+          "reachable",
+          "reach_note",
+          "secret",
+          "secret_note"
+        ],
+        "title": "SteCheckOut",
+        "description": "서버 화면의 STE 「연결 점검」 — **사람 토큰 없이** 닿나(`GET /api/health`) · 이 서버가\n쓰는 창구가 있나(`GET /openapi.json`) · 위임 비밀이 맞나(`POST /api/auth/sso/verify`) ·\nclient 이름을 쓸 수 있나를 본다. 모두 STE 의 사람 · 토큰을 안 건드린다."
+      },
+      "SteQueueOut": {
+        "properties": {
+          "nodes_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodes Total"
+          },
+          "nodes_idle": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodes Idle"
           },
           "cpus_total": {
             "anyOf": [
@@ -66415,7 +66615,7 @@
             ],
             "title": "Cpus Idle"
           },
-          "jobs_pending": {
+          "max_ncpu": {
             "anyOf": [
               {
                 "type": "integer"
@@ -66424,29 +66624,18 @@
                 "type": "null"
               }
             ],
-            "title": "Jobs Pending"
+            "title": "Max Ncpu"
           },
-          "jobs_running": {
+          "slurm_version": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Jobs Running"
-          },
-          "mine_running": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mine Running"
+            "title": "Slurm Version"
           },
           "mine_pending": {
             "anyOf": [
@@ -66458,11 +66647,22 @@
               }
             ],
             "title": "Mine Pending"
+          },
+          "mine_running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mine Running"
           }
         },
         "type": "object",
         "title": "SteQueueOut",
-        "description": "STE 대기열 요약(요청서 S-3) — STE 가 준 것만 찬다."
+        "description": "STE 대기열 요약 — STE 가 준 것만 찬다(못 읽은 칸은 비운다 — 모름). 노드 · 코어는 STE\n의 `GET /api/cluster`(`slurm.cluster_info()`), 내 잡 수는 `GET /api/jobs?mine=1` 의\n`counts` 에서 온다(STE 소스로 확인, 2026-12-19). 클러스터 전체의 대기 · 실행 잡 수와\n파티션은 STE 가 주지 않는다."
       },
       "StudyAnalysisOut": {
         "properties": {

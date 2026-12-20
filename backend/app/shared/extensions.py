@@ -1,4 +1,4 @@
-"""도메인이 공통 화면에 자기를 끼우는 자리 — **여섯.**
+"""도메인이 공통 화면에 자기를 끼우는 자리 — **일곱.**
 
 공통 틀에는 도메인을 모르는 화면이 있고, 그것들은 도메인이 무엇인지 모른다.
 
@@ -8,6 +8,7 @@
     부서 자료 옮기기     -> contents        이 부서가 가진 것을 어떻게 옮기나
     객체의 연도 추론     -> temporal_source  이 객체가 언제 쓰였나
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
+    계정 정지 · 삭제 · STE 해제 -> access_reduced  그 사람이 바깥에 남긴 자격을 거둔다
 
 ## 왜 레지스트리인가
 
@@ -35,6 +36,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,6 +46,8 @@ from sqlalchemy import CursorResult, Result
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,10 @@ class AttachmentOwner:
 #: 묻는다 — 칸이 지워졌거나 종류가 바뀐 뒤에도 이미 붙은 것은 뗄 수 있어야 한다.
 AttachmentOwnerProvider = Callable[[Session, User, uuid.UUID, str | None], AttachmentOwner]
 
+#: (db, 그 사람, 바꾼 사람) — 계정의 접근이 **줄어든 것을 커밋한 뒤에** 부른다(정지 · 삭제 ·
+#: STE 사용 해제). 도메인이 그 사람 명의로 바깥에 남긴 자격(STE 토큰)을 거둔다.
+AccessReducedProvider = Callable[[Session, User, User | None], None]
+
 _maintenance: list[MaintenanceProvider] = []
 _stats: list[StatProvider] = []
 _references: list[ReferenceProvider] = []
@@ -196,6 +204,7 @@ _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 #: 확장이 코드 · 설정에서 slug · 키를 글자로 쓰는 타입 — slug → 까닭(ADR 0093).
 _type_guards: list[Callable[[Session], dict[str, str]]] = []
+_access_reduced: list[AccessReducedProvider] = []
 
 
 # 셋 다 **같은 것을 두 번 넣어도 안전하다.** `create_app()` 은 시험에서 두 번
@@ -299,6 +308,33 @@ def attachment_owner(
     if provider is None:
         return None
     return provider(db, user, owner_id, owner_field)
+
+
+def register_access_reduced(provider: AccessReducedProvider) -> None:
+    """계정의 접근이 줄었을 때(정지 · 삭제 · STE 사용 해제) **도메인이 바깥에 남긴 자격을
+    거두는 길.**
+
+    등록하지 않으면 그 자격은 그대로 산다 — STE 토큰은 만료가 없어(STE 의 포털 토큰), 정지한
+    사람의 토큰이 STE 에서 계속 통한다. 계정 화면(공통 틀)은 STE 를 모른다."""
+    if provider not in _access_reduced:
+        _access_reduced.append(provider)
+
+
+def access_reduced(db: Session, user: User, actor: User | None) -> None:
+    """**최선 노력** — 계정 쪽 일은 이미 커밋했다. 도메인 하나가 실패해도(바깥이 안 닿는다)
+    관리자의 정지 · 해제를 되돌리거나 막지 않고, 로그를 남긴 뒤 다음 도메인으로 간다. 같은
+    사람에 두 번 불러도 안전해야 한다(도메인이 지킨다)."""
+    for provider in _access_reduced:
+        try:
+            provider(db, user, actor)
+        except Exception:
+            db.rollback()
+            logger.warning(
+                "계정 %s 의 바깥 자격을 거두지 못했습니다(%s)",
+                user.email,
+                getattr(provider, "__qualname__", provider),
+                exc_info=True,
+            )
 
 
 def has_temporal_source() -> bool:

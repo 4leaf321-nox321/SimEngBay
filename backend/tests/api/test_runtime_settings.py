@@ -29,7 +29,7 @@ from app.modules.server import runtime
 from app.modules.server.models import RuntimeSetting
 from app.modules.simulations import services
 from app.modules.simulations.models import Simulation
-from tests.api.conftest import Signed
+from tests.api.conftest import Signed, allow_ste
 
 STEP = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"
 SPEC = {
@@ -108,6 +108,9 @@ def test_시스템_관리자만_보고_고친다(
     assert rows["calculix_bonding"]["source"] == "default"
     assert rows["calculix_bonding"]["applies"] == "new_jobs"
     assert rows["ste_poll_seconds"]["applies"] == "next_stage"
+    # 2026-12-20 사용자 결정 — STE 동시 한도의 기본은 이 서버 전체 4 · 사람마다 2.
+    assert rows["ste_solve_max_inflight"]["default"] == "4"
+    assert rows["ste_solve_max_inflight_per_user"]["default"] == "2"
     assert "ste_sso_secret" not in rows, "비밀은 화면에 두지 않는다"
     assert client.get("/api/server/settings", headers=member.headers).status_code == 403
     assert _put(client, member, "calculix_bonding", "tie").status_code == 403
@@ -217,6 +220,7 @@ def test_STE_연결은_단계_시작_때_지금_값이다(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "ste_sso_secret", "ste-secret")
+    allow_ste(db, member)
     assert (
         _put(client, admin, "ste_base_url", "https://ste-old.example/ste").status_code == 200
     )
@@ -232,9 +236,14 @@ def test_STE_연결은_단계_시작_때_지금_값이다(
 
 
 def test_서버_설정으로_STE_주소를_주면_STE_작업을_받는다(
-    client: TestClient, admin: Signed, member: Signed, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "ste_sso_secret", "ste-secret")
+    allow_ste(db, member)
     response = client.post(
         "/api/simulations",
         data={

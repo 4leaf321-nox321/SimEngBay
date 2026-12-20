@@ -55,18 +55,13 @@ def test_앱_정보에서_지문을_읽는다(body: dict[str, Any], found: str |
 
 def _done(folder: Path, params: object) -> Outcome:
     (folder / "model.dat").write_text("", encoding="utf-8")
-    (folder / "model.frd").write_text("frd", encoding="utf-8")
-    (folder / "ccx.out").write_text(f"sha256={SHA}\n Job finished\n", encoding="utf-8")
-    return Outcome("COMPLETED", 0)
+    (folder / "model.frd").write_text("    1C\n 9999\n", encoding="utf-8")
+    (folder / "ccx.log").write_text(" Job finished\n", encoding="utf-8")
+    return Outcome()
 
 
-@pytest.mark.parametrize(("local", "matches"), [(SHA, True), ("f" * 64, False), (None, None)])
-def test_잡마다_이_서버의_ccx_와_같은지_남긴다(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: str | None, matches: bool | None
-) -> None:
-    fake = FakeSte(secrets_by_client={CLIENT: "ste-secret"}, runner=_done)
+def _solve_on_ste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSte) -> Path:
     monkeypatch.setattr(ste, "TRANSPORT", httpx.MockTransport(fake.handle))
-    monkeypatch.setattr(ste, "_local_ccx_sha", lambda: local)
     for name, value in (
         (ste.BASE_URL_ENV, "http://ste.test/ste"),
         (ste.SECRET_ENV, "ste-secret"),
@@ -85,11 +80,48 @@ def test_잡마다_이_서버의_ccx_와_같은지_남긴다(
     )
 
     solve_module.solve(work, solve_on="ste", requester_email=ME)
+    return work
+
+
+@pytest.mark.parametrize(("local", "matches"), [(SHA, True), ("f" * 64, False), (None, None)])
+def test_지문을_주는_판이면_잡마다_이_서버의_ccx_와_같은지_남긴다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: str | None, matches: bool | None
+) -> None:
+    """실제 STE(5ec328e)는 잡 행에 지문을 싣지 않는다 — 그런 판이 오면 견준다."""
+    fake = FakeSte(secret="ste-secret", runner=_done, ccx_sha256=SHA)
+    fake.report_ccx_sha256 = True
+    monkeypatch.setattr(ste, "_local_ccx_sha", lambda: local)
+
+    work = _solve_on_ste(tmp_path, monkeypatch, fake)
 
     [record] = ste.read_ledger(work)
     assert record["ccx_sha256"] == SHA
     assert record.get("ccx_matches_local") is matches
     assert record.get("local_ccx_sha256") == local
+
+
+def test_지문이_없는_STE_는_막지_않고_ccx_판_글자만_남긴다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeSte(secret="ste-secret", runner=_done, ccx_sha256=SHA)
+    fake.ccx_version = "2.23"
+    monkeypatch.setattr(ste, "_local_ccx_sha", lambda: SHA)
+
+    work = _solve_on_ste(tmp_path, monkeypatch, fake)
+
+    [record] = ste.read_ledger(work)
+    assert record["ccx_sha256"] is None and "ccx_matches_local" not in record
+    assert record["ccx_version"] == "CalculiX ccx 2.23", "앱 요약의 solver"
+
+
+def test_요약이_없으면_slurm_out_의_ccx_줄에서_판을_읽는다() -> None:
+    out = (
+        "[ste-run] 솔루션 — /x/run.sh · 스레드 2\n"
+        "[ccx] model.inp · 스레드 2 · This is Version 2.23\n"
+    )
+    assert ste._ccx_version({}, out) == "ccx 2.23"
+    assert ste._ccx_version({"solver": "CalculiX ccx 2.23"}, "") == "CalculiX ccx 2.23"
+    assert ste._ccx_version({}, "[ccx] model.inp · 스레드 2 · \n") is None
 
 
 def test_워커는_ccx_의_판을_잰다(tmp_path: Path) -> None:

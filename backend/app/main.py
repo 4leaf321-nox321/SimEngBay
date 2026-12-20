@@ -246,6 +246,9 @@ def _register_extensions() -> None:
     # 틀만.
     access_log.register_polling_route("/api/simulations/workers")
     access_log.register_polling_route("/api/simulations/{simulation_id}/status")
+    # **STE 사용 해제 · 계정 정지 · 삭제 뒤 STE 토큰을 거둔다**(2026-12-20 사용자 결정) — STE
+    # 의 포털 토큰은 만료가 없다. 안 걸면 정지한 사람의 토큰이 STE 에서 계속 통한다.
+    extensions.register_access_reduced(simulations_services.on_access_reduced)
 
     # --- 자동 파이프라인(ADR 0018) ---------------------------------------------
     # 서비스 계정의 토큰은 이 둘만 받는다(`auth/delegation.py`) — 읽기는 좁은 범위로(`read`

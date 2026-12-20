@@ -15,6 +15,7 @@ const ACCOUNT = {
   display_name: '홍길동',
   status: 'active',
   is_system_admin: false,
+  ste_allowed: false,
   must_change_password: false,
   home_workspace_slug: 'hq',
   home_workspace_name: '본사',

@@ -29,6 +29,7 @@ import type { DetailTab } from '@/modules/simulations/ResultGlance'
 import { ResultPanel, useSimulationResult } from '@/modules/simulations/ResultPanel'
 import {
   ARTIFACT_LABELS,
+  AUTO_RETRY_BLOCKED,
   FAILURE_LABELS,
   RECIPE_LABELS,
   SOLVER_LABELS,
@@ -561,6 +562,12 @@ function SimulationDetail({ id }: { id: string }) {
   const totalBytes = simulation.artifacts.reduce((sum, one) => sum + (one.size_bytes ?? 0), 0)
   // **남의 게시 결과는 읽기만 한다** — 바꾸는 단추는 건 사람과 시스템 관리자에게만.
   const mine = ownsWork(user, simulation.requested_by_id)
+  // 다시 가져와 대신한 작업이 있으면 그쪽에서 다시 실행한다 — 서버도 막는다(SIMULATIONS-0031).
+  const retryable =
+    mine && (simulation.status === 'failed' || simulation.status === 'canceled') && !replacedBy(simulation)
+  // **자동 파이프라인의 작업은 그 자리에서 다시 실행하지 않는다**(서버도 막는다, SIMULATIONS-0049) — 엔진에 답한
+  // 실행의 셈이 바뀐다. 단추는 비활성으로 두고 까닭을 말한다(풀 곳을 바꾸는 「이 서버에서 다시 풀기」 도 같은 길).
+  const autoRun = Boolean(simulation.auto_run_id)
 
   return (
     <div className="space-y-6">
@@ -612,9 +619,13 @@ function SimulationDetail({ id }: { id: string }) {
                 취소
               </Button>
             )}
-            {/* 다시 가져와 대신한 작업이 있으면 그쪽에서 다시 건다 — 서버도 막는다(SIMULATIONS-0031). */}
-            {mine && (simulation.status === 'failed' || simulation.status === 'canceled') && !replacedBy(simulation) && (
-              <Button size="sm" onClick={() => void retry()} disabled={busy}>
+            {retryable && (
+              <Button
+                size="sm"
+                onClick={() => void retry()}
+                disabled={busy || autoRun}
+                title={autoRun ? AUTO_RETRY_BLOCKED : undefined}
+              >
                 <RotateCcw className="size-4" />
                 다시 실행
               </Button>
@@ -625,7 +636,13 @@ function SimulationDetail({ id }: { id: string }) {
               solveOnOf(simulation.spec) === 'ste' &&
               STE_FAILURES.has(simulation.error_code ?? '') &&
               !replacedBy(simulation) && (
-                <Button variant="outline" size="sm" onClick={() => void retry('local')} disabled={busy}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void retry('local')}
+                  disabled={busy || autoRun}
+                  title={autoRun ? AUTO_RETRY_BLOCKED : undefined}
+                >
                   <RotateCcw className="size-4" />
                   이 서버에서 다시 풀기
                 </Button>
@@ -661,6 +678,7 @@ function SimulationDetail({ id }: { id: string }) {
       />
 
       <ErrorNotice error={error} />
+      {retryable && autoRun && <p className="text-muted-foreground text-sm">{AUTO_RETRY_BLOCKED}</p>}
 
       <SourceLine simulation={simulation} />
 

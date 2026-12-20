@@ -1,9 +1,11 @@
 """자동 파이프라인 라우터(ADR 0018) — 엔진이 부르는 다섯(MCP `auto_*` 가 그대로 옮긴다)과
-시스템 관리자의 profile 관리.
+시스템 관리자의 profile 관리 · 관리 화면(`/admin/…` — 자동 실행 목록 · 「이 과제로 확인」).
 
 범위(`app/main.py` 의 `_register_extensions`): 읽기는 `autopipe:read`(좁은 읽기)로도, 내기는
 `autopipe:submit`, profile 관리는 `autopipe:admin`(게이트웨이 위임에는 안 실린다). 서비스
-계정의 토큰은 앞의 둘만 받는다(`auth/delegation.py`).
+계정의 토큰은 앞의 둘만 받는다(`auth/delegation.py`). 관리 화면의 창구는 읽기지만 **시스템
+관리자만** 부른다(`require_system_admin`) — 서비스 계정의 토큰은 범위를 지나도 거기서 막힌다.
+엔진의 제출(`POST /runs`)과 헷갈리지 않게 관리 화면의 실행 목록은 `/admin/runs` 다.
 """
 
 from __future__ import annotations
@@ -13,21 +15,26 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
-from app.modules.autopipe import services
+from app.modules.autopipe import policy, services
 from app.modules.autopipe.schemas import (
+    AutoAdminCheckIn,
+    AutoAdminCheckOut,
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
+    AutoProfileHistoryOut,
     AutoProfileIn,
     AutoProfileOut,
     AutoProfilePatch,
     AutoResultOut,
+    AutoRunRowOut,
     AutoSetupOut,
     AutoStatusOut,
     AutoSubmitIn,
     AutoSubmitOut,
 )
 from app.shared.auth import current_user, require_system_admin
+from app.shared.pagination import Page, clamp_limit
 
 router = APIRouter(prefix="/autopipe", tags=["autopipe"])
 
@@ -127,3 +134,46 @@ def disable_profile(
     slug: str, admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> AutoProfileOut:
     return services.set_enabled(db, actor=admin, slug=slug, enabled=False)
+
+
+@router.get("/profiles/{slug}/versions", response_model=list[AutoProfileHistoryOut])
+def profile_versions(
+    slug: str, _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> list[AutoProfileHistoryOut]:
+    """판 기록 — 새 판부터, 판마다 앞 판에서 바뀐 칸. 제목 · 비용은 판을 올리지 않아 없다."""
+    return services.profile_versions(db, slug)
+
+
+# --- 관리 화면(시스템 관리자) — 엔진은 부르지 않는다 ------------------------------------
+
+
+@router.get("/admin/runs", response_model=Page[AutoRunRowOut])
+def admin_runs(
+    state: policy.State | None = None,
+    profile: str | None = None,
+    project: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    _admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> Page[AutoRunRowOut]:
+    """자동 실행 — 새것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다. `profile` 은
+    식별자(같은 글자), `project` 는 과제코드에 든 글자(대소문자 무시). 판정은 싣지 않는다."""
+    size = clamp_limit(limit)
+    start = max(0, offset)
+    rows, total = services.list_runs(
+        db, state=state, profile=profile, project=project, limit=size, offset=start
+    )
+    return Page(items=rows, total=total, limit=size, offset=start)
+
+
+@router.post("/admin/check", response_model=AutoAdminCheckOut)
+def admin_check(
+    body: AutoAdminCheckIn,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoAdminCheckOut:
+    """「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 판단을 서비스 계정 명의로 한다.
+    **읽기다**(POST 는 칸을 싣느라) — DB · 큐 · 파일을 바꾸지 않는다. 비활성 profile 도
+    본다."""
+    return services.admin_check(db, caller=admin, body=body)

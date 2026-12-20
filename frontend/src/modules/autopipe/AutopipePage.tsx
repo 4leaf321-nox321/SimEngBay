@@ -4,11 +4,14 @@
  *
  * HWAX 포털의 엔진이 「과제 개정 → CompCore 형상 DOE → 해석 → 판정」 을 사람이 묻지 않고 잇는다. 이 설치의
  * 몫은 서비스 계정이 스터디째 실행하고, 실행이 끝나면 끝난 작업을 저절로 게시하는 것이다. 화면이 답하는 물음은
- * 둘이다:
+ * 넷이다:
  *
- *   엔진이 지금 이 설치를 부를 수 있나(준비 상태) · 엔진의 규칙이 어떤 profile 을 부르나
+ *   엔진이 지금 이 설치를 부를 수 있나(준비 상태) · 엔진의 규칙이 어떤 profile 을 부르나(판 기록까지) ·
+ *   엔진이 무엇을 냈고 어디까지 왔나(자동 실행) · 이 과제로 부르면 엔진이 무엇을 받나(이 과제로 확인)
  *
- * 엔진이 부르는 창구(`auto_*`)는 화면에 없다 — 실행 하나의 작업은 해석 목록에서 「자동」 배지로 보인다.
+ * 엔진이 부르는 창구(`auto_*`)는 화면이 부르지 않는다 — 「자동 실행」 · 「이 과제로 확인」 은 시스템 관리자의 관리
+ * 창구(`/api/autopipe/admin/*`)이고, 같은 셈(`auto_status`) · 같은 판단(`auto_check`)을 서버가 한 벌로 한다. 실행
+ * 하나의 작업은 해석 목록에서 「자동」 배지로 보인다. profile 목록은 이 화면이 한 번 읽어 아래 칸들에 나눠 준다.
  */
 
 import { useState } from 'react'
@@ -18,7 +21,10 @@ import { autopipeApi } from '@/modules/autopipe/api'
 import type { AutoProfile } from '@/modules/autopipe/api'
 import { ProfileDialog } from '@/modules/autopipe/ProfileDialog'
 import { GOAL_LABELS, objectiveOf } from '@/modules/autopipe/profileForm'
+import { RunsSection } from '@/modules/autopipe/RunsSection'
 import { SetupCard } from '@/modules/autopipe/SetupCard'
+import { TrialSection } from '@/modules/autopipe/TrialSection'
+import { VersionsDialog } from '@/modules/autopipe/VersionsDialog'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -49,6 +55,7 @@ function savedNotice(saved: AutoProfile, before: AutoProfile | null): string {
 export default function AutopipePage() {
   const list = useResource(() => autopipeApi.profiles(), [])
   const [editing, setEditing] = useState<AutoProfile | 'new' | null>(null)
+  const [history, setHistory] = useState<AutoProfile | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -173,6 +180,14 @@ export default function AutopipePage() {
                           >
                             수정
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`${one.slug} 판 기록`}
+                            onClick={() => setHistory(one)}
+                          >
+                            판 기록
+                          </Button>
                         </span>
                       </TableCell>
                     </TableRow>
@@ -183,6 +198,12 @@ export default function AutopipePage() {
           )
         )}
       </section>
+
+      <RunsSection profiles={rows} />
+
+      <TrialSection profiles={rows} />
+
+      {history && <VersionsDialog profile={history} onClose={() => setHistory(null)} />}
 
       {/* **열 때마다 새로 띄운다** — 앞에서 수정하던 글자가 다른 profile 에 남지 않게. */}
       {editing && (

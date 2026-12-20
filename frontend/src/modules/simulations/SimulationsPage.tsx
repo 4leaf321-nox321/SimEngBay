@@ -507,6 +507,8 @@ function DoeCells({ item, open, onToggle, space }: { item: Item; open: boolean; 
                   <PublishedBadge /> {one.published}/{one.points}
                 </span>
               )}
+              {/* 스터디의 점이 한 자동 실행의 것이면(`auto_run_id`) — 작업 줄과 같은 배지. */}
+              {one.auto_run_id && <AutoRunBadge className="mr-1" />}
               변수 {one.factors.join(' · ') || '없음'}
             </p>
             <StudyOntology ontology={one.ontology} compact />

@@ -629,10 +629,13 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   `finish_runs` 와 가져오기 작업의 끝에서). 확인 · 가져오기 · 분석은 사람이 쓰는 함수 그대로다(`plan_doe` 는
   `import_doe` 와 같은 `_doe_targets` 를 지난다, 결과의 숫자는 `study_analyze` 와 같은 `analyze`) — 한쪽만 고치면
   「확인에서는 된다던 점이 빠지고」 화면과 자동 결과가 갈린다. **읽기 셋(`auto_check` · `auto_status` ·
-  `auto_result`)은 아무것도 쓰지 않는다**(계약 — 시험이 SQL 문장 · 줄 수 · 파일을 견준다). 바뀔 수 있는 결정은
-  `autopipe/policy.py` 한 곳, 설치마다 다른 값은 `AUTOPIPE_*`. 서비스 계정(`AUTOPIPE_SERVICE_EMAIL`)의 토큰은 어느
-  것이든 `autopipe:read` · `autopipe:submit` 만 받고(`delegation.clamped`) 세션은 막힌다(AUTH-109) — 새 창구를 그
-  계정에 열려면 이 둘 아래에 둔다.
+  `auto_result`)은 아무것도 쓰지 않는다**(계약 — 시험이 SQL 문장 · 줄 수 · 파일을 견준다). 관리 화면의
+  「자동 실행」 · 「이 과제로 확인」 은 같은 셈(`_state_of`) · 같은 판단(`_examine`)을 지난다 — 화면용으로 한 벌 더
+  두지 않는다. **엔진에 끝 상태를 답한 실행의 셈은 바꾸지 않는다** — 자동 작업은 그 자리에서 다시 실행하지
+  않고(SIMULATIONS-0049), 작업을 새로 만드는 길은 `source_meta.auto_run` 을 옮기지 않는다(ADR 0018 의 13).
+  바뀔 수 있는 결정은 `autopipe/policy.py` 한 곳, 설치마다 다른 값은 `AUTOPIPE_*`. 서비스 계정
+  (`AUTOPIPE_SERVICE_EMAIL`)의 토큰은 어느 것이든 `autopipe:read` · `autopipe:submit` 만 받고(`delegation.clamped`)
+  세션은 막힌다(AUTH-109) — 새 창구를 그 계정에 열려면 이 둘 아래에 둔다.
 - **MCP 에 규칙을 두지 않는다**([ADR 0010](docs/adr/0010-해석용-MCP.md)) — 권한 · 범위 · 검증은 백엔드가
   하고 MCP 는 사용자의 토큰을 넘길 뿐이다. 해석 종류 · 칸은 `recipes` 스키마, 결과는
   `/simulations/{id}/values`(서버가 단위를 맞춘다) — 레시피를 더해도 `mcp_server/` 는 그대로여야 한다.

@@ -168,6 +168,28 @@ describe('스터디 상세', () => {
     expect(screen.getByText(/3개를 다시 실행했습니다/)).toBeDefined()
   })
 
+  it('자동 파이프라인이 실행한 점은 다시 실행하지 않는다 — 빼고 실행하고, 그것뿐이면 단추를 비활성으로 두고 까닭을 말한다', async () => {
+    const auto = (one: StudyPoint) => ({ ...one, auto_run_id: 'run-1' })
+    vi.mocked(simulationApi.study).mockResolvedValue({
+      ...STUDY,
+      points: [auto(point(1, 'failed')), point(2, 'canceled'), auto(point(3, 'failed'))],
+    })
+    const { unmount } = show()
+    await userEvent.click(await screen.findByRole('button', { name: /실패한 점 다시 실행 \(1\)/ }))
+    await waitFor(() => expect(simulationApi.retry).toHaveBeenCalledTimes(1))
+    expect(simulationApi.retry).toHaveBeenCalledWith('s2')
+    expect(screen.getByText(/실패 · 취소된 점 2개는 「실패한 점 다시 실행」 에서 제외됩니다/)).toBeDefined()
+    unmount()
+
+    vi.mocked(simulationApi.retry).mockClear()
+    vi.mocked(simulationApi.study).mockResolvedValue({ ...STUDY, points: STUDY.points.map(auto) })
+    show()
+    const button = await screen.findByRole('button', { name: /실패한 점 다시 실행 \(0\)/ })
+    expect(button).toBeDisabled()
+    expect(button.getAttribute('title')).toContain('자동 파이프라인이 실행한 작업은 그 자리에서 다시 실행하지 않습니다')
+    expect(simulationApi.retry).not.toHaveBeenCalled()
+  })
+
   it('다시 실행하지 못한 점은 그 까닭을 모아 보여 준다', async () => {
     vi.mocked(simulationApi.retry).mockRejectedValueOnce(new Error('권한이 없습니다'))
     show()

@@ -929,4 +929,8 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST \
 7. 포털 담당에게 이 설치의 도구 다섯(`auto_profiles` · `auto_check` · `auto_submit` · `auto_status` · `auto_result`)을
    자동 파이프라인에 등록해 달라고 한다(요청서 5-5).
 
+켠 뒤에는 같은 화면의 **「자동 실행」** 표가 엔진이 낸 실행(과제코드 · profile@판 · 스터디 · 상태 · 설계점 · 게시)을
+보이고, **「이 과제로 확인」** 이 과제코드 · profile · CompCore 스터디 id 로 엔진이 받을 답(준비됨 · 빠진 것)을 미리
+본다 — 엔진의 확인과 같은 판단이고 아무것도 남기지 않는다. 엔진이 「막힘」 이라고 하면 여기서 먼저 본다.
+
 끄려면 profile 을 끈다(새 제출만 막힌다). 통째로 끄려면 `AUTOPIPE_SERVICE_EMAIL` 을 비우고 restart.

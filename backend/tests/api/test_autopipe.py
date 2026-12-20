@@ -1243,6 +1243,100 @@ def test_기준이_없으면_unknown_이고_공진_요구는_판정에_안_든�
     assert result["artifacts"] == [{"kind": policy.RESULT_STUDY_KIND, "location": study_id}]
 
 
+# --- 엔진에 답한 실행의 셈은 바뀌지 않는다 ----------------------------------------------
+# 엔진은 끝 상태(done · failed · cancelled)를 받은 run_ref 를 다시 묻지 않는다 — 다시 돌릴 때는
+# 규칙의 새 판 → 새 idem_key → 새 실행이다. 그 뒤에 이쪽의 셈이 바뀌면 둘의 기록이 갈린다.
+
+
+def test_자동_실행의_작업은_그_자리에서_다시_걸지_않는다(
+    client: TestClient,
+    admin: Signed,
+    auto: Auto,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """같은 줄을 다시 돌리면 실행의 표시가 남아 끝난 실행이 다시 「진행 중」 이 된다 — 409
+    (SIMULATIONS-0049). 「이 서버에서 다시」(풀 곳 바꾸기)도 같은 길이다. 사람의 「DOE 다시
+    가져오기」 는 표시 없는 새 작업이라 지금처럼 된다."""
+    monkeypatch.setattr(get_settings(), "jobs_inline", False)  # 해석은 대기로 남는다
+    profile = _profile(client, admin)
+    folder, study_id = _study(auto)
+    ref = _submit(client, auto, profile["slug"], study_id)["run_ref"]
+    _imported(db, ref)
+    _settle(
+        db,
+        ref,
+        {
+            1: {"hz": 160.0, "kg": 0.2},
+            2: {"status": "failed", "why": "메시를 만들지 못했습니다"},
+            3: {"hz": 170.0, "kg": 0.3},
+        },
+    )
+    answered = _status(client, auto.headers, ref)
+    assert answered["state"] == "done"
+    result = _result(client, auto.headers, ref)
+    failed = next(one for one in _jobs(db, ref) if one.status == "failed")
+
+    for body in (None, {"solve_on": "local"}):
+        refused = client.post(
+            f"/api/simulations/{failed.id}/retry", json=body, headers=admin.headers
+        )
+        assert refused.status_code == 409, refused.text
+        error = refused.json()["error"]
+        assert error["code"].endswith("SIMULATIONS-0049")
+        assert error["details"] == {"auto_run": ref}
+        assert "DOE 를 다시 가져오면" in error["message"]
+    db.expire_all()
+    again = db.get(Simulation, failed.id)
+    assert again is not None and again.status == "failed"
+    assert _status(client, auto.headers, ref) == answered
+    assert _result(client, auto.headers, ref) == result
+
+    # 사람의 「DOE 다시 가져오기」 는 그대로 — 실패한 점을 표시 없는 새 작업으로 건다.
+    human = client.post(
+        "/api/simulations/doe/import",
+        json={"path": str(folder), "spec": MODAL, "workspace_slug": admin.workspace},
+        headers=admin.headers,
+    )
+    assert human.status_code == 201, human.text
+    assert len(human.json()["created"]) == 1
+    retaken = db.get(Simulation, uuid.UUID(human.json()["created"][0]))
+    assert retaken is not None and simulations_services.auto_run_of(retaken) is None
+    assert _status(client, auto.headers, ref) == answered
+    assert _result(client, auto.headers, ref) == result
+
+
+def test_모드_수를_바꿔_다시_건_새_작업은_사람의_것이고_실행의_답은_그대로다(
+    client: TestClient, admin: Signed, auto: Auto, db: Session
+) -> None:
+    """「모드 수 바꿔 다시 걸기」 는 옛 작업의 표시를 옮기지 않는다 — 옮기면 그 실행이 새
+    작업을 제 것으로 세어 엔진에 답한 끝 상태 · 결과가 바뀐다. 옛 작업은 실행에 그대로
+    남는다."""
+    profile = _profile(client, admin)
+    _folder, study_id = _study(auto)
+    ref = _submit(client, auto, profile["slug"], study_id)["run_ref"]
+    _imported(db, ref)  # 모의 실행기로 그 자리에서 끝난다
+    answered = _status(client, auto.headers, ref)
+    assert answered["state"] == "done"
+    result = _result(client, auto.headers, ref)
+    before = {one.id for one in _jobs(db, ref)}
+
+    made = client.post(
+        f"/api/simulations/studies/{study_id}/rerun", json={"modes": 8}, headers=admin.headers
+    )
+    assert made.status_code == 201, made.text
+    created = [uuid.UUID(one) for one in made.json()["created"]]
+    assert len(created) == 3
+    db.expire_all()
+    for one in created:
+        job = db.get(Simulation, one)
+        assert job is not None and simulations_services.auto_run_of(job) is None
+        assert job.requested_by_id != auto.user_id  # 다시 건 사람의 작업이다
+    assert {one.id for one in _jobs(db, ref)} == before
+    assert _status(client, auto.headers, ref) == answered
+    assert _result(client, auto.headers, ref) == result
+
+
 # --- CompCore 의 공식 픽스처 ---------------------------------------------------------------
 
 #: CompCore 가 엔진의 차례를 끝까지 돌려 실제로 내보낸 폴더와 그때의 답(CompCore v0.39.0 의

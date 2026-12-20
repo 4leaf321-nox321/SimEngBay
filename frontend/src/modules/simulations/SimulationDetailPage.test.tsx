@@ -38,6 +38,7 @@ vi.mock('@/modules/simulations/api', async (importOriginal) => {
 
 import { simulationApi } from '@/modules/simulations/api'
 import type { Simulation } from '@/modules/simulations/api'
+import { AUTO_RETRY_BLOCKED } from '@/modules/simulations/labels'
 import SimulationDetailPage from '@/modules/simulations/SimulationDetailPage'
 
 const STAGES = ['fetching', 'modeling', 'solving', 'extracting']
@@ -401,6 +402,26 @@ describe('해석 작업 화면', () => {
     show()
     expect(await screen.findByRole('button', { name: /다시 실행/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /이 서버에서 다시 풀기/ })).toBeNull()
+  })
+
+  it('자동 파이프라인이 실행한 작업은 그 자리에서 다시 실행하지 않는다 — 단추는 비활성이고 까닭을 말한다', async () => {
+    // 서버도 막는다(SIMULATIONS-0049) — 엔진에 답한 실행의 셈이 바뀐다. 풀 곳을 바꾸는 길도 같다.
+    const failed = { ...job('failed'), auto_run_id: 'run-1' } as Simulation
+    failed.spec = { recipe: 'modal', solver: 'calculix', solve_on: 'ste' }
+    failed.error_code = 'ste_unavailable'
+    vi.mocked(simulationApi.get).mockResolvedValue(failed)
+    vi.mocked(simulationApi.status).mockResolvedValue(failed)
+    vi.mocked(simulationApi.retry).mockClear()
+    show()
+    const again = await screen.findByRole('button', { name: /다시 실행/ })
+    const local = screen.getByRole('button', { name: /이 서버에서 다시 풀기/ })
+    for (const one of [again, local]) {
+      expect(one).toBeDisabled()
+      expect(one).toHaveAttribute('title', AUTO_RETRY_BLOCKED)
+    }
+    expect(screen.getByText(AUTO_RETRY_BLOCKED)).toBeInTheDocument()
+    await userEvent.click(again)
+    expect(simulationApi.retry).not.toHaveBeenCalled()
   })
 
   it('자동 파이프라인이 건 작업은 머리에 「자동」 배지를 단다 — 손으로 건 작업에는 없다', async () => {

@@ -99,6 +99,19 @@ const AUTO_PROFILE: Record<string, { label: string; tone: Tone }> = {
   disabled: { label: '비활성', tone: 'neutral' },
 }
 
+/**
+ * 자동 실행(ADR 0018) — 엔진이 받는 `auto_status` 의 다섯 낱말 그대로(관리 › 자동 파이프라인의 「자동 실행」).
+ * 취소는 엔진의 철자(`cancelled`)다 — 해석 작업의 `canceled` 와 다르다(계약 0.3). 도는 중은 중립이다(해석 작업과
+ * 같은 까닭).
+ */
+const AUTO_RUN: Record<string, { label: string; tone: Tone }> = {
+  queued: { label: '대기', tone: 'neutral' },
+  running: { label: '진행 중', tone: 'neutral' },
+  done: { label: '완료', tone: 'good' },
+  failed: { label: '실패', tone: 'bad' },
+  cancelled: { label: '취소됨', tone: 'neutral' },
+}
+
 /** 해석 작업. **도는 중은 주의가 아니라 중립이다** — 기다리면 되는 일에 색을 쓰면 실패의 색이 묻힌다. */
 const SIMULATION: Record<string, { label: string; tone: Tone }> = {
   queued: { label: '대기', tone: 'neutral' },
@@ -233,6 +246,7 @@ const SUBSCRIPTION: Record<string, { label: string; tone: Tone }> = {
 const TABLES = {
   account: ACCOUNT,
   auto_profile: AUTO_PROFILE,
+  auto_run: AUTO_RUN,
   autopipe: AUTOPIPE,
   convergence: CONVERGENCE,
   delegation: DELEGATION,

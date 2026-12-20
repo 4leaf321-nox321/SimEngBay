@@ -20,7 +20,7 @@ import { ClipboardCopy, Eraser, RefreshCw, RotateCcw, Square, Trash2 } from 'luc
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { simulationApi } from '@/modules/simulations/api'
-import { RECIPE_LABELS, SOLVER_LABELS } from '@/modules/simulations/labels'
+import { AUTO_RETRY_BLOCKED, RECIPE_LABELS, SOLVER_LABELS } from '@/modules/simulations/labels'
 import { PublishControl, PublishedBadge } from '@/modules/simulations/Publishing'
 import { listPath } from '@/modules/simulations/SimulationsLayout'
 import { StudyMeasurements } from '@/modules/simulations/StudyMeasurements'
@@ -66,14 +66,15 @@ export default function StudyDetailPage() {
 
   /**
    * **실패한 설계점만 다시 실행한다** — 점마다 재시도를 누르게 하면 200점짜리 DOE 에서는 아무도
-   * 안 한다. 서버의 재시도를 점마다 부르고, 못 한 점은 그 까닭을 모아 보여 준다.
+   * 안 한다. 서버의 재시도를 점마다 부르고, 못 한 점은 그 까닭을 모아 보여 준다. 자동 파이프라인이 실행한 점은
+   * 뺀다 — 서버가 막는다(SIMULATIONS-0049, 엔진에 답한 실행의 셈이 바뀐다).
    */
   async function retryFailed() {
     if (!study.data) return
     setRetrying(true)
     setFailed(null)
     const targets = study.data.points.filter(
-      (one) => one.status === 'failed' || one.status === 'canceled',
+      (one) => (one.status === 'failed' || one.status === 'canceled') && !one.auto_run_id,
     )
     let done = 0
     const problems: string[] = []
@@ -121,7 +122,11 @@ export default function StudyDetailPage() {
   const points = study.data.points
   const tracked = study.data.tracks ?? []
   const modal = study.data.recipe === 'modal'
-  const retryable = points.filter((one) => one.status === 'failed' || one.status === 'canceled').length
+  const stopped = points.filter((one) => one.status === 'failed' || one.status === 'canceled')
+  const retryable = stopped.filter((one) => !one.auto_run_id).length
+  // **자동 파이프라인이 실행한 점은 그 자리에서 다시 실행하지 않는다**(서버도 막는다) — 단추는 비활성 + 까닭.
+  const autoStopped = stopped.length - retryable
+  const autoPoints = points.filter((one) => one.auto_run_id).length
   const solvers = study.data.solvers ?? []
   // **남의 게시 DOE 는 읽기만 한다** — 바꾸는 단추는 그 점들을 건 사람과 시스템 관리자에게만.
   const mine = ownsWork(user, study.data.owner_id)
@@ -229,8 +234,14 @@ export default function StudyDetailPage() {
                 onUnpublish={() => setPublished(false)}
               />
             )}
-            {mine && retryable > 0 && (
-              <Button variant="outline" size="sm" onClick={retryFailed} disabled={retrying}>
+            {mine && stopped.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={retryFailed}
+                disabled={retrying || retryable === 0}
+                title={retryable === 0 ? AUTO_RETRY_BLOCKED : undefined}
+              >
                 <RotateCcw className="size-4" />
                 {retrying ? '다시 실행 중…' : `실패한 점 다시 실행 (${retryable})`}
               </Button>
@@ -269,6 +280,11 @@ export default function StudyDetailPage() {
       />
 
       <ErrorNotice error={failed} />
+      {mine && autoStopped > 0 && (
+        <p className="text-muted-foreground text-sm">
+          실패 · 취소된 점 {autoStopped}개는 「실패한 점 다시 실행」 에서 제외됩니다. {AUTO_RETRY_BLOCKED}
+        </p>
+      )}
       {notice && (
         <p className="rounded-md border px-4 py-2 text-sm">
           {notice}{' '}
@@ -308,6 +324,12 @@ export default function StudyDetailPage() {
               지우지 않고 기록으로 남고, 비교는 새 결과로 바뀝니다. 게시는 옮기지 않습니다 — 새 결과를 본
               뒤 다시 게시하세요.
             </span>
+            {autoPoints > 0 && (
+              <span className="block">
+                자동 파이프라인이 실행한 점도 새 작업은 다시 실행한 사람의 작업이 됩니다 — 엔진에 답한 자동 실행의
+                결과는 옛 작업 그대로 남습니다.
+              </span>
+            )}
             <label className="flex items-center gap-2">
               <span>새 모드 수</span>
               <Input

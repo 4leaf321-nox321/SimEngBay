@@ -30,7 +30,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -50,7 +50,7 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app import version as app_version
 from app.config import Settings, get_settings
@@ -2867,6 +2867,7 @@ def list_studies(
                 owner_id=_study_owner(points),
                 owner_name=_user_name(db, _study_owner(points)),
                 published=sum(1 for one in points if one.published_at is not None),
+                auto_run_id=_study_auto_run(points),
                 folder=place,
                 created_at=first.created_at,
                 finished_at=max(finished) if len(finished) == len(points) else None,
@@ -2960,6 +2961,14 @@ def auto_run_of(simulation: Simulation) -> uuid.UUID | None:
         return None
 
 
+def _study_auto_run(points: list[Simulation]) -> uuid.UUID | None:
+    """DOE 목록 줄의 「자동」 — 점에 붙은 실행 표시가 **모두 한 실행**이면 그 id. 표시가 없는
+    점(사람이 실패한 점을 다시 가져온 작업)은 보지 않고, 두 실행이 섞였으면 None(어느 실행의
+    DOE 라고 말할 수 없다). 이미 읽은 줄에서 셈한다 — 목록 한 쪽에 질의를 더하지 않는다."""
+    runs = {auto_run_of(one) for one in points} - {None}
+    return runs.pop() if len(runs) == 1 else None
+
+
 def run_jobs(db: Session, run_id: uuid.UUID) -> list[Simulation]:
     """자동 실행 하나가 건 작업 전부(만든 차례) — **그 실행의 표시가 있는 것만.** 사람이 그
     실행의 실패한 점을 다시 가져온 작업은 섞이지 않는다(`RETRYABLE_BY_IMPORT` 로 누구나 다시
@@ -2975,6 +2984,45 @@ def run_jobs(db: Session, run_id: uuid.UUID) -> list[Simulation]:
             .order_by(Simulation.created_at)
         )
     )
+
+
+def jobs_of_runs(db: Session, run_ids: Collection[uuid.UUID]) -> dict[str, list[Simulation]]:
+    """자동 실행 여럿이 건 작업 — **질의 한 번**(실행 id 글자 → 만든 차례의 작업). 관리 화면의
+    「자동 실행」 목록이 한 쪽의 상태를 셀 때 쓴다 — 실행마다 `run_jobs` 를 부르면 쪽 하나에
+    작업 표를 줄 수만큼 훑는다(`source_meta->>'auto_run'` 에는 색인이 없다, ADR 0018).
+    거르기 · 차례는 `run_jobs` 와 같다.
+
+    상태 · 시각 · 점 · 게시 · 실패 까닭만 싣는다(200점 실행이 쪽에 여럿이면 스펙 · 요약까지는
+    무겁다) — 다른 칸을 읽으면 조용히 줄마다 묻지 않고 바로 오류가 난다(`raiseload`)."""
+    if not run_ids:
+        return {}
+    found: dict[str, list[Simulation]] = {}
+    for one in db.scalars(
+        select(Simulation)
+        .options(
+            load_only(
+                Simulation.id,
+                Simulation.status,
+                Simulation.source_meta,
+                Simulation.created_at,
+                Simulation.started_at,
+                Simulation.finished_at,
+                Simulation.published_at,
+                Simulation.error_code,
+                Simulation.error_message,
+                raiseload=True,
+            )
+        )
+        .where(
+            Simulation.deleted_at.is_(None),
+            Simulation.source_meta[AUTO_RUN_KEY].astext.in_(
+                sorted({str(one) for one in run_ids})
+            ),
+        )
+        .order_by(Simulation.created_at)
+    ):
+        found.setdefault(str(one.source_meta.get(AUTO_RUN_KEY)), []).append(one)
+    return found
 
 
 def latest_per_point(rows: list[Simulation]) -> list[Simulation]:
@@ -3413,7 +3461,10 @@ def retry(
 
     `solve_on` 을 주면 **풀 곳을 바꿔** 다시 건다 — STE 가 안 돼 실패한 작업을 「이 서버에서
     다시」(요청서 E-2: STE 가 안 되면 몰래 바꾸지 않고, 사람이 고르게 한다). 다른 설정(작업을
-    만들 때 고정한 값)은 그대로다."""
+    만들 때 고정한 값)은 그대로다.
+
+    자동 파이프라인이 실행한 작업은 다시 걸지 않는다(SIMULATIONS-0049, ADR 0018) — 엔진에 답한
+    실행의 셈이 바뀐다."""
     simulation = get_visible(db, user=user, simulation_id=simulation_id)
     _require_owner(user, simulation)
     if simulation.status not in ("failed", "canceled"):
@@ -3432,6 +3483,20 @@ def retry(
             "이 점은 다시 가져왔습니다 — 새로 만든 작업에서 다시 실행하세요.",
             status=409,
             details={"superseded_by": replaced},
+        )
+    run = auto_run_of(simulation)
+    if run is not None:
+        # **엔진에 답한 자동 실행의 셈을 바꾸지 않는다**(ADR 0018) — 같은 줄을 다시 돌리면 그
+        # 실행의 표시(`auto_run`)가 남아 끝난 실행이 다시 「진행 중」 이 되고 결과도 바뀐다.
+        # 엔진은 끝 상태를 받은 run_ref 를 다시 묻지 않는다(다시 돌릴 때는 새 실행). 사람의
+        # 「DOE 다시 가져오기」 는 표시 없는 새 작업이라 그대로 된다. 「이 서버에서 다시」 도
+        # 이 길이다.
+        raise AppError(
+            code("SIMULATIONS", 49),
+            "자동 파이프라인이 실행한 작업은 그 자리에서 다시 실행하지 않습니다 — 엔진에 "
+            "답한 결과가 바뀝니다. DOE 를 다시 가져오면 실패한 점을 새 작업으로 실행합니다.",
+            status=409,
+            details={"auto_run": str(run)},
         )
     if solve_on is not None:
         _move_solve_place(db, user, simulation, solve_on)
@@ -5722,10 +5787,13 @@ def rerun_study(db: Session, *, user: User, study_id: str, modes: int) -> DoeImp
         # 칸이 없는 옛 작업이면 원래 솔버(Ansys)를 적어 둔다 — 새 기본값으로 바뀌지 않게.
         spec.setdefault("solver", solver_of(old))
         spec["modes"] = modes
+        # 자동 실행의 표시(`auto_run`)는 옮기지 않는다(ADR 0018) — 새 작업은 다시 건 사람의
+        # 것이다. 옮기면 그 실행이 새 작업을 제 것으로 세어(`run_jobs`) 엔진에 답한 끝 상태 ·
+        # 결과가 바뀐다. 옛 작업은 실행에 그대로 남는다.
         meta = {
             key: value
             for key, value in (old.source_meta or {}).items()
-            if key not in ("superseded_by", "previous")
+            if key not in ("superseded_by", "previous", AUTO_RUN_KEY)
         }
         meta["previous"] = [str(old.id)]
         meta["rerun"] = {"modes": modes, "from_modes": (old.spec or {}).get("modes")}

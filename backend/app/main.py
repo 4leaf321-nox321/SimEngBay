@@ -263,6 +263,10 @@ def _register_extensions() -> None:
     access_log.register_polling_route("/api/autopipe/check")
     access_log.register_polling_route("/api/autopipe/runs/{run_ref}/status")
     access_log.register_polling_route("/api/autopipe/runs/{run_ref}/result")
+    # 관리 화면의 「이 과제로 확인」 — `auto_check` 와 같은 판단이고 칸을 싣느라 POST 일 뿐
+    # 읽기다. 시스템 관리자만 부른다. **폴링이 아니라 접근 로그 · 요청 시간 기록에는 남는다**
+    # — 사람이 가끔 누르고 공유 폴더를 읽어 느릴 수 있다(다른 읽기 POST · CompCore 와 같다).
+    scopes.register_read_only_post("/api/autopipe/admin/check")
     extensions.register_workspace_content(datasources_services.workspace_content)
     extensions.register_workspace_content(metrics_services.workspace_content)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).

@@ -1,6 +1,7 @@
 /**
  * 자동 파이프라인 화면 — **준비 상태는 서버의 문장을 그대로 보이고, 출처 없는 기준은 저장하지 않고, 판이
- * 오를지를 저장하기 전에 말한다.**
+ * 오를지를 저장하기 전에 말한다.** 판 기록은 서버가 셈한 바뀐 칸을, 「자동 실행」 은 엔진이 받는 상태를, 「이 과제로
+ * 확인」 은 엔진의 확인과 같은 판단을 그대로 보인다.
  */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -8,7 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { AutoProfile, AutoSetup } from '@/modules/autopipe/api'
+import type { AutoAdminCheck, AutoProfile, AutoProfileHistory, AutoRunRow, AutoSetup } from '@/modules/autopipe/api'
 import { ApiError } from '@/shared/api/client'
 
 const autopipeApi = vi.hoisted(() => ({
@@ -18,6 +19,9 @@ const autopipeApi = vi.hoisted(() => ({
   update: vi.fn(),
   enable: vi.fn(),
   disable: vi.fn(),
+  versions: vi.fn(),
+  runs: vi.fn(),
+  check: vi.fn(),
 }))
 vi.mock('@/modules/autopipe/api', () => ({ autopipeApi }))
 
@@ -80,6 +84,7 @@ beforeEach(() => {
   for (const one of Object.values(autopipeApi)) one.mockReset()
   autopipeApi.setup.mockResolvedValue(READY)
   autopipeApi.profiles.mockResolvedValue([])
+  autopipeApi.runs.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 })
 })
 
 describe('준비 상태', () => {
@@ -304,5 +309,223 @@ describe('profile 수정 — 판 안내', () => {
         '「modal-bracket」 을(를) 저장했습니다 — 새 판(판 3)이 생겼습니다. 이미 낸 실행은 판 2 그대로입니다.',
       ),
     ).toBeInTheDocument()
+  })
+})
+
+describe('판 기록', () => {
+  it('새 판부터 판마다 앞 판에서 바뀐 칸을 보이고, 제목 · 비용은 판을 올리지 않는다고 말한다', async () => {
+    const history: AutoProfileHistory[] = [
+      {
+        ...PROFILE.current,
+        spec: { ...MODAL, modes: 8 },
+        objective: null,
+        content_sha256: 'b'.repeat(64),
+        created_by_name: '관리자',
+        changes: [
+          { path: 'spec.modes', change: 'changed', before: 5, after: 8 },
+          { path: 'objective', change: 'removed', before: { column: 'mass_kg', goal: 'min' } },
+        ],
+      },
+      {
+        ...PROFILE.current,
+        version: 1,
+        content_sha256: 'a'.repeat(64),
+        created_at: '2026-12-18T01:00:00Z',
+        created_by_name: '관리자',
+        changes: [],
+      },
+    ]
+    autopipeApi.profiles.mockResolvedValue([PROFILE])
+    autopipeApi.versions.mockResolvedValue(history)
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'modal-bracket 판 기록' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(autopipeApi.versions).toHaveBeenCalledWith('modal-bracket')
+    expect(within(dialog).getByText('판 기록 — modal-bracket')).toBeInTheDocument()
+    expect(within(dialog).getByText(/제목 · 비용의 수정은 판을 올리지 않아 여기에 없고/)).toBeInTheDocument()
+
+    const changes = await within(dialog).findByRole('table', { name: '판 2 에서 바뀐 칸' })
+    const lines = within(changes)
+      .getAllByRole('row')
+      .slice(1)
+      .map((one) => within(one).getAllByRole('cell').map((cell) => cell.textContent))
+    expect(lines).toEqual([
+      ['spec.modes', '수정', '5', '8'],
+      ['objective', '삭제', '{"column":"mass_kg","goal":"min"}', '—'],
+    ])
+    const items = within(within(dialog).getByRole('list', { name: '판 기록' })).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('판 2지금 판')
+    expect(items[1]).toHaveTextContent('처음 판입니다.')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+const RUNNING: AutoRunRow = {
+  run_ref: '0b6c3c2e-0000-4000-8000-000000000001',
+  project: 'FAKE-TASK-001',
+  revision: null,
+  profile: 'modal-bracket',
+  profile_version: 2,
+  study_id: '3f9a2177aaaa4bbb8ccc0123456789ab',
+  state: 'running',
+  detail: '설계점 작업 3개 중 2개 끝',
+  points_total: 3,
+  points_finished: 2,
+  points_done: 1,
+  points_failed: 1,
+  points_skipped: 1,
+  points_published: 0,
+  created_at: '2026-12-20T01:00:00Z',
+  finished_at: null,
+  published_at: null,
+}
+
+describe('자동 실행', () => {
+  it('비었으면 까닭을 말하고, 상태 · profile · 과제코드로 거르면 그 조건으로 다시 읽는다', async () => {
+    autopipeApi.profiles.mockResolvedValue([PROFILE])
+    show()
+    expect(await screen.findByText('자동 실행이 없습니다')).toBeInTheDocument()
+    expect(autopipeApi.runs).toHaveBeenLastCalledWith({
+      state: undefined,
+      profile: undefined,
+      project: undefined,
+      limit: 50,
+      offset: 0,
+    })
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: '자동 실행 상태' }), 'failed')
+    await waitFor(() =>
+      expect(autopipeApi.runs).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'failed', offset: 0 })),
+    )
+    await screen.findByRole('option', { name: 'modal-bracket — 브래킷 모달' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: '자동 실행 profile' }), 'modal-bracket')
+    await userEvent.type(screen.getByRole('textbox', { name: '자동 실행 과제코드' }), ' task-001 ')
+    await userEvent.click(screen.getByRole('button', { name: '검색' }))
+    await waitFor(() =>
+      expect(autopipeApi.runs).toHaveBeenLastCalledWith({
+        state: 'failed',
+        profile: 'modal-bracket',
+        project: 'task-001',
+        limit: 50,
+        offset: 0,
+      }),
+    )
+    expect(await screen.findByText('조건에 맞는 자동 실행이 없습니다')).toBeInTheDocument()
+  })
+
+  it('줄마다 과제 · 개발 단계 · profile@판 · 스터디 · 상태 · 설계점 · 게시를 보인다 — 끝나고 게시 전이면 「게시 대기」', async () => {
+    const done: AutoRunRow = {
+      ...RUNNING,
+      run_ref: '0b6c3c2e-0000-4000-8000-000000000002',
+      revision: 'dv1',
+      state: 'done',
+      detail: '설계점 작업 3개 중 3개 끝',
+      points_finished: 3,
+      points_done: 3,
+      points_failed: 0,
+      points_published: 3,
+      finished_at: '2026-12-20T02:00:00Z',
+      published_at: '2026-12-20T02:01:00Z',
+    }
+    const waiting: AutoRunRow = { ...done, run_ref: '0b6c3c2e-0000-4000-8000-000000000003', published_at: null }
+    autopipeApi.runs.mockResolvedValue({ items: [RUNNING, done, waiting], total: 3, limit: 50, offset: 0 })
+    show()
+    const table = await screen.findByRole('table', { name: '자동 실행' })
+    const [running, published, pending] = within(table).getAllByRole('row').slice(1)
+    expect(running).toHaveTextContent('FAKE-TASK-001개발 단계 —')
+    expect(within(running).getByText('modal-bracket@2')).toBeInTheDocument()
+    expect(within(running).getByRole('link', { name: '3f9a2177' })).toHaveAttribute(
+      'href',
+      '/simulations/studies/3f9a2177aaaa4bbb8ccc0123456789ab',
+    )
+    expect(within(running).getByText('진행 중')).toBeInTheDocument()
+    expect(within(running).getByText('설계점 작업 3개 중 2개 끝')).toBeInTheDocument()
+    expect(running).toHaveTextContent('끝남 2/3 · 실패 1')
+    expect(running).toHaveTextContent('실행하지 않은 점 1')
+    expect(running).toHaveTextContent('끝남 —')
+    expect(within(running).getAllByRole('cell').at(-1)).toHaveTextContent('—')
+
+    expect(published).toHaveTextContent('개발 단계 dv1')
+    expect(within(published).getByText('완료')).toBeInTheDocument()
+    expect(within(published).getAllByRole('cell').at(-1)).toHaveTextContent('게시 3개')
+    expect(within(pending).getByText('게시 대기')).toBeInTheDocument()
+  })
+})
+
+/** 「이 과제로 확인」 을 채워 부른다 — 서버의 답(`answer`)을 그대로 돌려준다. */
+async function ask(answer: AutoAdminCheck) {
+  autopipeApi.profiles.mockResolvedValue([PROFILE])
+  autopipeApi.check.mockResolvedValue(answer)
+  show()
+  const button = await screen.findByRole('button', { name: '확인' })
+  expect(button).toBeDisabled()
+  await userEvent.type(screen.getByRole('textbox', { name: '과제코드' }), 'FAKE-TASK-001')
+  await screen.findByRole('option', { name: 'modal-bracket — 브래킷 모달 (비활성)' })
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'profile' }), 'modal-bracket')
+  await userEvent.type(screen.getByRole('textbox', { name: 'CompCore 스터디 id' }), ' 3f9a2177 ')
+  await userEvent.click(button)
+  await waitFor(() =>
+    expect(autopipeApi.check).toHaveBeenCalledWith({
+      project: 'FAKE-TASK-001',
+      profile: 'modal-bracket',
+      study_id: '3f9a2177',
+    }),
+  )
+  return screen.findByRole('region', { name: '확인 결과' })
+}
+
+describe('이 과제로 확인', () => {
+  it('비활성 profile 도 판단하고 엔진에는 보이지 않는다고 표시한다 — 입력 · 실행할 설계점 · 실행하지 않을 점', async () => {
+    const result = await ask({
+      ready: true,
+      missing: [],
+      inputs: [
+        { kind: 'compcore_study', ref: '3f9a2177', sha256: 'ab'.repeat(32) },
+        { kind: 'simengbay_profile', ref: 'modal-bracket@2', sha256: 'cd'.repeat(32) },
+      ],
+      profile_enabled: false,
+      service_email: EMAIL,
+      service_ready: true,
+      folder: '브래킷_두께훑기-3f9a2177',
+      planned: 3,
+      planned_points: 3,
+      skipped: [{ number: 4, case: null, reason: '형상 평가 실패: 벽이 판을 넘습니다', cad_failed: true }],
+    })
+    expect(within(result).getByText('준비됨')).toBeInTheDocument()
+    expect(result).toHaveTextContent('profile 을 활성화하면 엔진이 이 과제로 실행을 낼 수 있습니다.')
+    expect(within(result).getByText('엔진에는 보이지 않는 profile 입니다')).toBeInTheDocument()
+    expect(within(result).getByText('실행할 설계점').nextElementSibling).toHaveTextContent('3개')
+    expect(within(result).getByText('스터디 폴더').nextElementSibling).toHaveTextContent('브래킷_두께훑기-3f9a2177')
+    expect(result).toHaveTextContent('compcore_study · 3f9a2177 · 해시 abababababab…')
+    expect(result).toHaveTextContent('실행하지 않을 점 1개')
+    expect(result).toHaveTextContent('p0004 · 형상 생성 실패 — 형상 평가 실패: 벽이 판을 넘습니다')
+    expect(within(result).queryByRole('list', { name: '확인에서 빠진 것' })).toBeNull()
+  })
+
+  it('빠진 것은 서버의 문장과 엔진의 낱말 그대로 — 서비스 계정이 준비되지 않았으면 그렇다고 말한다', async () => {
+    const why = '서비스 계정 이메일이 설정되지 않았습니다(AUTOPIPE_SERVICE_EMAIL).'
+    const result = await ask({
+      ready: false,
+      missing: [{ kind: 'permission', name: 'service_account', why }],
+      inputs: [{ kind: 'simengbay_profile', ref: 'modal-bracket@2', sha256: 'cd'.repeat(32) }],
+      profile_enabled: true,
+      service_email: '',
+      service_ready: false,
+      folder: null,
+      planned: null,
+      planned_points: null,
+      skipped: [],
+    })
+    expect(within(result).getByText('준비 안 됨')).toBeInTheDocument()
+    expect(result).toHaveTextContent('빠진 것 1가지 — 엔진의 확인도 같은 까닭으로 막힙니다.')
+    const lines = within(within(result).getByRole('list', { name: '확인에서 빠진 것' })).getAllByRole('listitem')
+    expect(lines.map((one) => one.textContent)).toEqual([`permission/service_account — ${why}`])
+    expect(result).toHaveTextContent('— (AUTOPIPE_SERVICE_EMAIL 이 비어 있습니다)')
+    expect(result).toHaveTextContent('준비되지 않아 스터디 폴더 · 설계점은 확인하지 않았습니다')
+    expect(within(result).queryByText('엔진에는 보이지 않는 profile 입니다')).toBeNull()
+    expect(within(result).queryByText('실행할 설계점')).toBeNull()
   })
 })

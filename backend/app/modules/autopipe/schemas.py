@@ -117,6 +117,29 @@ class AutoProfileOut(BaseModel):
     updated_at: datetime
 
 
+class AutoProfileChangeOut(BaseModel):
+    """앞 판과 견준 한 칸 — 판 기록 창이 줄마다 그린다."""
+
+    path: str
+    """바뀐 자리 — `spec.modes` · `spec.mesh.element_size_mm` · `criteria[0].value` ·
+    `objective`(목록의 자리는 0 부터)."""
+    change: Literal["added", "removed", "changed"]
+    before: Any = None
+    """앞 판의 값 — 더한 칸이면 비어 있다."""
+    after: Any = None
+    """이 판의 값 — 뺀 칸이면 비어 있다."""
+
+
+class AutoProfileHistoryOut(AutoProfileVersionOut):
+    """판 기록의 한 줄(`GET /api/autopipe/profiles/{slug}/versions`, 새 판부터) — 판의 내용에
+    만든 사람과 **앞 판에서 바뀐 칸**을 더한다. 제목 · 비용은 판을 올리지 않아 여기 없다."""
+
+    created_by_name: str | None = None
+    changes: list[AutoProfileChangeOut] = Field(default_factory=list)
+    """앞 판과 견주어 바뀐 칸 — 첫 판은 비어 있다. 값은 **글자 그대로** 견준다(`5` 와 `5.0` 도
+    다르다 — 내용 해시가 그렇게 셈해 판이 올랐다)."""
+
+
 # --- 엔진이 부르는 다섯(계약 §2) -----------------------------------------------------------
 
 
@@ -224,3 +247,91 @@ class AutoSetupOut(BaseModel):
     workspace_slug: str
     service_identity: bool
     problems: list[str]
+
+
+# --- 관리 화면(시스템 관리자) — 엔진은 부르지 않는다 ------------------------------------
+
+
+class AutoRunRowOut(BaseModel):
+    """관리 › 자동 파이프라인의 「자동 실행」 한 줄. 상태 · `detail` 은 엔진이 받는
+    `auto_status` 와 **같은 셈**이다(`services._state_of`).
+
+    **판정(합부)은 싣지 않는다** — 줄마다 그 실행의 스터디 표를 짓고 설계점의 결과 파일을
+    읽어야 해서 무겁다(엔진의 `auto_result` 와 같은 셈). 판정은 스터디 화면에서 같은 기준으로
+    본다."""
+
+    run_ref: str
+    project: str | None
+    """`subject.project`(과제코드) — 받은 글자 그대로."""
+    revision: str | None
+    """`subject.revision`(개발 단계) — 비었거나 없으면 null."""
+    profile: str
+    profile_version: int
+    """낼 때의 판 — 화면은 `<식별자>@<판>` 으로 적는다(엔진의 입력 지문과 같은 꼴)."""
+    study_id: str
+    state: Literal["queued", "running", "done", "failed", "cancelled"]
+    detail: str | None = None
+    points_total: int
+    """이 실행이 건 설계점(점 · 케이스마다 마지막 작업) — 걸지 못한 점은 `points_skipped`."""
+    points_finished: int
+    """끝 상태(완료 · 실패 · 취소)인 것 — `auto_status` 의 진행률과 같은 셈."""
+    points_done: int
+    points_failed: int
+    points_skipped: int
+    """걸지 못한 점(CompCore 가 형상을 못 만든 점 포함)."""
+    points_published: int
+    """지금 게시된 것 — 시스템 관리자가 나중에 해제했으면 준다."""
+    created_at: datetime
+    finished_at: datetime | None = None
+    """작업이 모두 끝 상태가 된 때(가장 늦게 끝난 작업) — 하나라도 안 끝났으면 null."""
+    published_at: datetime | None = None
+    """끝난 작업을 게시한 때(`AutoRun.finished_at`, 사용자 결정 D3) — 작업이 다 끝나고 1분쯤
+    뒤(데이터 워커의 차례)라 그 사이에는 `finished_at` 만 차 있다."""
+
+
+class AutoAdminCheckIn(BaseModel):
+    """「이 과제로 확인」 — 엔진이 이 과제 · profile · 스터디로 부르면 받을 답을 미리 본다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project: str = Field(min_length=1, max_length=200)
+    """과제코드(`subject.project`) — 받은 글자 그대로 쓴다(엔진의 길과 같다)."""
+    profile: str = Field(min_length=1, max_length=64)
+    """profile 식별자 — **비활성인 것도** 본다(켜기 전에 맞춰 보려고)."""
+    study_id: str = Field(min_length=1, max_length=120)
+    """CompCore 스터디 id 전체 — 앞 단계 봉투의 `compcore_study` 자리에 넣어 판단한다."""
+
+
+class AutoAdminSkipOut(BaseModel):
+    """걸지 못할 설계점 하나와 까닭."""
+
+    number: int
+    case: str | None = None
+    reason: str
+    cad_failed: bool = False
+    """CompCore 가 형상을 못 만든 점 — 해석 대상에서 빠진다(판정의 설계점 수에도 안 든다)."""
+
+
+class AutoAdminCheckOut(BaseModel):
+    """「이 과제로 확인」 의 답 — `ready` · `missing` · `inputs` 는 엔진의 `auto_check` 와 같은
+    판단(`services._examine`)에서 나온다. **아무것도 쓰지 않는다.**"""
+
+    ready: bool
+    missing: list[MissingOut]
+    inputs: list[InputOut]
+    profile_enabled: bool | None = None
+    """**false 면 엔진에는 보이지 않는 profile 이다** — 엔진의 확인은 그 자리에서 「켜진 자동
+    profile 이 아닙니다」 하나로 멈춘다. 이 확인은 활성화했다고 보고 끝까지 판단했다. 없는
+    profile 이면 null."""
+    service_email: str
+    """판단에 쓴 서비스 계정(설정의 `AUTOPIPE_SERVICE_EMAIL`) — 비면 설정되지 않았다."""
+    service_ready: bool
+    """서비스 계정이 작업을 걸 수 있나 — 아니면 폴더 · 설계점은 보지 않았다(빠진 것에 까닭)."""
+    folder: str | None = None
+    """찾은 스터디 폴더의 이름."""
+    planned: int | None = None
+    """걸릴 작업 수(설계점 · 케이스마다 하나) — 폴더를 읽어 셈했을 때만."""
+    planned_points: int | None = None
+    """걸릴 설계점 수."""
+    skipped: list[AutoAdminSkipOut] = Field(default_factory=list)
+    """걸지 못할 설계점(이미 건 점 · 물성 빠짐 · 형상 생성 실패 …)."""

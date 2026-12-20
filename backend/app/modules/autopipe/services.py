@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -42,16 +42,22 @@ from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.autopipe.policy import Verdict
 from app.modules.autopipe.schemas import (
     ArtifactRefOut,
+    AutoAdminCheckIn,
+    AutoAdminCheckOut,
+    AutoAdminSkipOut,
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
     AutoMetricOut,
+    AutoProfileChangeOut,
     AutoProfileEntryOut,
+    AutoProfileHistoryOut,
     AutoProfileIn,
     AutoProfileOut,
     AutoProfilePatch,
     AutoProfileVersionOut,
     AutoResultOut,
+    AutoRunRowOut,
     AutoSetupOut,
     AutoStatusOut,
     AutoSubmitIn,
@@ -475,6 +481,90 @@ def set_enabled(db: Session, *, actor: User, slug: str, enabled: bool) -> AutoPr
     return _profile_out(db, profile)
 
 
+#: 판의 내용 — 판 기록이 이 차례로 견준다(내용 해시가 덮는 셋과 같다 — `content_hash`).
+_VERSIONED = ("spec", "criteria", "objective")
+
+
+def _same(before: Any, after: Any) -> bool:
+    """값이 **글자까지** 같은가 — `5` 와 `5.0` 도 다르다(내용 해시도 그렇게 센다)."""
+    return json.dumps(before, sort_keys=True, ensure_ascii=False) == json.dumps(
+        after, sort_keys=True, ensure_ascii=False
+    )
+
+
+def _changes(before: Any, after: Any, path: str) -> list[AutoProfileChangeOut]:
+    """앞 판 → 이 판에서 바뀐 칸. 사전은 열쇠마다(이름 차례), 목록은 자리마다 내려가고, 그
+    밖의 값은 글자 그대로 견준다(`_same`). 없던 것이 생기면 「추가」, 있던 것이 없어지면
+    「삭제」."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        found: list[AutoProfileChangeOut] = []
+        for key in sorted({*before, *after}, key=str):
+            where = f"{path}.{key}"
+            if key not in after:
+                found.append(
+                    AutoProfileChangeOut(path=where, change="removed", before=before[key])
+                )
+            elif key not in before:
+                found.append(
+                    AutoProfileChangeOut(path=where, change="added", after=after[key])
+                )
+            else:
+                found.extend(_changes(before[key], after[key], where))
+        return found
+    if isinstance(before, list) and isinstance(after, list):
+        found = []
+        for index in range(max(len(before), len(after))):
+            where = f"{path}[{index}]"
+            if index >= len(after):
+                found.append(
+                    AutoProfileChangeOut(path=where, change="removed", before=before[index])
+                )
+            elif index >= len(before):
+                found.append(
+                    AutoProfileChangeOut(path=where, change="added", after=after[index])
+                )
+            else:
+                found.extend(_changes(before[index], after[index], where))
+        return found
+    if _same(before, after):
+        return []
+    if before is None:
+        return [AutoProfileChangeOut(path=path, change="added", after=after)]
+    if after is None:
+        return [AutoProfileChangeOut(path=path, change="removed", before=before)]
+    return [AutoProfileChangeOut(path=path, change="changed", before=before, after=after)]
+
+
+def profile_versions(db: Session, slug: str) -> list[AutoProfileHistoryOut]:
+    """판 기록 — 판마다 내용 · 만든 때 · 만든 사람과 **앞 판에서 바뀐 칸**(새 판부터).
+
+    판은 스펙 · 기준 · 목표가 바뀔 때만 선다 — 제목 · 비용의 수정은 여기 없고 감사
+    (`autopipe.profile_changed`)에 남는다. 바뀐 칸은 서버가 셈한다(화면에 같은 셈을 한 벌
+    더 두지 않는다)."""
+    profile = _profile(db, slug)
+    rows = db.execute(
+        select(AutoProfileVersion, User.display_name)
+        .outerjoin(User, User.id == AutoProfileVersion.created_by_id)
+        .where(AutoProfileVersion.profile_id == profile.id)
+        .order_by(AutoProfileVersion.version)
+    ).all()
+    out: list[AutoProfileHistoryOut] = []
+    previous: AutoProfileVersion | None = None
+    for version, name in rows:
+        changes: list[AutoProfileChangeOut] = []
+        if previous is not None:
+            for key in _VERSIONED:
+                changes.extend(_changes(getattr(previous, key), getattr(version, key), key))
+        out.append(
+            AutoProfileHistoryOut(
+                **_version_out(version).model_dump(), created_by_name=name, changes=changes
+            )
+        )
+        previous = version
+    out.reverse()
+    return out
+
+
 # --- auto_profiles ----------------------------------------------------------------------
 
 
@@ -523,7 +613,8 @@ def catalog(db: Session) -> AutoCatalogOut:
 
 @dataclass
 class _Examined:
-    """확인 한 번의 결과 — `check` 가 답으로, `submit` 이 실행 줄로 쓴다."""
+    """확인 한 번의 결과 — `check` 가 답으로, `submit` 이 실행 줄로, 관리 화면의 「이 과제로
+    확인」(`admin_check`)이 걸릴 설계점까지 쓴다."""
 
     missing: list[MissingOut] = field(default_factory=list)
     inputs: list[InputOut] = field(default_factory=list)
@@ -533,6 +624,8 @@ class _Examined:
     study_id: str | None = None
     folder: Path | None = None
     folder_sha256: str | None = None
+    plan: simulations_services.DoePlan | None = None
+    """걸 점을 셈한 것(`plan_doe`) — 폴더를 읽었을 때만."""
 
     def lack(self, kind: str, name: str, why: str) -> None:
         self.missing.append(
@@ -638,8 +731,14 @@ def _examine(
     subject: dict[str, Any],
     profile_slug: str,
     upstream: dict[str, Any] | None,
+    *,
+    trial: bool = False,
 ) -> _Examined:
-    """`auto_check` 의 몸 — **아무것도 쓰지 않는다**(폴더 · 점 파일 · DB 를 읽기만)."""
+    """`auto_check` 의 몸 — **아무것도 쓰지 않는다**(폴더 · 점 파일 · DB 를 읽기만).
+
+    `trial` 은 관리 화면의 「이 과제로 확인」 이다 — 비활성 profile 에서 멈추지 않고
+    활성화했다고 보고 끝까지 판단한다(엔진의 길은 그 자리에서 「켜진 profile 이 아닙니다」 로
+    멈춘다). 없는 profile 은 「없습니다」 로 말한다. 그 밖의 판단은 한 글자도 다르지 않다."""
     settings = get_settings()
     seen = _Examined()
     if not (_is_service(caller, settings) or caller.is_system_admin):
@@ -660,7 +759,10 @@ def _examine(
     # 3.1). CompCore 도 막지 않는다.
 
     profile = db.scalar(select(AutoProfile).where(AutoProfile.slug == profile_slug))
-    if profile is None or not profile.enabled:
+    if profile is None and trial:
+        seen.lack("input", "profile", f"자동 profile 이 없습니다: {profile_slug}")
+        return seen
+    if profile is None or not (profile.enabled or trial):
         seen.lack("input", "profile", f"켜진 자동 profile 이 아닙니다: {profile_slug}")
         return seen
     version = _current(db, profile)
@@ -739,6 +841,7 @@ def _examine(
     except OSError as failure:
         seen.lack("infra", "doe_folder", f"스터디 폴더를 읽지 못했습니다: {failure}")
         return seen
+    seen.plan = plan
 
     stamped = _study_project(study_bytes)
     if stamped is not None and isinstance(project, str) and stamped != project:
@@ -1077,11 +1180,19 @@ def _state(db: Session, run: AutoRun) -> AutoStatusOut:
     """실행의 상태 — **이 실행이 건 작업만**, 같은 점을 다시 걸었으면 마지막 작업만 센다(사람이
     실패한 점을 다시 가져와도 섞이지 않는다 — `run_jobs`). 저장하지 않고 셀 때마다 읽는다."""
     jobs = simulations_services.latest_per_point(simulations_services.run_jobs(db, run.id))
+    waiting = run.imported_at is None and run.import_job_id is not None
+    return _state_of(run, jobs, db.get(Job, run.import_job_id) if waiting else None)
+
+
+def _state_of(run: AutoRun, jobs: list[Simulation], import_job: Job | None) -> AutoStatusOut:
+    """상태의 셈 — `jobs` 는 이 실행의 점마다 마지막 작업, `import_job` 은 가져오기를 아직 못
+    마쳤을 때의 가져오기 작업. 엔진의 `auto_status` 와 관리 화면의 「자동 실행」 목록이 **이
+    하나를 지난다**(목록은 쪽마다 작업을 한 번에 읽어 넘긴다 — `list_runs`)."""
     stamps = [run.updated_at, run.imported_at]
     stamps.extend(one.finished_at or one.started_at or one.created_at for one in jobs)
     updated = _iso(max(one for one in stamps if one is not None))
     if run.imported_at is None:
-        job = db.get(Job, run.import_job_id) if run.import_job_id else None
+        job = import_job
         if job is None or job.status in ("failed", "cancelled"):
             why = (job.error if job is not None else None) or "가져오기 작업이 없습니다"
             return AutoStatusOut(
@@ -1418,4 +1529,151 @@ def result(db: Session, *, caller: User, run_ref: str) -> AutoResultOut:
         ],
         notes=notes,
         finished_at=_finished_at(run, latest),
+    )
+
+
+# --- 관리 화면(시스템 관리자) — 엔진은 부르지 않는다 ------------------------------------
+
+
+def _text_of(subject: Any, key: str) -> str | None:
+    """받은 subject 의 글자 칸 — 글자가 아니거나 비었으면 None(화면은 「—」)."""
+    value = subject.get(key) if isinstance(subject, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _run_rows(db: Session, rows: list[tuple[AutoRun, int]]) -> list[AutoRunRowOut]:
+    """「자동 실행」 의 줄 — 상태는 엔진의 `auto_status` 와 같은 `_state_of` 로 센다.
+    **쪽마다 질의 둘**(작업 · 가져오는 중인 실행의 가져오기 작업)이다 — 실행마다 묻지
+    않는다."""
+    runs = [run for run, _version in rows]
+    jobs = simulations_services.jobs_of_runs(db, [run.id for run in runs])
+    waiting = [
+        run.import_job_id for run in runs if run.imported_at is None and run.import_job_id
+    ]
+    imports = (
+        {one.id: one for one in db.scalars(select(Job).where(Job.id.in_(waiting)))}
+        if waiting
+        else {}
+    )
+    out: list[AutoRunRowOut] = []
+    for run, version in rows:
+        latest = simulations_services.latest_per_point(jobs.get(str(run.id), []))
+        state = _state_of(
+            run, latest, imports.get(run.import_job_id) if run.import_job_id else None
+        )
+        over = [one for one in latest if one.status in FINAL_STATUSES]
+        ended = [one.finished_at for one in over if one.finished_at is not None]
+        out.append(
+            AutoRunRowOut(
+                run_ref=str(run.id),
+                project=_text_of(run.subject, "project"),
+                revision=_text_of(run.subject, "revision"),
+                profile=run.profile_slug,
+                profile_version=version,
+                study_id=run.study_id,
+                state=state.state,
+                detail=state.detail,
+                points_total=len(latest),
+                points_finished=len(over),
+                points_done=sum(1 for one in latest if one.status == "done"),
+                points_failed=sum(1 for one in latest if one.status == "failed"),
+                points_skipped=len(run.skipped or []),
+                points_published=sum(1 for one in latest if one.published_at is not None),
+                created_at=run.created_at,
+                finished_at=max(ended)
+                if latest and len(over) == len(latest) and ended
+                else None,
+                published_at=run.finished_at,
+            )
+        )
+    return out
+
+
+def list_runs(
+    db: Session,
+    *,
+    state: policy.State | None = None,
+    profile: str | None = None,
+    project: str | None = None,
+    limit: int,
+    offset: int,
+) -> tuple[list[AutoRunRowOut], int]:
+    """관리 화면의 「자동 실행」 — 새것부터. 거르기는 profile 식별자(같은 글자) · 과제코드(글자
+    포함, 대소문자 무시) · 상태.
+
+    **상태는 저장하지 않는다**(ADR 0018 의 8 — 사람이 작업을 다시 돌리면 저장한 값과
+    갈린다). 그래서 상태로 거르면 다른 거르기를 지난 실행을 **모두** 셈한 뒤에 자른다 — 질의
+    수는 늘지 않지만(실행 · 작업 · 가져오기) 실행 수만큼 무거워진다. 거르지 않으면 한 쪽만
+    센다."""
+    where: list[ColumnElement[bool]] = []
+    if profile:
+        where.append(AutoRun.profile_slug == profile)
+    if project and project.strip():
+        where.append(
+            AutoRun.subject["project"].astext.icontains(project.strip(), autoescape=True)
+        )
+    query = (
+        select(AutoRun, AutoProfileVersion.version)
+        .join(AutoProfileVersion, AutoProfileVersion.id == AutoRun.profile_version_id)
+        .where(*where)
+        .order_by(AutoRun.created_at.desc(), AutoRun.id)
+    )
+    if state is None:
+        total = int(db.scalar(select(func.count()).select_from(AutoRun).where(*where)) or 0)
+        page = [
+            (run, version) for run, version in db.execute(query.offset(offset).limit(limit))
+        ]
+        return _run_rows(db, page), total
+    every = [(run, version) for run, version in db.execute(query)]
+    kept = [one for one in _run_rows(db, every) if one.state == state]
+    return kept[offset : offset + limit], len(kept)
+
+
+def admin_check(db: Session, *, caller: User, body: AutoAdminCheckIn) -> AutoAdminCheckOut:
+    """「이 과제로 확인」 — 엔진의 `auto_check` 와 **같은 판단**(`_examine`)을 서비스 계정
+    명의로 해 본다. 스터디 id 는 앞 단계 봉투의 `compcore_study` 자리에 넣는다(엔진이 받는
+    모양 그대로). **DB · 큐 · 파일을 바꾸지 않는다** — `auto_check` 와 같은 시험(SQL 문장 ·
+    표의 줄 수 · 파일)이 본다. 접근 로그 · 요청 시간 기록에는 다른 읽기 POST 처럼 한 줄씩
+    남는다(엔진의 확인과 달리 폴링이 아니다).
+
+    다른 것은 둘 — 비활성 profile 도 끝까지 판단하고 `profile_enabled: false` 로 엔진에는
+    보이지 않는다는 것을 표시한다. 폴더를 읽었으면 걸릴 설계점 수와 걸지 못할 점(형상 생성
+    실패 표시 포함)을 함께 준다."""
+    settings = get_settings()
+    upstream = {
+        "admin": {
+            "artifacts": [
+                {"kind": policy.UPSTREAM_STUDY_KIND, "location": body.study_id.strip()}
+            ]
+        }
+    }
+    seen = _examine(db, caller, {"project": body.project}, body.profile, upstream, trial=True)
+    account = seen.account or service_account(db, settings)
+    plan = seen.plan
+    skipped: list[AutoAdminSkipOut] = []
+    if plan is not None and seen.folder is not None:
+        try:
+            cad_failed = simulations_services.cad_failed_points(str(seen.folder))
+        except (AppError, OSError):  # 판단은 이미 났다 — 표시만 못 단다
+            cad_failed = {}
+        skipped = [
+            AutoAdminSkipOut(
+                number=int(one["number"]),
+                case=one.get("case") or None,
+                reason=str(one["reason"]),
+                cad_failed=bool(one.get(policy.SKIPPED_CAD_FAILED)),
+            )
+            for one in _skipped_rows(plan.skipped, cad_failed)
+        ]
+    return AutoAdminCheckOut(
+        ready=not seen.missing,
+        missing=seen.missing,
+        inputs=seen.inputs,
+        profile_enabled=seen.profile.enabled if seen.profile is not None else None,
+        service_email=policy.service_email(settings),
+        service_ready=account.usable,
+        folder=seen.folder.name if seen.folder is not None else None,
+        planned=len(plan.planned) if plan is not None else None,
+        planned_points=len({one.number for one in plan.planned}) if plan is not None else None,
+        skipped=skipped,
     )

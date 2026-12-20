@@ -25859,6 +25859,210 @@
           }
         }
       }
+    },
+    "/api/autopipe/profiles/{slug}/versions": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Profile Versions",
+        "description": "판 기록 — 새 판부터, 판마다 앞 판에서 바뀐 칸. 제목 · 비용은 판을 올리지 않아 없다.",
+        "operationId": "profile_versions_api_autopipe_profiles__slug__versions_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoProfileHistoryOut"
+                  },
+                  "title": "Response Profile Versions Api Autopipe Profiles  Slug  Versions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/admin/runs": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Admin Runs",
+        "description": "자동 실행 — 새것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다. `profile` 은\n식별자(같은 글자), `project` 는 과제코드에 든 글자(대소문자 무시). 판정은 싣지 않는다.",
+        "operationId": "admin_runs_api_autopipe_admin_runs_get",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_AutoRunRowOut_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autopipe/admin/check": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Admin Check",
+        "description": "「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 판단을 서비스 계정 명의로 한다.\n**읽기다**(POST 는 칸을 싣느라) — DB · 큐 · 파일을 바꾸지 않는다. 비활성 profile 도\n본다.",
+        "operationId": "admin_check_api_autopipe_admin_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoAdminCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoAdminCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -28849,6 +29053,163 @@
         ],
         "title": "AuditEntryOut"
       },
+      "AutoAdminCheckIn": {
+        "properties": {
+          "project": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Project"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "study_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Study Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project",
+          "profile",
+          "study_id"
+        ],
+        "title": "AutoAdminCheckIn",
+        "description": "「이 과제로 확인」 — 엔진이 이 과제 · profile · 스터디로 부르면 받을 답을 미리 본다."
+      },
+      "AutoAdminCheckOut": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingOut"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "profile_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Enabled"
+          },
+          "service_email": {
+            "type": "string",
+            "title": "Service Email"
+          },
+          "service_ready": {
+            "type": "boolean",
+            "title": "Service Ready"
+          },
+          "folder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder"
+          },
+          "planned": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned"
+          },
+          "planned_points": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Planned Points"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/AutoAdminSkipOut"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "missing",
+          "inputs",
+          "service_email",
+          "service_ready"
+        ],
+        "title": "AutoAdminCheckOut",
+        "description": "「이 과제로 확인」 의 답 — `ready` · `missing` · `inputs` 는 엔진의 `auto_check` 와 같은\n판단(`services._examine`)에서 나온다. **아무것도 쓰지 않는다.**"
+      },
+      "AutoAdminSkipOut": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "cad_failed": {
+            "type": "boolean",
+            "title": "Cad Failed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "reason"
+        ],
+        "title": "AutoAdminSkipOut",
+        "description": "걸지 못할 설계점 하나와 까닭."
+      },
       "AutoCatalogOut": {
         "properties": {
           "app_version": {
@@ -29014,6 +29375,36 @@
         ],
         "title": "AutoMetricOut"
       },
+      "AutoProfileChangeOut": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Change"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "after": {
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "change"
+        ],
+        "title": "AutoProfileChangeOut",
+        "description": "앞 판과 견준 한 칸 — 판 기록 창이 줄마다 그린다."
+      },
       "AutoProfileEntryOut": {
         "properties": {
           "id": {
@@ -29082,6 +29473,77 @@
         ],
         "title": "AutoProfileEntryOut",
         "description": "`auto_profiles` 의 profile 하나 — 계약의 칸 이름 그대로."
+      },
+      "AutoProfileHistoryOut": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "criteria": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Criteria"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "created_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Name"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/AutoProfileChangeOut"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "spec",
+          "criteria",
+          "objective",
+          "content_sha256",
+          "created_at"
+        ],
+        "title": "AutoProfileHistoryOut",
+        "description": "판 기록의 한 줄(`GET /api/autopipe/profiles/{slug}/versions`, 새 판부터) — 판의 내용에\n만든 사람과 **앞 판에서 바뀐 칸**을 더한다. 제목 · 비용은 판을 올리지 않아 여기 없다."
       },
       "AutoProfileIn": {
         "properties": {
@@ -29429,6 +29891,142 @@
         ],
         "title": "AutoResultOut",
         "description": "결과 봉투(계약 §2 `auto_result`) — 설계점 전체 표는 싣지 않는다(100만 자 상한)."
+      },
+      "AutoRunRowOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "profile_version": {
+            "type": "integer",
+            "title": "Profile Version"
+          },
+          "study_id": {
+            "type": "string",
+            "title": "Study Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "points_total": {
+            "type": "integer",
+            "title": "Points Total"
+          },
+          "points_finished": {
+            "type": "integer",
+            "title": "Points Finished"
+          },
+          "points_done": {
+            "type": "integer",
+            "title": "Points Done"
+          },
+          "points_failed": {
+            "type": "integer",
+            "title": "Points Failed"
+          },
+          "points_skipped": {
+            "type": "integer",
+            "title": "Points Skipped"
+          },
+          "points_published": {
+            "type": "integer",
+            "title": "Points Published"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "project",
+          "revision",
+          "profile",
+          "profile_version",
+          "study_id",
+          "state",
+          "points_total",
+          "points_finished",
+          "points_done",
+          "points_failed",
+          "points_skipped",
+          "points_published",
+          "created_at"
+        ],
+        "title": "AutoRunRowOut",
+        "description": "관리 › 자동 파이프라인의 「자동 실행」 한 줄. 상태 · `detail` 은 엔진이 받는\n`auto_status` 와 **같은 셈**이다(`services._state_of`).\n\n**판정(합부)은 싣지 않는다** — 줄마다 그 실행의 스터디 표를 짓고 설계점의 결과 파일을\n읽어야 해서 무겁다(엔진의 `auto_result` 와 같은 셈). 판정은 스터디 화면에서 같은 기준으로\n본다."
       },
       "AutoSetupOut": {
         "properties": {
@@ -51994,6 +52592,37 @@
         ],
         "title": "Page[AuditEntryOut]"
       },
+      "Page_AutoRunRowOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AutoRunRowOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Page[AutoRunRowOut]"
+      },
       "Page_ItemOut_": {
         "properties": {
           "items": {
@@ -66704,6 +67333,18 @@
             "type": "integer",
             "title": "Published",
             "default": 0
+          },
+          "auto_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Run Id"
           },
           "folder": {
             "type": "string",

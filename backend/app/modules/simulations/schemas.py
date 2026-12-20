@@ -516,6 +516,11 @@ class StudySummaryOut(BaseModel):
     owner_name: str | None = None
     published: int = 0
     """게시된 설계점 수. 남에게는 이것만 보인다."""
+    auto_run_id: uuid.UUID | None = None
+    """**자동 파이프라인의 실행 하나가 건 DOE** 면 그 실행 id(ADR 0018) — 목록 줄의 「자동」
+    배지. 점(점 · 케이스마다 마지막 작업)에 붙은 실행 표시가 모두 한 실행일 때만 채운다 —
+    표시가 없는 점(사람이 실패한 점을 다시 가져온 것)은 보지 않고, 두 실행이 섞였으면 비운다.
+    이미 읽은 점에서 셈해 질의를 더하지 않는다."""
     folder: str = ""
     """그 설계점 작업들의 폴더(가장 많은 것) — 해석 작업과 한 폴더 공간이다."""
     created_at: datetime

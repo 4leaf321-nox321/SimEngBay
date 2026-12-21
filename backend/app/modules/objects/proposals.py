@@ -612,6 +612,8 @@ def blocker(db: Session, user: User, row: RelationProposal) -> AppError | None:
             properties=dict(row.properties or {}),
             valid_from=ready.valid_from,
             valid_to=ready.valid_to,
+            # 미리 보기다 — 끝을 잠그지 않는다(확정이 `accept` 에서 잠그고 다시 센다).
+            lock=False,
         )
     except AppError as caught:
         return _refused(caught)

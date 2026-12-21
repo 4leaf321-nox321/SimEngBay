@@ -594,6 +594,10 @@ def merge_into(
         kind = kinds.get(edge.relation)
         if kind is not None:
             # 이 선은 아직 지는 쪽에 걸려 있어 이긴 쪽 기준의 개수·순환 검사에 안 세어진다.
+            # 끝을 잠그지 않는다(`lock=False`, SP ADR 0123 G11) — 선을 옮겨도 상대 끝의 개수는
+            # 그대로이고, 느는 끝(이긴 쪽)은 `_lock_for_rewrite` 가 이미 FOR UPDATE 로 쥐었다.
+            # 잠그면 선마다 문장이 하나씩 늘고(선이 수만인 병합 작업) id 차례 밖의 잠금이
+            # 생긴다.
             try:
                 rel.require_cardinality(
                     db,
@@ -603,6 +607,7 @@ def merge_into(
                     valid_from=edge.valid_from,
                     valid_to=edge.valid_to,
                     skip=edge.id,
+                    lock=False,
                 )
                 rel.require_no_cycle(db, kind, src, dst)
             except AppError:

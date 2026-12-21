@@ -27,6 +27,15 @@ from app.shared.errors import AppError, Forbidden, NotFound, code
 
 _INVALID_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
 
+#: 임시 비밀번호(`must_change_password`)인 사람에게 — 그 로그인 세션이 열어 둔 길(내 정보 ·
+#: 비밀번호 변경 · 로그아웃, `shared/auth.py`) 밖을 부를 때와 액세스 토큰을 발급하려 할 때
+#: (AUTH-0110, SP ADR 0123 B7).
+MUST_CHANGE_PASSWORD_MESSAGE = (
+    "임시 비밀번호를 먼저 변경하세요 — 변경하기 전에는 내 정보 조회 · 비밀번호 변경 · "
+    "로그아웃만 할 수 있고 액세스 토큰도 발급할 수 없습니다(화면에서 로그인하면 변경 화면이 "
+    "열립니다)."
+)
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -359,7 +368,19 @@ def create_pat(
 
     **범위를 안 주면 읽기뿐이다.** 기본값이 전권이면 「일단 만들고 나중에 좁히자」 가
     되고, 나중은 오지 않는다.
+
+    **임시 비밀번호인 동안은 발급하지 않는다**(AUTH-0110, SP ADR 0123 B7) — 그때 만든
+    토큰은 뒤에 비밀번호를 변경해도(끊기는 것은 세션뿐이다) 살아남는다. 그 사람의 로그인
+    세션은 이 길에 닿기 전에 막히지만(`shared/auth.py`) 발급 자체도 거절해 둔다 — 이 함수를
+    부르는 새 길이 생겨도 따라오게. 게이트웨이 위임(`delegation.issue`)은 이 함수를 안 거치고
+    막지도 않는다 — 그 길의 신원은 포털이 보증하고 임시 비밀번호가 끼지 않는다.
     """
+    if user.must_change_password:
+        raise Forbidden(
+            code("AUTH", 110),
+            MUST_CHANGE_PASSWORD_MESSAGE,
+            details={"must_change_password": True},
+        )
     granted = list(dict.fromkeys(granted_scopes or [scopes.READ]))
     known = scopes.known_scopes(server_services.enabled_names(db))
     unknown = [one for one in granted if one not in known]

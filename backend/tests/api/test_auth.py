@@ -19,9 +19,10 @@ from app.branding import ERROR_PREFIX
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
 from app.modules.auth import security
+from app.modules.auth import services as auth_services
 from app.modules.auth.models import PersonalAccessToken, RefreshToken
 from app.modules.workspaces.models import Workspace
-from app.shared.errors import code
+from app.shared.errors import Forbidden, code
 from app.shared.request_context import get_request_id
 from tests.api.conftest import PASSWORD, Signed, _make_user
 
@@ -795,3 +796,118 @@ def test_관리자가_아니면_남의_토큰을_보지도_폐기하지도_못�
     )
     assert refused.status_code == 403, refused.text
     assert own.get("/api/auth/me", headers=heads["연동"]).status_code == 200
+
+
+# --- 임시 비밀번호(강제 변경) -----------------------------------------------------------
+
+
+def test_임시_비밀번호로_받은_세션은_변경부터_하고_토큰도_못_만든다(
+    client: TestClient, db: Session, admin: Signed, workspace: Workspace
+) -> None:
+    """강제 변경을 화면의 이동 가드(`ProtectedRoute`)만 지켰다 — 「샜다」 는 신고로 초기화한
+    임시 비밀번호를 본 사람이 API 로 로그인하면 바꾸지 않고 자료를 읽고 액세스 토큰까지
+    발급했고, 원래 사람이 뒤에 비밀번호를 변경해도 끊기는 것은 세션뿐이라 그 토큰이 그대로
+    통했다(SP ADR 0123 B7). 이제 그 세션은 내 정보 · 비밀번호 변경 · 로그아웃만 한다."""
+    user = _make_user(db, workspace, label="temporary", is_system_admin=False, role="member")
+    reset = client.post(f"/api/accounts/{user.id}/reset-password", headers=admin.headers)
+    assert reset.status_code == 200, reset.text
+    temporary = reset.json()["temporary_password"]
+    own, access = _browser(user.email, temporary)
+
+    me = own.get("/api/auth/me", headers=access)
+    assert me.status_code == 200, me.text
+    assert me.json()["must_change_password"] is True
+
+    read = own.get("/api/notices", headers=access)
+    assert read.status_code == 403, read.text
+    error = read.json()["error"]
+    assert error["code"] == code("AUTH", 110)
+    assert "비밀번호를 먼저 변경" in error["message"]
+    assert error["details"]["must_change_password"] is True
+    assert "POST /api/auth/change-password" in error["details"]["allowed"]
+
+    minted = own.post("/api/auth/tokens", json={"name": "몰래 만든 토큰"}, headers=access)
+    assert minted.status_code == 403, minted.text
+    assert minted.json()["error"]["code"] == code("AUTH", 110)
+    assert (
+        db.scalar(select(PersonalAccessToken.id).where(PersonalAccessToken.user_id == user.id))
+        is None
+    )
+    # 내 정보의 수정 · 토큰 목록도 변경한 뒤에 — 열어 둔 것은 셋뿐이다.
+    assert (
+        own.patch("/api/auth/me", json={"display_name": "남"}, headers=access).status_code
+        == 403
+    )
+    assert own.get("/api/auth/tokens", headers=access).status_code == 403
+    # 로그아웃도 열려 있다(refresh 만 폐기한다 — 받은 세션으로 아래 변경은 그대로 된다).
+    assert own.post("/api/auth/logout", headers=access).status_code == 204
+
+    changed = own.post(
+        "/api/auth/change-password",
+        json={"current_password": temporary, "new_password": "my-own-password"},
+        headers=access,
+    )
+    assert changed.status_code == 204, changed.text
+
+    _, fresh = _browser(user.email, "my-own-password")
+    me = own.get("/api/auth/me", headers=fresh)
+    assert me.status_code == 200 and me.json()["must_change_password"] is False
+    assert own.get("/api/notices", headers=fresh).status_code == 200
+    made = own.post("/api/auth/tokens", json={"name": "내 스크립트"}, headers=fresh)
+    assert made.status_code == 201, made.text
+
+
+def test_관리자가_만든_계정은_첫_로그인에서_변경하기_전에는_내_정보만_읽는다(
+    client: TestClient, admin: Signed, workspace: Workspace
+) -> None:
+    """관리자가 만든 계정도 임시 비밀번호로 시작한다 — 화면을 안 쓰는 계정(스크립트)은 그것을
+    영영 안 바꾼 채 모든 기능을 썼다(SP ADR 0123 B7)."""
+    email = f"first-{uuid.uuid4().hex[:8]}@example.local"
+    made = client.post(
+        "/api/accounts",
+        json={"email": email, "display_name": "첫 로그인", "workspace_slug": workspace.slug},
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+    own, access = _browser(email, made.json()["temporary_password"])
+    assert own.get("/api/auth/me", headers=access).status_code == 200
+    denied = own.get("/api/workspaces", headers=access)
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["error"]["code"] == code("AUTH", 110)
+
+
+def test_임시_비밀번호인_동안에도_전에_발급한_액세스_토큰은_통한다(
+    client: TestClient, db: Session, admin: Signed, workspace: Workspace
+) -> None:
+    """막는 것은 로그인 세션과 새 발급이다 — 초기화가 그 사람의 연동을 말없이 끊지 않게
+    토큰을 남기는 것(`accounts.reset_password`)과 같은 까닭으로, 이미 발급한 토큰은 그대로
+    통한다(끊으려면 계정 › 「토큰」 에서 폐기한다)."""
+    user = _make_user(db, workspace, label="integration", is_system_admin=False, role="member")
+    own, access = _browser(user.email)
+    made = own.post("/api/auth/tokens", json={"name": "연동"}, headers=access)
+    assert made.status_code == 201, made.text
+    pat = {"Authorization": f"Bearer {made.json()['token']}"}
+
+    reset = client.post(f"/api/accounts/{user.id}/reset-password", headers=admin.headers)
+    assert reset.status_code == 200, reset.text
+    db.refresh(user)
+    assert user.must_change_password is True
+    assert own.get("/api/notices", headers=pat).status_code == 200
+
+
+def test_임시_비밀번호인_사람에게는_발급_함수도_토큰을_안_내준다(
+    db: Session, workspace: Workspace
+) -> None:
+    """로그인 세션은 발급 길에 닿기 전에 막히지만(`shared/auth.py`) 발급 자체도 거절한다 —
+    이 함수를 부르는 새 길이 생겨도 임시 비밀번호인 동안의 토큰이 나가지 않게
+    (SP ADR 0123 B7)."""
+    user = _make_user(db, workspace, label="minting", is_system_admin=False, role="member")
+    user.must_change_password = True
+    db.commit()
+    with pytest.raises(Forbidden) as refused:
+        auth_services.create_pat(db, user, "몰래 만든 토큰", None)
+    assert refused.value.code == code("AUTH", 110)
+    assert (
+        db.scalar(select(PersonalAccessToken.id).where(PersonalAccessToken.user_id == user.id))
+        is None
+    )

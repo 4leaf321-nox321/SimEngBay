@@ -15,12 +15,18 @@
  * 사실을 말해 주지 않는다. 그래서 고르는 자리에서 미리 말한다. 서버가 모르면(`-1` — 신호를
  * 적는 워커가 없는 옛 설치 · 요청 안에서 도는 설치) 말하지 않는다: 「모른다」 를 「없다」 로
  * 말하면 멀쩡한 설치에서 사람을 놀라게 한다.
+ *
+ * **풀 곳까지 본다**(ADR 0020) — 그 솔버를 집는 워커는 있어도 고른 풀 곳(이 서버 · STE)을 집는
+ * 워커가 없으면 작업은 똑같이 대기에 남는다(예: 워커가 모두 STE 전용인데 이 서버로 건다). 서버가
+ * 준 풀 곳마다의 수(`workers_by_place`)로 미리 말한다 — 칸이 없는 옛 서버 · `-1`(모름)이면 말하지
+ * 않는다. 솔버를 집는 워커가 아예 없으면 그 말이 먼저고, 같은 일을 두 번 말하지 않는다.
  */
 
 import { useEffect, useState } from 'react'
 
 import { simulationApi } from '@/modules/simulations/api'
 import type { SolverAvailability } from '@/modules/simulations/api'
+import type { SolveOn } from '@/modules/simulations/labels'
 import { Label } from '@/shared/components/ui/label'
 
 export type Solver = 'ansys' | 'calculix' | 'exudyn'
@@ -31,9 +37,18 @@ interface Props {
   onChange: (next: Solver) => void
   /** 다물체 동역학의 점 — Exudyn 과 Mechanical 대조만 보인다. */
   mechanism?: boolean
+  /** 이 작업을 풀 곳 — 비우면 이 서버(스펙에 `solve_on` 이 없을 때와 같다). */
+  solveOn?: SolveOn
 }
 
-export function SolverSelect({ id, value, onChange, mechanism = false }: Props) {
+/** 고른 풀 곳을 집는 워커가 없을 때의 말 — 서버의 대기 까닭(`held_by: places`)과 같은 뜻이다. */
+const PLACE_STRANDED: Record<SolveOn, string> = {
+  local:
+    '지금 이 서버에서 푸는 작업을 집는 워커가 없습니다(워커가 모두 STE 작업만 집습니다) — 실행하면 운영자가 이 서버 작업을 집는 워커를 띄울 때까지 대기합니다.',
+  ste: '지금 STE 작업을 집는 워커가 없습니다(워커가 모두 이 서버 작업만 집습니다) — 실행하면 운영자가 STE 작업을 집는 워커를 띄울 때까지 대기합니다.',
+}
+
+export function SolverSelect({ id, value, onChange, mechanism = false, solveOn = 'local' }: Props) {
   const [known, setKnown] = useState<SolverAvailability[]>([])
 
   useEffect(() => {
@@ -52,6 +67,11 @@ export function SolverSelect({ id, value, onChange, mechanism = false }: Props) 
 
   const chosen = known.find((one) => one.solver === value)
   const stranded = chosen !== undefined && chosen.workers_alive === 0
+  const placeStranded =
+    !stranded &&
+    chosen !== undefined &&
+    chosen.workers_alive > 0 &&
+    chosen.workers_by_place?.[solveOn] === 0
 
   return (
     <div className="space-y-1.5">
@@ -88,6 +108,9 @@ export function SolverSelect({ id, value, onChange, mechanism = false }: Props) 
           지금 이 솔버를 집는 워커가 없습니다 — 실행하면 워커가 뜰 때까지 대기합니다
           {chosen.queued > 0 ? `(이미 ${chosen.queued}건 대기 중)` : ''}.
         </p>
+      )}
+      {placeStranded && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">{PLACE_STRANDED[solveOn]}</p>
       )}
     </div>
   )

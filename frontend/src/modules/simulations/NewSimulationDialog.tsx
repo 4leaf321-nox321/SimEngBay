@@ -921,6 +921,8 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     value={usedSolver}
                     onChange={mechanism ? setMechanismSolver : setSolver}
                     mechanism={mechanism}
+                    // 스펙이 STE 로 싣는 때와 같다(`buildSpec` — CalculiX 만 STE 로 간다).
+                    solveOn={!mechanism && solver === 'calculix' && solveOn === 'ste' ? 'ste' : 'local'}
                   />
                 </div>
                 {!mechanism && <SolveOnSelect id="sim-solve-on" value={solveOn} solver={solver} onChange={setSolveOn} />}

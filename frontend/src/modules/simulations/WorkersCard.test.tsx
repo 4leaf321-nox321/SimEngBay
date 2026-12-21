@@ -111,6 +111,34 @@ describe('워커 · 솔버', () => {
     expect(screen.getByText(/지금 3건 대기/)).toBeDefined()
   })
 
+  it('CalculiX 워커가 여럿이어도 이 서버 자리가 하나면 STE 전용을 빼고 센다', async () => {
+    // STE 전용 워커는 솔브 동안 STE 를 기다리기만 한다 — 이 서버 작업은 그래도 한 줄로 선다(ADR 0020).
+    const queues = OVERVIEW.queues.map((one) =>
+      one.solver === 'calculix'
+        ? { ...one, workers_alive: 3, workers_by_place: { local: 1, ste: 2 } }
+        : one,
+    )
+    vi.mocked(simulationApi.workers).mockResolvedValue({ ...OVERVIEW, queues })
+    show()
+    await waitFor(() =>
+      expect(
+        screen.getByText(/이 서버에서 푸는 CalculiX 를 집는 워커가 1개입니다\(STE 전용 워커 2개는 빼고 셉니다\)/),
+      ).toBeDefined(),
+    )
+  })
+
+  it('이 서버 자리가 둘 이상이면 하나뿐이라고 말하지 않는다', async () => {
+    const queues = OVERVIEW.queues.map((one) =>
+      one.solver === 'calculix'
+        ? { ...one, workers_alive: 3, workers_by_place: { local: 2, ste: 2 } }
+        : one,
+    )
+    vi.mocked(simulationApi.workers).mockResolvedValue({ ...OVERVIEW, queues })
+    show()
+    await waitFor(() => expect(screen.getByText('응답 없음')).toBeDefined())
+    expect(screen.queryByText(/워커가 1개입니다/)).toBeNull()
+  })
+
   it('신호가 끊긴 워커를 응답 없음으로 보여 준다', async () => {
     show()
     await waitFor(() => expect(screen.getByText('응답 없음')).toBeDefined())

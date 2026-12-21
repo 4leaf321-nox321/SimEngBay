@@ -65128,6 +65128,13 @@
           "queued": {
             "type": "integer",
             "title": "Queued"
+          },
+          "workers_by_place": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Workers By Place"
           }
         },
         "type": "object",
@@ -65167,6 +65174,13 @@
           "workers_alive": {
             "type": "integer",
             "title": "Workers Alive"
+          },
+          "workers_by_place": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Workers By Place"
           }
         },
         "type": "object",

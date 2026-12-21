@@ -443,3 +443,68 @@ def test_워커가_하나도_살아_있지_않으면_풀_곳_줄은_비운다(
         next(one for one in body["queues"] if one["solver"] == "calculix")["workers_alive"]
         == 0
     )
+
+
+# --- ④ 거는 화면 · 서버 화면의 풀 곳마다 수 ---------------------------------------------
+
+
+def _solver(body: list[dict[str, Any]] | dict[str, Any], name: str) -> dict[str, Any]:
+    rows = body["queues"] if isinstance(body, dict) else body
+    return dict(next(one for one in rows if one["solver"] == name))
+
+
+def test_작업을_거는_화면은_풀_곳마다_집는_워커_수를_받는다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    """솔버를 집는 워커는 있어도 고른 풀 곳을 아무도 안 집으면 작업은 대기에 남는다 — 거는
+    화면이 미리 말하려면 풀 곳마다의 수가 있어야 한다. 둘 다 집는 워커는 양쪽에 센다."""
+    _worker(db, ["ste"])
+    _worker(db, ["local"])
+    _worker(db, None)
+    _worker(db, ["local"], solvers=["ansys"])
+
+    body = client.get("/api/simulations/solvers", headers=member.headers).json()
+    calculix = _solver(body, "calculix")
+    assert calculix["workers_alive"] == 3
+    assert calculix["workers_by_place"] == {"local": 2, "ste": 2}
+    assert _solver(body, "ansys")["workers_by_place"] == {"local": 1, "ste": 0}
+    assert _solver(body, "exudyn")["workers_by_place"] == {"local": 0, "ste": 0}
+
+
+def test_STE_만_집는_워커뿐이면_이_서버_자리는_0_이다(
+    client: TestClient, db: Session, member: Signed
+) -> None:
+    _worker(db, ["ste"])
+    _worker(db, ["ste"])
+    calculix = _solver(
+        client.get("/api/simulations/solvers", headers=member.headers).json(), "calculix"
+    )
+    assert calculix["workers_alive"] == 2
+    assert calculix["workers_by_place"] == {"local": 0, "ste": 2}
+
+
+def test_워커를_모르는_설치는_풀_곳마다의_수도_모른다(
+    client: TestClient, db: Session, member: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """「모른다」(-1)를 「없다」(0)로 말하지 않는다 — `workers_alive` 와 같은 규칙."""
+    _worker(db, ["ste"])
+    monkeypatch.setattr(get_settings(), "jobs_inline", True)
+    calculix = _solver(
+        client.get("/api/simulations/solvers", headers=member.headers).json(), "calculix"
+    )
+    assert calculix["workers_alive"] == -1
+    assert calculix["workers_by_place"] == {"local": -1, "ste": -1}
+
+
+def test_서버_화면의_솔버_줄도_풀_곳마다_센다(
+    client: TestClient, db: Session, admin: Signed
+) -> None:
+    """「CalculiX 워커가 하나뿐」 알림은 STE 전용 워커를 빼고 이 서버 자리로 센다."""
+    _worker(db, ["ste"])
+    _worker(db, ["ste"])
+    _worker(db, ["local"])
+    calculix = _solver(
+        client.get("/api/simulations/workers", headers=admin.headers).json(), "calculix"
+    )
+    assert calculix["workers_alive"] == 3
+    assert calculix["workers_by_place"] == {"local": 1, "ste": 2}

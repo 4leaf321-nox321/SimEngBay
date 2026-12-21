@@ -56,8 +56,8 @@ _CONNECT_CODES = frozenset({13, 38, 56})
 _AUTH_CODES = frozenset({11, 51})
 _HTTP_CODES = frozenset({12, 53})
 #: 주소 · 응답의 모양 오류 — JSON 이 아님 · items 없음 · 코어 타입 아님 · 파일 없음 · RA 창구
-#: 없음.
-_SOURCE_CODES = frozenset({10, 12, 33, 34, 37, 39, 52, 53})
+#: 없음 · 원천이 등록한 주소 밖을 가리킴(다음 쪽 주소 · 넘김, `odata.stay_within`).
+_SOURCE_CODES = frozenset({10, 12, 33, 34, 37, 39, 52, 53, 67})
 
 
 def _wait(response: httpx.Response, default: float) -> float:

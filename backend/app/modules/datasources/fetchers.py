@@ -172,13 +172,17 @@ def unreachable(caught: httpx.HTTPError) -> str:
     return f"코어 창구에 닿지 못했습니다: {caught}"
 
 
-def _core_client(auth: Auth, transport: httpx.BaseTransport | None) -> httpx.Client:
+def _core_client(auth: Auth, transport: httpx.BaseTransport | None, url: str) -> httpx.Client:
+    """`url` 의 origin 밖으로는 넘겨도 따라가지 않는다(`odata.stay_within`) — 포털 뒤의
+    허브는 세션이 끝나면 다른 호스트의 로그인으로 넘기고, 이름 붙은 머리글의 비밀은 그리로
+    따라갔다."""
     return httpx.Client(
         timeout=httpx.Timeout(odata.TIMEOUT_SECONDS, connect=CONNECT_SECONDS),
         transport=transport,
         headers={"Accept": "application/json", **auth.headers()},
         auth=auth.basic(),
         follow_redirects=True,
+        event_hooks={"request": [odata.stay_within(url)]},
     )
 
 
@@ -224,7 +228,7 @@ def _core_pages(
     out = Fetched()
     current = cursor or None
     try:
-        with _core_client(auth, transport) as client:
+        with _core_client(auth, transport, url) as client:
             while out.pages < MAX_PAGES:
                 params = {"limit": str(page_size), **(extra_params or {})}
                 if since:
@@ -461,9 +465,10 @@ def core_catalog(
     *, base_url: str, auth: Auth, transport: httpx.BaseTransport | None
 ) -> dict[str, Any]:
     """상대가 **무엇을 열어 뒀나.** 대응을 손으로 옮겨 적지 않게 하는 자리."""
+    url = f"{base_url.rstrip('/')}/core"
     try:
-        with _core_client(auth, transport) as client:
-            response = client.get(f"{base_url.rstrip('/')}/core")
+        with _core_client(auth, transport, url) as client:
+            response = client.get(url)
             _raise_for_core(response)
             body = _core_body(response, "/api/core")
     except httpx.HTTPError as caught:
@@ -499,9 +504,10 @@ def core_definitions(
     params: dict[str, str] = {"known": known}
     if groups:
         params["groups"] = ",".join(groups)
+    url = f"{base_url.rstrip('/')}/core/sp-definitions"
     try:
-        with _core_client(auth, transport) as client:
-            response = client.get(f"{base_url.rstrip('/')}/core/sp-definitions", params=params)
+        with _core_client(auth, transport, url) as client:
+            response = client.get(url, params=params)
             if response.status_code == 404 and not _said_code(response).endswith("-CORE-0004"):
                 return None
             _raise_for_core(response)
@@ -584,6 +590,7 @@ def fetch_rest(
             headers={"Accept": "application/json", **auth.headers()},
             auth=auth.basic(),
             follow_redirects=True,
+            event_hooks={"request": [odata.stay_within(url)]},
         ) as client:
             while next_url and out.pages < MAX_PAGES:
                 params = dict(fixed)
@@ -642,7 +649,9 @@ def fetch_rest(
                     if not cursor:
                         next_url = None
                     elif cursor.startswith(("http://", "https://")):
-                        next_url = cursor
+                        # 다음 URL 은 등록한 곳(`url` 의 origin) 안일 때만 — 밖이면 비밀을
+                        # 싣기 전에 멈춘다(`odata.next_page`).
+                        next_url = odata.next_page(url, url, cursor)
                         fixed = {}
                     # 커서가 URL 이 아니면 같은 주소에 파라미터로 붙인다.
                 elif len(rows) < page_size:
@@ -697,6 +706,8 @@ def _read_bytes(location: str, auth: Auth, transport: httpx.BaseTransport | None
                 headers=auth.headers(),
                 auth=auth.basic(),
                 follow_redirects=True,
+                # 넘겨도 그 주소의 origin 밖으로는 따라가지 않는다(`odata.stay_within`).
+                event_hooks={"request": [odata.stay_within(location)]},
             ) as client:
                 response = retry.get(client, location)
         except httpx.HTTPError as caught:

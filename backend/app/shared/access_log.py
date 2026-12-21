@@ -221,6 +221,20 @@ def _content_length(headers: Any) -> int:
     return 0
 
 
+def _client_ip(client: Any) -> str | None:
+    """원격 주소 — **칸(`access_logs.client_ip`, 45자)에 맞게 자른다.**
+
+    `TRUST_PROXY` 를 켠 설치는 서버(uvicorn)가 `X-Forwarded-For` 의 맨 앞 값을 **검사 없이**
+    원격 주소로 적는다(`forwarded_allow_ips="*"`) — 누구나 적는 머리다. 그대로 넣던 때는 칸보다
+    긴 값 하나로 그 요청의 줄이 빠져, 남의 아이디에 비밀번호를 대입하는 사람이 제 시도를 접근
+    로그에서 뺄 수 있었다(2026-12-19 점검 B1). 주소 모양이면 그대로 두는 것으로는 모자란다 —
+    IPv6 의 범위 표시(`fe80::1%…`)는 주소로 맞으면서 길이 제한이 없다. 그래서 모양은 보지 않고
+    자르기만 한다(꾸민 값도 꾸민 그대로 남는 편이 낫다)."""
+    if not client or not client[0]:
+        return None
+    return str(client[0])[:45]
+
+
 class AccessLogMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -286,7 +300,10 @@ class AccessLogMiddleware:
 
         try:
             headers = dict(scope.get("headers") or {})
-            client = scope.get("client")
+            # 아무나 적는 머리다 — UTF-8 로 못 푸는 바이트(서버 · nginx 가 그대로 넘긴다)는
+            # 바꿔 읽는다. 엄격하게 풀던 때는 그 머리 하나로 줄이 통째로 빠졌다(2026-12-19
+            # 점검 B1).
+            agent = (headers.get(b"user-agent") or b"").decode("utf-8", "replace")
             # 세션 공장을 app.state 에서 가져온다. SessionLocal 을 직접 부르면 설정과
             # 무관하게 늘 같은 DB 를 보게 되어, 테스트가 자기 DB 를 쓰지 못한다.
             factory = getattr(scope["app"].state, "session_factory", SessionLocal)
@@ -300,8 +317,8 @@ class AccessLogMiddleware:
                         method=method,
                         status_code=seen.status,
                         request_id=get_request_id(),
-                        client_ip=client[0] if client else None,
-                        user_agent=(headers.get(b"user-agent") or b"").decode()[:300] or None,
+                        client_ip=_client_ip(scope.get("client")),
+                        user_agent=agent[:300] or None,
                     )
                 )
                 db.commit()

@@ -272,6 +272,11 @@ def _register_extensions() -> None:
     scopes.register_read_only_post("/api/autopipe/admin/check")
     extensions.register_workspace_content(datasources_services.workspace_content)
     extensions.register_workspace_content(metrics_services.workspace_content)
+    # 데이터 소스(RESTRICT — DB 가 막는다)와 홈의 지표(CASCADE — 말없이 함께 사라진다)도
+    # 부서 삭제 확인에 선다(SP ADR 0123 F11 · G6). 안 걸면 확인 창은 「지워도 잃는 자료가
+    # 없습니다」 라고 말하고 데이터 소스는 500, 홈의 지표는 말없이 사라졌다.
+    extensions.register_workspace_reference(datasources_services.workspace_reference)
+    extensions.register_workspace_reference(metrics_services.workspace_reference)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).
     extensions.register_attachment_owner("objects", objects_attachments.owner)
     # 게시글의 첨부 — 작성자가 자기 글에 붙이고 뗀다(ADR 0033). 안 걸면 첨부의 예전 규칙

@@ -349,7 +349,10 @@ def _notify_relations(
             db,
             user_id=user_id,
             kind=notifications.OBJECT_CHANGED,
-            title=f"{row.label} — {LABELS[action]}" + (f"({len(found):,}건)" if many else ""),
+            # 넘치면 **이름을 먼저 줄인다**(`notifications.titled`) — 객체의 일과 같다.
+            title=notifications.titled(
+                row.label, LABELS[action] + (f"({len(found):,}건)" if many else "")
+            ),
             body=" · ".join(
                 part
                 for part in (
@@ -437,7 +440,12 @@ def on_events(staged: list[events.ChangeEvent]) -> None:
                         db,
                         user_id=user_id,
                         kind=notifications.OBJECT_CHANGED,
-                        title=f"{name} — {LABELS.get(one.action, '변경됐습니다')}",
+                        # 넘치면 **이름을 먼저 줄인다**(`notifications.titled`) — 이름은
+                        # 200자까지라 말을 붙이면 칸을 넘었고, 넘친 한 통 때문에 그 커밋의
+                        # 지켜보기 알림이 모두 사라졌다(SP ADR 0123 F8).
+                        title=notifications.titled(
+                            name, LABELS.get(one.action, "변경됐습니다")
+                        ),
                         # 타입 · 누가 · 무엇이. 빈 조각은 뺀다 — 「부품 ·  · 」 는
                         # 정보가 아니라 잡음이다.
                         body=" · ".join(

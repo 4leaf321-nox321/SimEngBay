@@ -1970,7 +1970,21 @@ def apply_objects(
             )
             if free:
                 writes.write_changed()
-                aliases.set_human(db, target, object_type, free, mode="add")
+                was, became = aliases.set_human(db, target, object_type, free, mode="add")
+                if became != was:
+                    # 옛 식별자를 남긴 별칭도 되돌릴 기록에 — 안 적던 때는 판을 되돌려 식별자가
+                    # 옛 값으로 돌아가도 이 별칭이 남았다(SP ADR 0123 E5). `key` 는 「식별자가
+                    # 이 값으로 돌아갔을 때만 뺀다」 는 표시다(`bundles/undo.py` 의 `_alias`).
+                    journal.changed(
+                        db,
+                        "object_aliases",
+                        target.id,
+                        before={"aliases": was, "key": keep_old_key},
+                        after={"aliases": became},
+                        label=(
+                            f"{object_type.slug}:{target.label} 별칭(옛 식별자 {keep_old_key})"
+                        ),
+                    )
                 _remember(index_data, free, target.id)
         if patch:
             guarded = {_bare(one) for one in guard if one.startswith(humanedits.PROP)}
@@ -1985,16 +1999,22 @@ def apply_objects(
                 )
         touched.add(target.id)
         after = audit_state(target)
+        released: dict[str, str] = {}
         if human_edits == "overwrite":
             # 사람이 「덮어라」 고 정했다 — 덮은 칸은 이제 파일의 값이니 표시를 지운다.
-            # 안 지우면 다음 적재가 또 「사람이 고친 칸」 으로 보고 비켜 간다.
-            humanedits.release(target, humanedits.changed_fields(before, after))
+            # 안 지우면 다음 적재가 또 「사람이 고친 칸」 으로 보고 비켜 간다. 지운 표시는
+            # 되돌릴 기록에 함께 적는다 — 이 판을 되돌리면 표시도 돌아온다
+            # (`journal.HUMAN_EDITS`).
+            released = humanedits.release(target, humanedits.changed_fields(before, after))
         moved = audit.diff(before, after)
         journal.changed(
             db,
             "objects",
             target.id,
-            before={key: one["before"] for key, one in moved.items()},
+            before={
+                **{key: one["before"] for key, one in moved.items()},
+                **({journal.HUMAN_EDITS: released} if released else {}),
+            },
             after={key: one["after"] for key, one in moved.items()},
             label=f"{object_type.slug}:{target.label}",
         )

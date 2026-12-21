@@ -702,6 +702,30 @@ def workspace_content(
     ]
 
 
+def workspace_reference(
+    db: Session, workspace_id: uuid.UUID
+) -> list[extensions.WorkspaceReference]:
+    """부서 삭제 확인 — **홈의 지표.** 막는다.
+
+    외래키가 CASCADE 라 DB 는 막지 않고 부서와 함께 지운다. 등록하지 않았을 때는 확인 창이
+    「지워도 잃는 자료가 없습니다」 라고 말하고 홈의 지표가 말없이 사라졌다(SP ADR 0123 G6).
+    먼저 자료 이동(`workspace_content`)으로 다른 부서에 넘기거나 정리한 뒤에 지운다. SP 는
+    함께 쓰는 저장한 분석 · 남긴 결과도 세지만 그 기능은 이 플랫폼에 없다."""
+    pins = (
+        db.scalar(
+            select(func.count())
+            .select_from(HomeMetric)
+            .where(HomeMetric.workspace_id == workspace_id)
+        )
+        or 0
+    )
+    return [
+        extensions.WorkspaceReference(
+            table="home_metrics", label="홈의 지표", count=int(pins), blocks_delete=True
+        )
+    ]
+
+
 def unpin_home(db: Session, user: User, metric: MetricDef, *, workspace: Workspace) -> None:
     require_owner_edit(db, user, workspace.id, what="부서 홈", code_value=code("METRICS", 45))
     found = db.scalar(

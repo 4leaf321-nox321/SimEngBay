@@ -29,6 +29,14 @@ from app.shared import audit, copyin
 
 _KEY = "bundle_journal"
 
+#: 고친 줄(`objects` · update)의 `before` 에 함께 적는 **그 판이 지운 「사람이 고친 칸」 표시**
+#: (칸 → 표시한 때, `humanedits.release`) — `human_edits="overwrite"` 로 덮은 칸이다.
+#: `audit_state` 의 칸이 아니라 앞에 `_` 를 붙였다(`after` 에는 없다 — 「그 사이 바뀌었나」 는
+#: 값으로만 본다). 되돌리기는 값을 돌리면 이 표시도 돌린다 — 안 적던 때는 값만 사람의 값으로
+#: 돌아오고 표시는 지워진 채라, 다음 적재(keep)가 그 값을 알림 없이 다시 덮었다
+#: (SP ADR 0123 E8).
+HUMAN_EDITS = "_human_edits"
+
 
 @dataclass
 class _Open:

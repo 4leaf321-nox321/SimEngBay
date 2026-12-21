@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -431,7 +432,35 @@ def delete(db: Session, *, slug: str, actor: User) -> None:
         target_label=workspace.name,
     )
     db.delete(workspace)
-    db.commit()
+    try:
+        db.flush()
+        db.commit()
+    except IntegrityError as caught:
+        # 감사 한 줄도 함께 무른다.
+        db.rollback()
+        raise _held_by_db(caught) from None
+
+
+def _held_by_db(caught: IntegrityError) -> Conflict:
+    """DB 가 부서 삭제를 거절했다 — **삭제 확인(`references`)에 등록이 빠진 표다.**
+
+    등록은 표마다 사람이 하는 일이라 또 빠질 수 있다 — 데이터 소스 · 실측이 그랬고, 그때 확인
+    창은 「지워도 잃는 자료가 없습니다」 라고 말해 놓고 삭제는 500 「서버 오류」 였다(SP ADR
+    0123 F11). 409 로 바꿔 **아무것도 안 지웠다는 것과 어느 표가 막았는지** 말한다 — 표 이름은
+    DB 가 알려 준 것(FK 위반의 참조하는 쪽)이다. DB 의 날 문구는 싣지 않는다. 그 표를 등록하는
+    것이 진짜 고침이다."""
+    diag = getattr(caught.orig, "diag", None)
+    table = str(getattr(diag, "table_name", None) or "")
+    constraint = str(getattr(diag, "constraint_name", None) or "")
+    where = f"(표 {table})" if table else ""
+    details = {"table": table, "constraint": constraint}
+    return Conflict(
+        code("WORKSPACES", 18),
+        f"이 부서를 가리키는 자료{where}가 남아 있어 삭제하지 못했습니다 — 아무것도 "
+        "삭제하지 않았습니다. 그 자료를 다른 부서로 옮기거나 정리한 뒤에 다시 삭제하세요. "
+        "삭제 확인 목록에 없던 자료라면 이 오류 코드와 표 이름을 개발 담당에게 알려 주세요.",
+        details={key: value for key, value in details.items() if value},
+    )
 
 
 # --- 자료 옮기기(부서 통폐합) ------------------------------------------------

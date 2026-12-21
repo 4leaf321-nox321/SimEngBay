@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.modules.datasources import odata, retry
 from app.modules.datasources.models import DataSource
 from app.modules.datasources.odata import Auth, Fetched
+from app.modules.ontology import conversion
 from app.shared import tabular
 from app.shared.errors import AppError, code
 
@@ -129,6 +130,40 @@ def core_shape(source: DataSource) -> str:
 
 #: 무덤 표시 — `services.py` 가 이 열을 보고 「사라진 것」 으로 다룬다.
 CORE_DELETED = "deleted"
+
+
+def deleted_mark(value: Any) -> bool | None:
+    """무덤 표시 칸의 값 → 참(지워짐) · 거짓(산 행) · None(읽지 못함 — 부르는 쪽이 산 행으로
+    보고 그 까닭을 남긴다). SP ADR 0123 D1.
+
+    **분명한 참값만 지워짐이다.** CSV 는 값이 모두 글자라, 파이썬 참거짓으로 보면 `"false"` ·
+    `"0"` · `"N"` 도 참이 된다 — 원천이 연동 지침서대로 `deleted` 열을 더하고 산 행에
+    `false` 를 적은 날, 그 소스의 객체가 값 하나 안 바뀐 채 전부 사용 중지됐다(SP 2026-12-19
+    점검). 글자는 **일괄 입력의 참/거짓 어휘**(`conversion.TRUE_WORDS` · `FALSE_WORDS`)로
+    읽는다 — 같은 칸을 예/아니오 속성으로도 받으면 그 어휘로 읽히므로, 따로 두면 「속성은
+    거짓인데 사용 중지」 가 생긴다. 숫자는 1 · 0 만, 빈 값 · null · 칸 없음은 산 행이다.
+    """
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        if value == 1:
+            return True
+        return False if value == 0 else None
+    text = str(value).strip().lower()
+    if not text:
+        return False
+    if text in conversion.TRUE_WORDS:
+        return True
+    if text in conversion.FALSE_WORDS:
+        return False
+    return None
+
+
+def is_deleted(row: dict[str, Any]) -> bool:
+    """이 행이 무덤인가 — 무덤 표시가 **분명한 참**일 때만(`deleted_mark`)."""
+    return deleted_mark(row.get(CORE_DELETED)) is True
 
 
 def core_row(item: dict[str, Any]) -> dict[str, Any]:
@@ -312,12 +347,12 @@ def last_alive_per_key(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     last: dict[str, int] = {}
     for index, one in enumerate(rows):
         key = one.get("key")
-        if key not in (None, "") and not one.get(CORE_DELETED):
+        if key not in (None, "") and not is_deleted(one):
             last[str(key)] = index
     return [
         one
         for index, one in enumerate(rows)
-        if one.get(CORE_DELETED)
+        if is_deleted(one)
         or one.get("key") in (None, "")
         or last.get(str(one.get("key"))) == index
     ]

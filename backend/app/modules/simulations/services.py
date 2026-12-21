@@ -6591,16 +6591,47 @@ def _count_of(db: Session, workspace_id: uuid.UUID) -> int:
     )
 
 
+def _measurements_of(db: Session, workspace_id: uuid.UUID) -> int:
+    """그 부서 꼬리표의 실측 — **지운 것(`deleted_at`)도 센다.** 행이 남아 있으면 외래키는
+    그대로 붙든다(사람 눈에 안 보이는 것과 DB 가 놓아 주는 것은 다른 일이다)."""
+    return int(
+        db.scalar(
+            select(func.count())
+            .select_from(SimulationMeasurement)
+            .where(SimulationMeasurement.owner_workspace_id == workspace_id)
+        )
+        or 0
+    )
+
+
+def _move_measurements(db: Session, source: uuid.UUID, target: uuid.UUID) -> int:
+    done = db.execute(
+        update(SimulationMeasurement)
+        .where(SimulationMeasurement.owner_workspace_id == source)
+        .values(owner_workspace_id=target)
+    )
+    return extensions.rows_changed(done)
+
+
 def workspace_content(
     db: Session, workspace_id: uuid.UUID
 ) -> list[extensions.WorkspaceContent]:
+    """통폐합 때 옮길 것 — 해석 작업과 **실측**. 실측의 소유 부서는 올릴 때 작업 · 스터디의
+    것을 베낀 꼬리표라 작업을 옮겨도 따라가지 않는다 — 따로 옮기지 않으면 그 부서는 실측에
+    붙들려 지울 수 없다(`workspace_reference`)."""
     return [
         extensions.WorkspaceContent(
             kind="simulations",
             label="해석 작업",
             count=_count_of(db, workspace_id),
             move=_move,
-        )
+        ),
+        extensions.WorkspaceContent(
+            kind="simulation_measurements",
+            label="실측",
+            count=_measurements_of(db, workspace_id),
+            move=_move_measurements,
+        ),
     ]
 
 
@@ -6608,14 +6639,24 @@ def workspace_reference(
     db: Session, workspace_id: uuid.UUID
 ) -> list[extensions.WorkspaceReference]:
     """FK 가 RESTRICT 라 DB 가 거부한다 — blocks_delete 를 False 로 두면 화면은 지울 수 있다고
-    말하고 서버가 500 을 낸다."""
+    말하고 서버가 500 을 낸다.
+
+    **실측(`simulation_measurements`)도 RESTRICT 다** — 빠져 있던 동안 실측이 남은 부서(작업만
+    자료 이동으로 넘긴 부서)를 지우면 확인 창은 막는 것이 없다고 하고 삭제는 500 이었다(SP ADR
+    0123 F11 과 같은 결함 — SimEngBay 몫)."""
     return [
         extensions.WorkspaceReference(
             table="simulations",
             label="해석 작업",
             count=_count_of(db, workspace_id),
             blocks_delete=True,
-        )
+        ),
+        extensions.WorkspaceReference(
+            table="simulation_measurements",
+            label="실측",
+            count=_measurements_of(db, workspace_id),
+            blocks_delete=True,
+        ),
     ]
 
 

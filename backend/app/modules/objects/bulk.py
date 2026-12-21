@@ -53,6 +53,7 @@ from app.modules.objects.models import (
 from app.modules.objects.services import (
     audit_state,
     normalize_key,
+    patched_properties,
     properties_of,
     require_key_free,
     require_label_fits,
@@ -60,7 +61,7 @@ from app.modules.objects.services import (
 )
 from app.modules.ontology import conversion, interfaces, managed
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
-from app.modules.ontology.services import InvalidValue, merge_properties, validate_properties
+from app.modules.ontology.services import InvalidValue, validate_properties
 from app.shared import audit, copyin, tabular
 from app.shared.batches import any_of, chunks
 from app.shared.errors import AppError, Conflict, code
@@ -1638,8 +1639,9 @@ def _plan_row(
             )
     cleaned: dict[str, Any] = {}
     if patch:
-        merged = merge_properties(existing.properties or {}, patch)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다
+        # (SP ADR 0123 G1).
+        cleaned = patched_properties(defs, existing.properties, patch)
         index_data.checked[index] = cleaned
         _require_refs(refs, index_data.ref_defs, cleaned)
         _unique_clash(
@@ -1980,9 +1982,7 @@ def apply_objects(
                 # 계획이 **같은 값 · 같은 패치**를 같은 정의로 검증했다 — 그대로 쓴다.
                 target.properties = checked
             elif sending:
-                target.properties = validate_properties(
-                    defs, merge_properties(target.properties or {}, sending)
-                )
+                target.properties = patched_properties(defs, target.properties, sending)
         touched.add(target.id)
         after = audit_state(target)
         if human_edits == "overwrite":

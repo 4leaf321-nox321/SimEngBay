@@ -527,7 +527,7 @@ where=["joint-force:크랭크 핀<=50"]`. 정해지지 않아 비운 점은 그 
 | **못 찾은 이름을 별칭으로** — 「이걸로는 왜 안 찾혀?」 | `alias_candidates` → 사람 확인 → `alias_candidate_apply(action="attach", object_id=, apply=true)` | `suggestions` 는 짐작 — **어느 객체인지 사람이 정한다.** 아닌 말은 `ignore` |
 | **판단을 기다리는 일 한꺼번에** — 「검토할 것 뭐 있어?」 「확실한 것은 추천대로 해」 | `review_list` → 사람 확인 → `review_decide(..., apply=false)` → 사람 확인 → 같은 인자에 `apply=true, fingerprint=` | 별칭 후보 · 검수 대기 별칭 · 병합 후보 · 지워진 것을 가리키는 칸 · 낡은 파생물을 한 곳에서. **추천대로 모두(`recommended=True`)는 사람이 그러라고 했을 때만.** 병합은 복원이 없다 |
 | 객체 하나 만들기 | `object_create` | 정의에 없는 속성 키는 거절된다 |
-| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 |
+| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 — 유효 연도를 비우려면 `clear=["valid_to_year"]` |
 | **사진 · 파일 붙이기** | `attachment_upload_prepare` → 셸에서 `curl` | **파일을 읽거나 base64 로 옮기지 않는다** — 바이트는 셸이 직접 올린다. 셸이 없으면 사람에게 화면에서 |
 | 잘못 붙인 첨부 떼기 | `attachment_remove(attachment_id)` | 사람이 떼라고 한 것만 |
 | 객체 지우기(하나 · 여럿) | `objects_delete(apply=false)` → 사람 확인 → `apply=true` | 가리키는 것이 있으면 그 줄은 거절(`block`). `detach` 는 사람이 고른 뒤에만. 그만 쓰는 것이면 `status="deprecated"` |
@@ -1354,7 +1354,12 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   **누가 만드나:** 기록 타입(`usage=log`)은 그 부서의 **구성원**이면 넣고, 넣은 사람과 부서
   관리자가 고친다. 축 타입(모델 · 부품 …)은 그 부서의 관리자만. 거절되면 그 말을 사람에게 전한다.
 - `object_update(type_slug, object_id, properties=)` — **보낸 키만** 병합한다.
-  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다.
+  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다. 유효 연도(`valid_from_year` · `valid_to_year`)는
+  인자의 `null` 이 「안 보냄」 이라, 비우려면 `clear=["valid_to_year"]` 처럼 이름을 적는다(단종을
+  취소해 「지금도 유효」 로). `aliases=` 를 다른 칸과 함께 주면 다른 칸을
+  저장한 **뒤에** 별칭을 저장한다 — 다른 칸이 거절되면 별칭도 안 바뀐다. 다른 칸은 저장됐는데
+  별칭만 거절되면 답의 `error` 곁에 `saved`(이미 저장된 객체)가 온다 — 「다른 칸은 저장됐고 별칭만
+  거절됐다」 고 전하고 별칭만 다시 보낸다.
 - 참조 속성(`data_type: object_ref`)에는 상대 객체의 **id** 를 넣는다. id 를 모르면
   `objects_list` 로 먼저 찾는다 — 찾기는 별칭에도 걸린다. 상대는 **그 칸의 대상 타입**이어야
   한다(`ref_type_slug` — 인터페이스면 그것을 구현한 타입). 아니면 `[OBJECTS-0094]` 로 거절된다 —

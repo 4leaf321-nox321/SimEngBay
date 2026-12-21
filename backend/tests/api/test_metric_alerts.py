@@ -311,6 +311,61 @@ def test_남의_경보는_없는_것이고_틀린_인자는_만들기_전에_거
     assert client.get(base, headers=admin.headers).json() == []
 
 
+def test_지금_확인은_읽기_토큰으로_되고_경보_걸기_고치기_지우기는_정의_쓰기_범위다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    """지금 확인은 적지도 알리지도 않는 읽기인데 POST 라, 읽기 도구(MCP
+    `metric_alerts(check=True)`)가 `read` 만 고른 토큰으로 AUTH-0106 을 받았다(SP ADR 0123
+    B10). 사람마다의 쓰기(걸기 · 고치기 · 지우기)는 그대로 지표 아래 쓰기 —
+    `ontology:write`."""
+    from app.shared import scopes
+    from app.shared.errors import code
+
+    w, cases, plant = _sprt_world(client, admin)
+    slug = cases["slug"]
+    plant(4)  # 「나쁨」 이 선 뒤에 건 경보 — 그 결론은 처음부터 있던 것이다
+    params = {"target": w["s_base"], "reference": w["a_base"]}
+    mine = _create(client, member, slug, "sprt", params, name="내 경보")
+    assert mine["events"] == 1
+
+    def token_of(*granted: str) -> dict[str, str]:
+        made = client.post(
+            "/api/auth/tokens",
+            json={"name": f"alert-{uuid.uuid4().hex[:8]}", "scopes": list(granted)},
+            headers=member.headers,
+        )
+        assert made.status_code == 201, made.text
+        return {"Authorization": f"Bearer {made.json()['token']}"}
+
+    reader = token_of("read")
+    base = f"/api/metrics/{slug}/alerts"
+    one = f"{base}/{mine['id']}"
+    checked = client.post(f"{one}/check", headers=reader)
+    assert checked.status_code == 200, checked.text
+    assert [found["new"] for found in checked.json()["findings"]] == [False]
+    # 적지도 알리지도 않는다 — 읽기로 연 까닭이다.
+    (listed,) = client.get(base, headers=member.headers).json()
+    assert listed["events"] == 1
+    assert _notes(client, member, "metric.alert") == []
+
+    # 걸기 · 고치기 · 지우기는 읽기 토큰으로 안 된다 — 정의 쓰기 범위가 있어야 한다.
+    for method, path, body in (
+        ("POST", base, {"name": "AI 경보", "recipe": "sprt", "params": params}),
+        ("PATCH", one, {"name": "AI 가 고침"}),
+        ("DELETE", one, None),
+    ):
+        got = client.request(method, path, json=body, headers=reader)
+        assert got.status_code == 403 and code("AUTH", 106) in got.text, (method, got.text)
+    renamed = client.patch(
+        one, json={"name": "AI 가 고침"}, headers=token_of("read", "ontology:write")
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    # 읽기로 연 것은 그 모양의 POST 만이다.
+    assert scopes.is_reading("PATCH", f"{one}/check") is False
+    assert scopes.is_reading("POST", f"{one}/x/check") is False
+
+
 def test_새_모델_훑기는_최근_출시_모델마다_전작과_견준다(
     client: TestClient, admin: Signed
 ) -> None:

@@ -405,6 +405,13 @@ def _register_extensions() -> None:
     # (확장 켜기)는 토큰에 열지 않는다.
     scopes.register_write_scope("/api/server/profile", "ontology:write")
     scopes.register_read_only_post("/api/metrics/plan")
+    # **경보의 「지금 확인」 도 읽기다**(`POST /api/metrics/{slug}/alerts/{id}/check`) —
+    # 지금 셀에서 결론을 세어 보이기만 하고 적지도 알리지도 않는다(`alert_routes`). 안
+    # 열면 읽기 도구(MCP `metric_alerts(check=True)`)가 `read` 만 고른 토큰으로 AUTH-0106 을
+    # 받았다 — 읽기 하나를 위해 정의까지 고칠 수 있는 토큰을 새로 만들게 된다(SP ADR 0123
+    # B10). 사람마다 하는 쓰기(경보 걸기 · 고치기, 알림 받기)는 그대로 지표 아래 쓰기라
+    # `ontology:write` 다.
+    scopes.register_read_only_post_pattern("/api/metrics/*/alerts/*/check")
     # 검토함의 적용 · 복원은 객체를 고치는 일이다 — 같은 범위. 미리 보기는 POST 지만 읽기다
     # (결정 수백 개를 본문에 싣는다).
     scopes.register_write_scope("/api/review", "objects:write")

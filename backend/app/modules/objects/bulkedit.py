@@ -37,6 +37,7 @@ from app.modules.objects import humanedits
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance
 from app.modules.objects.services import (
     audit_state,
+    patched_properties,
     properties_of,
     require_key_free,
     require_refs_exist,
@@ -44,7 +45,6 @@ from app.modules.objects.services import (
     stored_text,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.modules.ontology.services import validate_properties
 from app.shared import audit
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit, resolve_owner_workspace
@@ -257,9 +257,10 @@ def _one(
         return _workspace(db, user, object_type, defs, row, value)
 
     key = field_name.split(".", 1)[-1]
-    merged = {**(row.properties or {}), key: value}
     try:
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다 — 저장값 전체를
+        # 검사하던 때는 그런 객체가 줄마다 「정의되지 않은 속성」 오류였다(SP ADR 0123 G1).
+        cleaned = patched_properties(defs, row.properties, {key: value})
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,
@@ -381,7 +382,7 @@ def apply_to(
             )
         else:
             key = field_name.split(".", 1)[-1]
-            row.properties = validate_properties(defs, {**(row.properties or {}), key: value})
+            row.properties = patched_properties(defs, row.properties, {key: value})
 
 
 def ids_of(raw: list[uuid.UUID]) -> list[uuid.UUID]:

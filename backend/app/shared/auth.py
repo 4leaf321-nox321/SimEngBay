@@ -95,6 +95,81 @@ def _enforce_token_scope(request: Request, token_scopes: list[str], path: str) -
         )
 
 
+#: 토큰으로 위험한 쓰기를 부른 시스템 관리자 아닌 사람에게 — MCP 의 안내(SP ADR 0030)와 같은
+#: 뜻.
+ADMIN_ONLY_MESSAGE = (
+    "삭제 · 병합 · 복원 · 일괄 수정 · 계획의 적용 · 취소는 액세스 토큰(AI · 스크립트)으로는 "
+    "시스템 관리자만 합니다 — 화면에서 하거나 시스템 관리자에게 요청하세요."
+)
+
+
+def _enforce_token_admin_only(request: Request, db: Session, user: User, path: str) -> None:
+    """**위험한 쓰기는 토큰이면 시스템 관리자만**(SP ADR 0030 을 서버로, SP ADR 0105 §1.2) —
+    `scopes` 에 등록된 모양.
+
+    MCP 서버가 위험 도구를 막아도 같은 토큰으로 REST 를 바로 부르면 그대로 됐다 — 막는 자리가
+    부르는 쪽(MCP)에만 있으면 그 쪽을 안 거치는 길(스크립트 · 다른 AI 클라이언트)이 남는다.
+    범위 검사 다음에 본다: 범위가 없는 토큰에는 「범위가 없다」 가 먼저다(고칠 것이 그것이다).
+    정제 키트가 사람의 확인 뒤에 넣는 적용(묶음 가져오기 · 되돌리기 · 문서 올리기)은 규칙의
+    `unless` 가 연다.
+
+    **코드는 AUTH-0111** — SP 는 AUTH-0109 지만 SimEngBay 의 0109 는 서비스 계정의 화면
+    막기(아래 `current_user`)다. 해석(`simulations`) · 자동 파이프라인(`autopipe`)의 경로는
+    등록하지 않았다(`main.py` 의 `_TOKEN_ADMIN_ONLY`)."""
+    if user.is_system_admin:
+        return
+    rule = scopes.token_admin_only(request.method, path)
+    if rule is None:
+        return
+    if rule.unless is not None and rule.unless(db, rule.captured(path)):
+        return
+    raise Forbidden(
+        code("AUTH", 111),
+        ADMIN_ONLY_MESSAGE,
+        details={"path": path, "method": request.method, "admin_only": True},
+    )
+
+
+#: **임시 비밀번호인 사람의 로그인 세션이 부를 수 있는 길** — 내 정보 · 비밀번호 변경 ·
+#: 로그아웃(로그아웃은 세션을 묻지 않지만 열어 둔 길로 함께 적는다). 범위 표처럼 접두어를 뗀
+#: 경로(`scope_path`)로 견준다 — 접두어가 붙은 채 견주면 이 길까지 막혀 변경할 길이 없다.
+PASSWORD_CHANGE_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/change-password"),
+        ("POST", "/api/auth/logout"),
+    }
+)
+
+
+def _enforce_password_change(request: Request, user: User) -> None:
+    """**임시 비밀번호면 로그인 세션은 변경부터** — 위 길 말고는 403(SP ADR 0123 B7).
+
+    관리자가 만든 계정 · 비밀번호 초기화 · 설치의 첫 관리자는 임시 비밀번호와
+    `must_change_password` 로 시작한다. 그것을 막는 곳이 화면의 이동 가드(`ProtectedRoute`)
+    뿐이던 때는, 샌 임시 비밀번호로 API 를 바로 부르면 바꾸지 않고 모든 기능을 썼고 액세스
+    토큰까지 발급했다 — 원래 사람이 뒤에 비밀번호를 변경해도 끊기는 것은 세션뿐이라 그 토큰은
+    그대로 통했다. 화면을 안 쓰는 계정은 임시 비밀번호가 영영 남았다.
+
+    **액세스 토큰(PAT)으로 부르는 것은 막지 않는다** — 초기화가 그 사람의 연동을 말없이 끊지
+    않게 토큰을 남기는 것(`accounts.reset_password`)과 같은 까닭이다. 이 상태에서 새로 발급하는
+    것만 막는다(발급 길은 위에 없고, `services.create_pat` 도 거절한다). 포털로 연 세션도
+    같다 — 포털 로그인은 임시 비밀번호 표시를 지우지 않는다(`auth.portal`).
+    """
+    if not user.must_change_password:
+        return
+    if (request.method.upper(), scope_path(request)) in PASSWORD_CHANGE_ROUTES:
+        return
+    raise Forbidden(
+        code("AUTH", 110),
+        services.MUST_CHANGE_PASSWORD_MESSAGE,
+        details={
+            "must_change_password": True,
+            "allowed": [f"{method} {path}" for method, path in sorted(PASSWORD_CHANGE_ROUTES)],
+        },
+    )
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     token = _bearer(request)
     if token is None:
@@ -127,6 +202,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # **자동 파이프라인의 서비스 계정은 어느 토큰이든 그 범위만**(ADR 0018, 규격 3.5).
         granted = delegation.clamped(user, granted)
         _enforce_token_scope(request, granted, scope_path(request))
+        _enforce_token_admin_only(request, db, user, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
         request.state.token_scopes = granted
@@ -156,7 +232,10 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # **끊은 뒤에 쓰인 옛 로그인**(비밀번호 변경 · 초기화 · 정지 전에 받은 토큰)이다 —
         # 만료와 같은 말로 답한다(다시 로그인하면 된다).
         raise AppError(code("AUTH", 102), "세션이 만료되었습니다.", status=401)
+    # 접근 로그의 「누가」 는 아래의 막기보다 먼저 — 막힌 요청도 누가 했는지 남는다.
     request.scope[USER_ID_SCOPE_KEY] = signed_in.id
+    # 서비스 계정 막기(AUTH-0109) 뒤 — 그 계정은 세션 자체를 못 쓰므로 먼저 막는다.
+    _enforce_password_change(request, signed_in)
     return signed_in
 
 

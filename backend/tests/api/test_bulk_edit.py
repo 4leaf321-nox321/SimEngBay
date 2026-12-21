@@ -212,6 +212,51 @@ def test_남의_부서_것은_되돌리지_않고_없는_묶음은_404(
     assert missing.status_code == 404
 
 
+def test_되돌리기_계획은_고칠_수_없는_줄에_값을_싣지_않는다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    """「그대로」 · 「그 뒤에 다시 바뀜」 줄은 고칠 권한을 보기 전에 지금 값 · 그때 값을
+    실었다 — 객체를 볼 수만 있는 사람도 계획을 직접 부르면 받았다(SP ADR 0123 A4). 일괄
+    수정 계획처럼 고칠 수 없는 줄은 이유만 적는다."""
+    part = _make_type(client, admin, label="메모부품")
+    _make_property(client, admin, part, key="note", label="메모", data_type="text")
+    ids = [
+        _make_object(client, admin, part, label=f"메모부품{i}", properties={"note": "처음"})[
+            "id"
+        ]
+        for i in range(2)
+    ]
+    done = _edit(
+        client, admin, part, ids=ids, field="properties.note", value="일괄", apply=True
+    ).json()
+    # 하나는 그 뒤에 다시 바뀌고(「그 뒤에 다시 바뀜」), 하나는 그때 값으로 돌아갔다
+    # (「그대로」).
+    for object_id, note in ((ids[0], "나중"), (ids[1], "처음")):
+        patched = client.patch(
+            f"/api/objects/{part}/{object_id}",
+            json={"properties": {"note": note}},
+            headers=admin.headers,
+        )
+        assert patched.status_code == 200, patched.text
+
+    planned = _undo(client, member, part, done["batch_id"])
+    assert planned.status_code == 200, planned.text
+    rows = planned.json()["rows"]
+    assert len(rows) == 2
+    for one in rows:
+        assert one["action"] == "error", one
+        assert one["before"] == "" and one["after"] == "", one
+        assert "고칠 수 없습니다" in one["message"], one
+
+    # 고칠 수 있는 사람에게는 그대로 보인다.
+    mine = {
+        one["id"]: one for one in _undo(client, admin, part, done["batch_id"]).json()["rows"]
+    }
+    assert mine[ids[0]]["action"] == "error"
+    assert (mine[ids[0]]["before"], mine[ids[0]]["after"]) == ("나중", "처음")
+    assert mine[ids[1]]["action"] == "unchanged"
+
+
 def test_부서_관리자는_여럿을_전역으로_못_옮긴다(
     client: TestClient, admin: Signed, manager: Signed
 ) -> None:

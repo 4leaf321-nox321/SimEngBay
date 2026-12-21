@@ -55,6 +55,8 @@ PyMechanical · DPF 는 1.5단계부터다. 무엇을 어떤 순서로 만드는
 | 부서 통폐합 때 옮길 자료 | `extensions.register_workspace_content` |
 | 계정 정지 · 삭제 · STE 해제 뒤 바깥 자격 거두기 | `extensions.register_access_reduced` |
 | 기계 자격(PAT)의 쓰기 경로 | `scopes.register_write_scope` |
+| 위험한 쓰기는 토큰이면 시스템 관리자만(AUTH-0111, SP ADR 0105 §1.2) | `scopes.register_token_admin_only` |
+| 첨부를 읽을 때 붙은 자료를 지금 볼 수 있나(SP ADR 0123 A2) | `extensions.register_attachment_reader` |
 
 첨부는 등록이 필요 없다 — `owner_table`·`owner_id` 로 **느슨하게 가리키므로** 도메인이
 무엇이든 `AttachmentList` 를 한 줄 끼우면 된다. 그 자료의 소유 부서를 `workspace_slug` 로

@@ -796,3 +796,71 @@ def test_지표_타이머는_작업만_넣는다(bundle: Path, tmp_path: Path) -
     unit = read(etc, "systemd/system/testplatform-metrics.service")
     assert "scripts/recompute_metrics.py --due" in unit
     assert "Type=oneshot" in unit and "@@" not in unit
+
+
+def _check_secrets(env_file: Path, here: Path = DEPLOY) -> subprocess.CompletedProcess[str]:
+    """`update_check_secrets` 만 떼어 돌린다 — update 는 root 와 SIF 가 있어야 해서. 그 함수는
+    옆의 `env-check.sh --secrets` 를 부른다(규칙은 거기 하나)."""
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8").splitlines()
+    start = script.index("update_check_secrets() {")
+    program = "\n".join(
+        [
+            "set -euo pipefail",
+            'err()  { echo "오류: $*" >&2; exit 1; }',
+            'warn() { echo "경고: $*" >&2; }',
+            *script[start : script.index("}", start) + 1],
+            "update_check_secrets",
+        ]
+    )
+    return subprocess.run(
+        [shutil.which("bash") or "bash", "-c", program],
+        env={"PATH": os.environ["PATH"], "ENV_FILE": str(env_file), "HERE": str(here)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_update_는_뜨지_않을_비밀이면_내리기_전에_멈추고_짧은_비밀은_경고만(
+    tmp_path: Path,
+) -> None:
+    """누구나 아는 비밀(기본값 · 예시의 자리표)은 앱이 기동을 거부한다 — update 가 서비스를
+    내리고 마이그레이션한 **뒤에** 알면 그동안 서비스가 내려가 있다. 짧은 값은 앱이 뜨므로
+    경고만 한다(SP ADR 0105 §1.4)."""
+    env_file = tmp_path / ".env"
+    shutil.copy(DEPLOY / ".env.production.example", env_file)
+    got = _check_secrets(env_file)
+    assert got.returncode == 1, got.stderr
+    assert "JWT_SECRET 이 예시의 자리표" in got.stderr
+    assert "서비스는 그대로 돌고 있습니다" in got.stderr
+
+    good = "x" * 64
+    env_file.write_text(f"JWT_SECRET={good}\nHEAX_SSO_SECRET=REPLACE_ME\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 1 and "HEAX_SSO_SECRET 이 예시의 자리표" in got.stderr
+
+    env_file.write_text("JWT_SECRET=dev-only-insecure-secret-change-me\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 1 and "JWT_SECRET 이 기본값" in got.stderr
+
+    env_file.write_text("JWT_SECRET=secret\nHEAX_SSO_SECRET=short-gateway\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 0, got.stderr
+    assert "경고: JWT_SECRET 이 6자" in got.stderr and "HEAX_SSO_SECRET 이 13자" in got.stderr
+
+    env_file.write_text(f"JWT_SECRET={good}\r\nHEAX_SSO_SECRET=\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 0 and got.stderr == ""
+
+    # 옆에 env-check.sh 가 없는 폴더에서 돌면 건너뛴다고 말하고 간다(앱의 기동 검사가 남는다).
+    shutil.copy(DEPLOY / ".env.production.example", env_file)
+    got = _check_secrets(env_file, here=tmp_path)
+    assert got.returncode == 0 and "건너뜁니다" in got.stderr
+
+
+def test_update_는_비밀을_서비스를_내리기_전에_본다() -> None:
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    update = script[script.index("cmd_update() {") :]
+    assert update.index("\n    update_check_secrets\n") < update.index(
+        'systemctl stop "$SERVICE_NAME"'
+    )

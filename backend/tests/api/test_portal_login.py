@@ -459,6 +459,25 @@ def test_교환은_비밀번호_로그인처럼_access_와_쿠키를_준다(
     assert entry is not None and entry.actor_client == portal.CLIENT
 
 
+def test_임시_비밀번호인_사람은_포털로_연_세션도_변경부터다(
+    browser: TestClient, fake_portal: FakePortal, db: Session, workspace: Workspace
+) -> None:
+    """포털 로그인은 임시 비밀번호 표시를 지우지 않는다 — 그 세션도 비밀번호 로그인처럼 내
+    정보 · 비밀번호 변경 · 로그아웃만 부른다(SP ADR 0123 B7, AUTH-0110). 포털로만 쓰던 사람은
+    변경 화면에 받은 임시 비밀번호를 넣어 변경한다."""
+    user = _person(db, workspace, label="portal-temp")
+    user.must_change_password = True
+    db.commit()
+    got = _exchange(browser, fake_portal.mint(user.email))
+    assert got.status_code == 200, got.text
+    heads = {"Authorization": f"Bearer {got.json()['access_token']}"}
+    me = browser.get("/api/auth/me", headers=heads)
+    assert me.status_code == 200 and me.json()["must_change_password"] is True
+    refused = browser.get("/api/notices", headers=heads)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"]["code"] == code("AUTH", 110)
+
+
 def test_교환의_거절은_콜백과_같은_사유를_JSON_으로(
     browser: TestClient, fake_portal: FakePortal, db: Session, workspace: Workspace
 ) -> None:

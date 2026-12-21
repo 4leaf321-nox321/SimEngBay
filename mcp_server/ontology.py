@@ -20,6 +20,9 @@
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
+- **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
+  `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
+  `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. 줄 길이는 보지 않는다(`noqa: E501`) — SP 의 글을 그대로 옮기고 이름만 바꿔(`job_` →
@@ -3148,25 +3151,64 @@ async def object_merge(
     return got
 
 
+#: 들어온 주소로 받을 **호스트의 모양** — 이름(글자 · 숫자 · `.` · `-` · `_`)이나 대괄호
+#: IPv6, 그 뒤 `:포트`. 이 값은 사람의 AI 가 셸에서 그대로 돌리는 `curl` 줄에 들어간다 —
+#: 따옴표 · 공백 · `;` · `/` · `@` 가 든 `Host` 는 그 줄을 다른 명령으로 바꾸거나 파일 · 표를
+#: 남의 주소로 보냈다(SP ADR 0105 §1.1). 모양이 다르면 주소를 만들지 않는다(`MCP_PUBLIC_URL`
+#: 을 적으라고 말한다).
+_HOST_SHAPE = re.compile(
+    r"(?:[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?"  # 이름
+    r"|\[[0-9A-Fa-f:.]{2,45}\])"  # 대괄호 IPv6
+    r"(?::[0-9]{1,5})?"  # 포트
+)
+
+
+def _trusts_proxy() -> bool:
+    """앞의 프록시가 넘기는 `X-Forwarded-Host` 를 믿나 — **설치가 밝혔을 때만**
+    (`MCP_TRUST_PROXY`).
+
+    그 머리는 누구나 적을 수 있다 — 프록시 없이 받으면 부르는 쪽이 업로드 주소의 호스트를
+    마음대로 정한다. 포털 nginx 는 `Host` 를 그대로 넘기므로(`$host`) 켤 일이 없고,
+    `X-Forwarded-Host` 만 넘기는 프록시 뒤에서만 켠다. (`X-Forwarded-Proto` 는 호스트를
+    못 바꾸므로 `http` · `https` 둘만 받는다 — nginx 의 TLS 뒤에서 https 를 알 길이 그것뿐
+    이다.)"""
+    return os.environ.get("MCP_TRUST_PROXY", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _public_origin(ctx: Context) -> str | None:
     """사용자 PC 가 **이 MCP 에 들어온 주소**의 앞부분 — 업로드 주소를 거기에 붙인다.
 
     nginx 뒤면 `Host` 에 포트가 없다(`$host`) — 앱도 같은 호스트 · 같은 포트다. MCP
     포트로 바로 들어왔으면 앱은 그 -2 다(설치 규칙: MCP = 앱 +2). 그 둘로 안 되는 설치는
-    `MCP_PUBLIC_URL` 을 적고, 그때는 백엔드가 완전한 주소를 준다(`upload_url`)."""
+    `MCP_PUBLIC_URL` 을 적고, 그때는 백엔드가 완전한 주소를 준다(`upload_url` — 이것이 먼저다).
+
+    `X-Forwarded-Host` 는 `MCP_TRUST_PROXY` 를 켠 설치에서만 본다(`_trusts_proxy`). 호스트가
+    모양(`_HOST_SHAPE`)에 안 맞으면 None — 짐작으로 만든 주소가 남의 곳이거나 셸 명령이
+    된다."""
     req = getattr(getattr(ctx, "request_context", None), "request", None)
     headers = getattr(req, "headers", None) or {}
-    host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
-    if not host:
+    forwarded = headers.get("x-forwarded-host") if _trusts_proxy() else None
+    host = (forwarded or headers.get("host") or "").split(",")[0].strip()
+    if not host or not _HOST_SHAPE.fullmatch(host):
         return None
-    proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    if not proto:
+    proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if proto not in ("http", "https"):
         proto = getattr(getattr(req, "url", None), "scheme", None) or "http"
+    if proto not in ("http", "https"):
+        proto = "http"
     parts = urlsplit(f"//{host}")
+    try:
+        port = parts.port
+    except ValueError:  # 65535 를 넘는 포트 — 모양은 맞아도 주소가 아니다
+        return None
     if parts.hostname is None:
         return None
     name = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = parts.port
     if port is not None and port == int(os.environ.get("MCP_PORT", "8072")):
         port -= 2
     default = port is None or (proto, port) in (("http", 80), ("https", 443))
@@ -3290,14 +3332,23 @@ async def attachment_upload_prepare(
             origin = _public_origin(ctx)
             if origin is None:
                 return {
-                    "error": "이 MCP 에 들어온 주소를 알 수 없어 업로드 주소를 못 만듭니다 — "
-                    "운영자에게 `.env` 의 MCP_PUBLIC_URL 을 적어 달라고 하세요.",
+                    "error": "이 MCP 에 들어온 주소를 알 수 없거나 주소의 모양이 아니어서 "
+                    "업로드 주소를 못 만듭니다 — 운영자에게 `.env` 의 MCP_PUBLIC_URL 을 적어 "
+                    "달라고 하세요.",
                 }
             url = f"{origin}{issued['upload_path']}"
-        command = (
-            f"curl -sS -T {shlex.quote(path)} "
-            f"-H 'X-Upload-Ticket: {issued['ticket']}' "
-            f"'{url}?filename={quote(name, safe='')}'"
+        # **인자마다 셸 따옴표로 싼다** — 주소도. 주소를 손으로 `'…'` 에 넣던 때는 들어온
+        # `Host` 의 따옴표 하나가 그 줄을 끝내고 뒤를 명령으로 돌렸다(SP ADR 0105 §1.1).
+        command = " ".join(
+            [
+                "curl",
+                "-sS",
+                "-T",
+                shlex.quote(path),
+                "-H",
+                shlex.quote(f"X-Upload-Ticket: {issued['ticket']}"),
+                shlex.quote(f"{url}?filename={quote(name, safe='')}"),
+            ]
         )
         uploads.append({"local_path": path, "curl": command, "issued": issued})
     first = uploads[0]["issued"]

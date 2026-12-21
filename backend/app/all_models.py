@@ -19,7 +19,12 @@ from app.database import Base
 # 무관하게 늘 전부 돈다 — 안 켠 설치에서는 그 표가 비어 있을 뿐이다.
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
-from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
+from app.modules.auth.models import (
+    LoginThrottle,
+    PersonalAccessToken,
+    PortalLaunchJti,
+    RefreshToken,
+)
 from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.board.models import BoardComment, BoardPost
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
@@ -118,6 +123,7 @@ __all__ = [
     "HomeMetric",
     "Job",
     "JobFile",
+    "LoginThrottle",
     "MapCount",
     "MapCounted",
     "MapFrozen",

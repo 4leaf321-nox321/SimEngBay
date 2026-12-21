@@ -2,6 +2,8 @@
 # 운영 .env 점검 — 읽기만 한다. 문제마다 한 줄, 「오류」 가 하나라도 있으면 종료 코드 1(SP 판 + 해석 키).
 #   sudo ./env-check.sh              이 서버의 설치 전부(/etc/platform-instances/*.conf 가 가리키는 .env)
 #   sudo ./env-check.sh <.env> …     파일을 직접(설치 기록과 견주는 검사는 빠진다)
+#   ./env-check.sh --secrets <.env>  비밀(JWT_SECRET · HEAX_SSO_SECRET)만 — deploy.sh update 가 서비스를
+#                                    내리기 전에 부른다(새 판이 뜨지 않을 비밀이면 오류, 짧으면 경고)
 set -euo pipefail
 
 INSTANCES="${ETC:-}/etc/platform-instances"
@@ -13,6 +15,21 @@ say()  { printf '  %-4s %s\n' "$1" "$2"; if [[ "$1" == 오류 ]]; then bad=1; fi
 get()  { sed -n "s|^$2=||p" "$1" | tail -n1 | tr -d '\r'; }
 conf() { if [[ -f "$INSTANCES/$1.conf" ]]; then sed -n "s|^$2=||p" "$INSTANCES/$1.conf" | tail -n1; fi; }
 on()   { [[ "${1,,}" =~ ^(1|true|yes|on|t|y)$ ]]; }
+
+# 비밀 — 앱의 기동 검사(main.py `_guard_production_secrets`)와 같은 규칙(SP ADR 0105 §1.4). 기본값 · 예시의
+# 자리표(REPLACE_…)는 저장소에 있어 누구나 아는 값이라 앱이 뜨지 않고(오류), 32자 미만은 뜨되 권하지
+# 않는다(경고). 비운 위임 비밀은 위임이 꺼질 뿐이다.
+check_secrets() {  # $1=.env
+    local f="$1" v
+    v="$(get "$f" JWT_SECRET)"
+    [[ "$v" == dev-only-insecure-secret-change-me ]] && say 오류 "JWT_SECRET 이 기본값 — 앱이 기동을 거부한다"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "JWT_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다"
+    (( ${#v} >= 32 )) || say 경고 "JWT_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(install 은 64자 남짓을 만든다, 바꾸면 전원이 다시 로그인)"
+    v="$(get "$f" HEAX_SSO_SECRET)"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "HEAX_SSO_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다(openssl rand -hex 32 로 만들어 포털 담당에게 전하거나, 위임을 안 쓰면 비운다)"
+    [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(openssl rand -hex 32, 포털 담당과 함께 바꾼다)"
+    return 0
+}
 
 check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
     local f="$1" want="$2" key v slug port mcp p prefix url who launch told portal
@@ -37,9 +54,7 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
     slug="$(get "$f" APP_SLUG)"
     [[ "$slug" =~ ^[a-z][a-z0-9]{0,31}$ ]] || say 오류 "APP_SLUG 꼴이 틀렸다: '$slug'"
     [[ -z "$want" || "$slug" == "$want" ]] || say 오류 "APP_SLUG=$slug 인데 설치 기록은 $want — slug 는 설치 뒤 못 바꾼다"
-    v="$(get "$f" JWT_SECRET)"
-    [[ "$v" == dev-only-insecure-secret-change-me ]] && say 오류 "JWT_SECRET 이 기본값 — 앱이 기동을 거부한다"
-    (( ${#v} >= 32 )) || say 경고 "JWT_SECRET 이 ${#v}자 — install 은 64자 남짓을 만든다"
+    check_secrets "$f"
     v="$(get "$f" DATABASE_URL)"
     if [[ "$v" =~ ://([^:]+):([^@]*)@([^:/]+):([0-9]+)/(.+)$ ]]; then   # backup.sh 의 정규식 그대로
         [[ "${BASH_REMATCH[5]}" == "$slug" ]] || say 경고 "DB 이름 '${BASH_REMATCH[5]}' 가 slug 와 다르다 — 남의 DB 가 아닌지"
@@ -107,15 +122,22 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
             say 오류 "포털 로그인이 켜졌는데 PORTAL_ISSUER · PORTAL_LAUNCH_URL · PUBLIC_URL 이 모두 없다 — 발급자(iss)를 못 정해 포털 로그인이 전부 「확인 실패」 다. PORTAL_LAUNCH_URL=https://<포털 호스트>/launch/<id> 를 적는다"
         fi
     fi
-    v="$(get "$f" HEAX_SSO_SECRET)"
-    [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 32자 이상(openssl rand -hex 32)"
+    # MCP_TRUST_PROXY 는 MCP 유닛의 환경값이다(SP ADR 0105 §1.1) — .env 에 적으면 아무도 안 읽는다.
+    grep -qE '^MCP_TRUST_PROXY=' "$f" \
+        && say 경고 "MCP_TRUST_PROXY 는 .env 에서 읽지 않는다 — MCP 유닛 드롭인(sudo systemctl edit <slug>-mcp)에 적는다"
     if [[ -n "$prefix" && -z "$(get "$f" PORTAL_JWKS_URL)" ]] && ! on "$(get "$f" TRUST_PROXY)"; then
         say 경고 "PUBLIC_PATH 가 있는데 TRUST_PROXY 가 꺼졌다 — 프록시 뒤가 아니면 접두어를 비운다"
     fi
     return 0
 }
 
-if (( $# > 0 )); then
+if [[ "${1:-}" == --secrets ]]; then
+    (( $# == 2 )) || { echo "쓰는 법: $0 --secrets <.env>" >&2; exit 2; }
+    [[ -r "$2" ]] || { echo "읽을 수 없다: $2" >&2; exit 2; }
+    check_secrets "$2"
+    (( bad == 0 )) || exit 1
+    exit 0
+elif (( $# > 0 )); then
     for one in "$@"; do check "$one" ""; done
 else
     shopt -s nullglob

@@ -30,6 +30,7 @@ from app.logging_setup import setup_logging
 from app.modules.accounts import routes as accounts_routes
 from app.modules.accounts import services as accounts_services
 from app.modules.audit import routes as audit_routes
+from app.modules.auth import delegation
 from app.modules.auth import routes as auth_routes
 from app.modules.autopipe import policy as autopipe_policy
 from app.modules.autopipe import routes as autopipe_routes
@@ -47,6 +48,7 @@ from app.modules.graph import cypherroutes as graph_cypher_routes
 from app.modules.graph import routes as graph_routes
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as jobs_services
+from app.modules.jobs import token_apply as jobs_token_apply
 from app.modules.metrics import insight_routes as metrics_insight_routes
 from app.modules.metrics import routes as metrics_routes
 from app.modules.metrics import services as metrics_services
@@ -279,6 +281,7 @@ def _register_extensions() -> None:
     extensions.register_workspace_reference(metrics_services.workspace_reference)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).
     extensions.register_attachment_owner("objects", objects_attachments.owner)
+    extensions.register_attachment_reader("objects", objects_attachments.readable)
     # 게시글의 첨부 — 작성자가 자기 글에 붙이고 뗀다(ADR 0033). 안 걸면 첨부의 예전 규칙
     # (전역은 시스템 관리자만)이 걸려 작성자가 파일을 못 붙인다.
     extensions.register_attachment_owner(
@@ -433,6 +436,7 @@ def _register_extensions() -> None:
     # `import` 는 POST 지만 `dry_run` 이면 아무것도 안 바꾼다. 그래도 **읽기로
     # 열지 않는다** — 같은 경로가 적용도 하기 때문이다. 읽기 토큰은 `schema` 로
     # 본다.
+    _register_token_admin_only()
 
     # --- 여기에 도메인 확장을 더한다 ---------------------------------------
     #
@@ -446,6 +450,77 @@ def _register_extensions() -> None:
     #
     #   scopes.register_write_scope("/api/equipment", "equipment:write")
     #   scopes.register_read_only_post("/api/search/")
+
+
+#: **토큰이면 시스템 관리자만** 하는 위험한 쓰기(SP ADR 0030 을 서버로, SP ADR 0105 §1.2 —
+#: 막히면 403 AUTH-0111). SP 의 목록(v0.4.127 판)에서 **SimEngBay 에 있는 SP 온톨로지
+#: 경로만** 옮겼다 — 없는 경로(고를 값 이름 변경의 `/job`, 저장한 분석, 데이터 규칙, 상태
+#: 흐름, 행동)는 뺐다. 해석(`/api/simulations`) · 자동 파이프라인(`/api/autopipe`)의 경로는
+#: 넣지 않는다 — 그쪽 토큰 흐름(작업 제출 · 서비스 계정의 위임 토큰)은 그대로다. 정제 키트의
+#: 묶음 되돌리기(`/api/bundles/runs/*/undo`)도 넣지 않는다.
+_TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
+    # 객체 — 삭제(하나 · 여럿 · 참조를 비우고 작업으로) · 병합 · 복원 · 관계 해제 · 일괄 수정
+    ("DELETE", "/api/objects/*/*"),
+    ("POST", "/api/objects/*/bulk-delete"),
+    ("POST", "/api/objects/*/*/detach/job"),
+    ("POST", "/api/objects/*/*/merge"),
+    ("POST", "/api/objects/*/*/merge/job"),
+    ("POST", "/api/objects/*/*/restore"),
+    ("DELETE", "/api/objects/*/*/relations/*"),
+    ("POST", "/api/objects/*/bulk-edit"),
+    ("POST", "/api/objects/*/bulk-edit/*/undo"),
+    ("DELETE", "/api/attachments/*"),
+    # 정의 — 삭제 · 스냅샷 복원 · 종류 변경 · 고를 값 이름 변경 · 키 · slug 변경 · 옮기기
+    ("DELETE", "/api/ontology/groups/*"),
+    ("DELETE", "/api/ontology/types/*"),
+    ("DELETE", "/api/ontology/interfaces/*"),
+    ("DELETE", "/api/ontology/relation-types/*"),
+    ("DELETE", "/api/ontology/types/*/properties/*"),
+    ("DELETE", "/api/ontology/interfaces/*/properties/*"),
+    ("POST", "/api/ontology/snapshots/*/restore"),
+    ("POST", "/api/ontology/*/*/properties/*/retype"),
+    ("POST", "/api/ontology/*/*/properties/*/retype/job"),
+    ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+    ("POST", "/api/ontology/types/*/rename"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key/job"),
+    ("POST", "/api/ontology/types/*/move"),
+    ("POST", "/api/ontology/types/*/move/job"),
+    # 작업 — 여럿 한 번에 적용 · 취소, 작업 파일 정리
+    ("POST", "/api/jobs/apply"),
+    ("POST", "/api/jobs/*/cancel"),
+    ("POST", "/api/jobs/cancel"),
+    ("POST", "/api/jobs/maintenance/purge"),
+    # 검토함 — 적용 · 일괄 처리 · 묶음 복원
+    ("POST", "/api/review/apply"),
+    ("POST", "/api/review/bulk"),
+    ("POST", "/api/review/batches/*/undo"),
+    # 설정 삭제 — 지표 · 경보 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀. `*` 는 마디 하나라
+    # 지표의 모양(`/api/metrics/*`)이 그 아래 자리를 덮지 않는다.
+    ("DELETE", "/api/metrics/*"),
+    ("DELETE", "/api/metrics/*/alerts/*"),
+    ("DELETE", "/api/datasources/*"),
+    ("DELETE", "/api/objects/*/views/*"),
+    ("DELETE", "/api/slides/*"),
+    ("DELETE", "/api/slides/templates/*"),
+)
+
+
+def _register_token_admin_only() -> None:
+    for method, pattern in _TOKEN_ADMIN_ONLY:
+        if pattern == "/api/objects/*/*":
+            # 관계 제안의 철회(`DELETE /api/objects/relation-proposals/{id}`)는 같은 모양의
+            # 고정 경로다 — 지우기가 아니다(타입 slug 에는 `-` 가 못 든다).
+            scopes.register_token_admin_only(
+                method, pattern, unless=lambda _db, got: got[0] == "relation-proposals"
+            )
+        else:
+            scopes.register_token_admin_only(method, pattern)
+    # 한 건 적용 — 정제 키트가 사람의 확인 뒤에 넣는 종류(묶음 가져오기 · 되돌리기 · 문서
+    # 올리기)만 관리자가 아니어도 연다.
+    scopes.register_token_admin_only(
+        "POST", "/api/jobs/*/apply", unless=jobs_token_apply.kit_may_apply
+    )
 
 
 #: `index.html` 의 확장 메타에 박아 두고 요청마다 바꿔 끼우는 자리.
@@ -545,17 +620,75 @@ def _mount_spa(app: FastAPI, settings: Settings) -> None:
     logger.info("SPA 서빙: %s", dist)
 
 
+def _secret_problem(value: str, *, default: str | None = None) -> str | None:
+    """운영에 못 쓰는 비밀이면 까닭 — 기본값 · 예시의 자리표(`REPLACE_…`). 둘 다 공개 저장소에
+    있어 **누구나 아는 값**이다."""
+    if default is not None and value == default:
+        return "기본값입니다"
+    if value.strip().upper().startswith("REPLACE_"):
+        return f"예시 파일의 자리표 그대로입니다({value.strip()})"
+    return None
+
+
+def _secret_short(value: str) -> str | None:
+    """짧은 비밀이면 까닭 — **막지 않고 경고만 한다.** 하한은 위임 비밀의 진단과 같은 값이다
+    (`delegation.SECRET_MIN_CHARS` — 32자). `deploy.sh` 는 `token_urlsafe(48)` · `openssl rand
+    -hex 32`(둘 다 64자)를 만든다."""
+    least = delegation.SECRET_MIN_CHARS
+    if len(value.strip()) < least:
+        return f"{len(value.strip())}자로 짧습니다(권장 {least}자 이상)"
+    return None
+
+
 def _guard_production_secrets(settings: Settings) -> None:
-    """운영에서 기본 비밀키로 뜨는 것을 막는다.
+    """운영에서 **누구나 아는** 비밀(기본값 · 예시의 자리표)로 뜨는 것을 막는다.
 
     기본값이 그대로 배포되면 누구나 access 토큰을 위조할 수 있다. **경고 로그는
-    아무도 읽지 않으므로 기동 자체를 거부한다.**
+    아무도 읽지 않으므로 기동 자체를 거부한다.** 기본값만 보던 때는 예시 파일의 자리표
+    (`REPLACE_…` — 예시 파일은 저장소에 있어 누구나 안다)로도 운영이 떴다(SP ADR 0105 §1.4).
+    개발(`APP_ENV=development`)은 그대로 뜬다.
+
+    게이트웨이 위임 비밀(`HEAX_SSO_SECRET`)도 같다 — 그 비밀을 아는 쪽은 **아무 사람의
+    이메일로** 그 사람 명의의 토큰을 받는다(ADR 0009). 비우면 위임이 꺼질 뿐이라 비운 것은
+    막지 않고, 적었는데 자리표면 막는다.
+
+    **짧은 값(32자 미만)은 막지 않고 경고만 남긴다**(SP v0.4.113 보강). 짧아도 난수면 위조가
+    어렵고, 위임 비밀은 포털과 함께 쓰는 값이라 이 설치 혼자 못 바꾼다 — 막으면 그 설치는 포털
+    담당과 맞출 때까지 갱신이 멈춘다. 위임 비밀이 짧으면 서버 화면의 「HWAX 포털 로그인」 도
+    경고한다(`delegation.problems`), `deploy/env-check.sh` 도 경고다.
     """
     if settings.app_env != "production":
         return
-    if settings.jwt_secret == Settings.model_fields["jwt_secret"].default:
+    problem = _secret_problem(
+        settings.jwt_secret, default=Settings.model_fields["jwt_secret"].default
+    )
+    if problem:
         raise RuntimeError(
-            "JWT_SECRET 이 기본값입니다. .env 에 난수 값을 넣고 다시 시작하세요."
+            f"JWT_SECRET 이 {problem}. .env 에 난수 값(예: python3 -c 'import secrets; "
+            "print(secrets.token_urlsafe(48))')을 넣고 다시 시작하세요."
+        )
+    sso = settings.heax_sso_secret
+    problem = _secret_problem(sso) if sso.strip() else None
+    if problem:
+        raise RuntimeError(
+            f"HEAX_SSO_SECRET 이 {problem}. openssl rand -hex 32 로 다시 만들어 .env 에 넣고 "
+            "포털 담당에게 다시 전한 뒤 시작하세요(게이트웨이 위임을 안 쓰면 그 줄을 "
+            "비웁니다)."
+        )
+    short = _secret_short(settings.jwt_secret)
+    if short:
+        logger.warning(
+            "JWT_SECRET 이 %s — 그대로 뜨지만 난수 64자로 바꾸기를 권합니다"
+            "(python3 -c 'import secrets; print(secrets.token_urlsafe(48))', "
+            "바꾸면 전원이 다시 로그인합니다).",
+            short,
+        )
+    short = _secret_short(sso) if sso.strip() else None
+    if short:
+        logger.warning(
+            "HEAX_SSO_SECRET 이 %s — 그대로 뜨지만 openssl rand -hex 32 로 다시 만들어 포털 "
+            "담당과 함께 바꾸기를 권합니다.",
+            short,
         )
 
 

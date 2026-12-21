@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import RequestTiming
@@ -105,16 +106,49 @@ class TimingWriter:
             grouped: dict[SessionFactory, list[dict[str, Any]]] = {}
             for factory, row in batch:
                 grouped.setdefault(factory, []).append(row)
-            written = 0
-            for factory, rows in grouped.items():
-                try:
-                    with factory() as db:
-                        db.execute(insert(RequestTiming), rows)
-                        db.commit()
-                    written += len(rows)
-                except Exception:
-                    log.exception("요청 시간 기록 %d줄을 못 넣었습니다 — 버립니다", len(rows))
-            return written
+            return sum(self._write(factory, rows) for factory, rows in grouped.items())
+
+    def _write(self, factory: SessionFactory, rows: list[dict[str, Any]]) -> int:
+        """한 공장의 줄을 넣는다 — 넣은 줄 수.
+
+        **줄의 잘못(칸에 안 맞음 · 외래키)으로 한 문장에 못 넣으면 한 줄씩 다시 넣어 나쁜
+        줄만 버린다.** 묶음째 버리던 때는 요청 하나의 머리(41자 넘는 요청 ID)로 그 워커의 몇
+        초치 기록이 남의 것까지 사라졌다(2026-12-19 점검 B1). 줄의 잘못이 아니면(DB 가
+        막혔다 · 연결을 못 받았다) 한 줄씩 다시 해도 같은 데서 기다리기만 하므로 지금처럼
+        버린다."""
+        try:
+            with factory() as db:
+                db.execute(insert(RequestTiming), rows)
+                db.commit()
+            return len(rows)
+        except (DataError, IntegrityError):
+            if len(rows) == 1:
+                log.exception("요청 시간 기록 한 줄을 못 넣었습니다 — 버립니다")
+                return 0
+            log.warning(
+                "요청 시간 기록 %d줄을 한 번에 못 넣어 한 줄씩 넣습니다",
+                len(rows),
+                exc_info=True,
+            )
+        except Exception:
+            log.exception("요청 시간 기록 %d줄을 못 넣었습니다 — 버립니다", len(rows))
+            return 0
+        bad = 0
+        try:
+            with factory() as db:
+                for row in rows:
+                    try:
+                        with db.begin_nested():
+                            db.execute(insert(RequestTiming), [row])
+                    except (DataError, IntegrityError):
+                        bad += 1
+                db.commit()
+        except Exception:
+            log.exception("요청 시간 기록 %d줄을 못 넣었습니다 — 버립니다", len(rows))
+            return 0
+        if bad:
+            log.warning("요청 시간 기록 %d줄은 칸에 안 맞아 버렸습니다", bad)
+        return len(rows) - bad
 
 
 writer = TimingWriter()

@@ -76,7 +76,18 @@ def _clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie(get_settings().refresh_cookie_name, path=_cookie_path())
 
 
-@router.post("/login", response_model=LoginResponse)
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    responses={
+        401: {"description": "아이디 또는 비밀번호가 틀림 — 계정이 있든 없든 같은 말"},
+        429: {
+            "description": "로그인 시도 제한 — 그 아이디가 잇단 실패로 막힌 동안(AUTH-0021, "
+            "비밀번호를 견주지 않는다) · 로그인 확인이 몰림(AUTH-0022). `Retry-After` 초 뒤에 "
+            "다시 보낸다"
+        },
+    },
+)
 def login(
     payload: LoginRequest,
     request: Request,
@@ -356,10 +367,15 @@ def create_token(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> PatCreateResponse:
-    raw, pat = services.create_pat(
-        db, user, payload.name, payload.expires_in_days, payload.scopes
+    raw, pat, replaced = services.create_pat(
+        db,
+        user,
+        payload.name,
+        payload.expires_in_days,
+        payload.scopes,
+        purpose=payload.purpose,
     )
-    return PatCreateResponse(token=raw, pat=pat)
+    return PatCreateResponse(token=raw, pat=pat, replaced=replaced)
 
 
 @router.get("/tokens", response_model=list[PatOut])

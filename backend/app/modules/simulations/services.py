@@ -4809,6 +4809,13 @@ def _takes_place(row: SimulationWorker, place: str) -> bool:
     return not places or place in places
 
 
+def _by_place(living: list[SimulationWorker], solver: str) -> dict[str, int]:
+    """풀 곳마다 그 솔버를 집는 살아 있는 워커 수 — 둘 다 집는 워커는 양쪽에 센다. 솔버별
+    줄(`workers_alive`)과 같은 워커 줄을 한 번 더 셀 뿐이라 질의가 늘지 않는다."""
+    able = [row for row in living if _takes(row, solver)]
+    return {place: sum(1 for row in able if _takes_place(row, place)) for place in PLACES}
+
+
 def _place_stranded(living: list[SimulationWorker], solver: str, place: str) -> bool:
     """그 솔버를 집는 살아 있는 워커는 있는데 **그 풀 곳은 아무도 안 집나**(ADR 0020) — 작업
     상세의 대기 까닭(`_hold_of`)과 서버 화면(`workers_overview` 의 `place_gaps`)이 이 한 판정을
@@ -4937,6 +4944,7 @@ def workers_overview(db: Session) -> WorkersOut:
                 round((now - oldest[name]).total_seconds(), 1) if name in oldest else None
             ),
             workers_alive=sum(1 for row in living if _takes(row, name)),
+            workers_by_place=_by_place(living, name),
         )
         for name in names
     ]
@@ -4973,11 +4981,13 @@ def workers_overview(db: Session) -> WorkersOut:
 
 
 def solver_availability(db: Session) -> list[SolverAvailabilityOut]:
-    """솔버마다 **집을 워커가 살아 있나** — 작업을 거는 화면이 경고에 쓴다.
+    """솔버마다 **집을 워커가 살아 있나** — 작업을 거는 화면이 경고에 쓴다. 풀 곳마다의 수
+    (`workers_by_place`)도 함께 — 솔버를 집는 워커는 있어도 고른 풀 곳(이 서버 · STE)을 집는
+    워커가 없으면 작업은 대기에 남는다(ADR 0020). 거는 화면이 그것도 미리 말한다.
 
     신호를 적는 워커가 하나도 없으면(옛 워커 · 인라인 설치) 알 수 없다 — 그때는 화면이
-    경고하지 않게 `workers_alive` 를 -1 로 둔다. 「모른다」 를 「없다」 로 말하면 멀쩡한
-    설치에서 사람을 놀라게 한다.
+    경고하지 않게 `workers_alive` 와 풀 곳마다의 수를 -1 로 둔다. 「모른다」 를 「없다」 로
+    말하면 멀쩡한 설치에서 사람을 놀라게 한다.
     """
     now = _now()
     rows = list(db.scalars(select(SimulationWorker)))
@@ -4989,6 +4999,7 @@ def solver_availability(db: Session) -> list[SolverAvailabilityOut]:
             solver=name,
             workers_alive=sum(1 for row in living if _takes(row, name)) if known else -1,
             queued=counts.get((name, "queued"), 0),
+            workers_by_place=(_by_place(living, name) if known else dict.fromkeys(PLACES, -1)),
         )
         for name in SOLVERS
     ]

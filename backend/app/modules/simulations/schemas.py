@@ -879,6 +879,9 @@ class SolverQueueOut(BaseModel):
     oldest_queued_seconds: float | None = None
     workers_alive: int
     """이 솔버를 집는 살아 있는 워커 수(「전부」 를 집는 워커 포함)."""
+    workers_by_place: dict[str, int] = Field(default_factory=dict)
+    """그 가운데 풀 곳마다 집는 워커 수(`local` · `ste`, ADR 0020) — 둘 다 집는 워커는 양쪽에
+    센다. 「CalculiX 워커가 하나뿐」 알림은 STE 전용 워커를 빼고 `local` 로 센다."""
 
 
 class PlaceGapOut(BaseModel):
@@ -968,6 +971,10 @@ class SolverAvailabilityOut(BaseModel):
     solver: str
     workers_alive: int
     queued: int
+    workers_by_place: dict[str, int] = Field(default_factory=dict)
+    """풀 곳마다(`local` · `ste`) 이 솔버를 집는 살아 있는 워커 수 — 둘 다 집는 워커는 양쪽에
+    센다(ADR 0020). 작업을 거는 화면이 **고른 풀 곳을 집는 워커가 없다**고 미리 말한다.
+    `workers_alive` 처럼 서버가 모르면 값마다 -1 이다."""
 
 
 class CapabilityNote(BaseModel):

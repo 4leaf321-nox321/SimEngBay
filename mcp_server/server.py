@@ -672,7 +672,10 @@ async def recipe_schema(ctx: Context) -> Any:
     형상으로 셈한 제안값을 보낸다(`folder_preview` 의 `suggested_element_size_mm` ·
     `suggested_element_size_from`). 사람이 크기를 정해 달라고 할 때만 `mesh.element_size_mm`
     을 준다 — 그 값이 CAD 의 전역 크기를 덮는다.
-    집을 워커가 없는 솔버로 걸면 작업이 대기에서 움직이지 않는다.
+    집을 워커가 없는 솔버로 걸면 작업이 대기에서 움직이지 않는다. `solvers[].workers_by_place`
+    는 풀 곳마다(`local` · `ste`) 그 솔버를 집는 워커 수다 — 솔버의 워커는 있어도 고른 풀
+    곳이 0 이면 그 작업도 대기에 남는다(운영자가 그 풀 곳을 집는 워커를 띄워야 한다). -1 은
+    서버가 모른다는 뜻이다.
 
     `solve_places` — **어디서 풀 수 있나**(`local` 이 서버 · `ste` STE 클러스터). STE 는 **이
     사람 명의로** 물어 본 답이다: 못 고르면 `reason`(사람에게 그대로 전한다), 고를 수 있으면
@@ -1302,7 +1305,9 @@ async def server_status(ctx: Context) -> Any:
     알리라고 말한다. 시스템 관리자면 워커마다 하는 일 · 집는 풀 곳(`places` — 비면 둘 다,
     `local` 이 서버 · `ste` STE 클러스터) · 솔버별 도는 수 · Ansys 라이선스를 쥔 작업까지
     싣는다. `place_gaps` 는 그 솔버를 집는 워커는 있는데 **그 풀 곳은 아무도 안 집어** 기다리는
-    작업이다(ADR 0020) — 운영자가 그 풀 곳을 집는 워커를 띄워야 움직인다."""
+    작업이다(ADR 0020) — 운영자가 그 풀 곳을 집는 워커를 띄워야 움직인다. 솔버마다
+    `workers_by_place`(풀 곳별 집는 워커 수)도 실린다 — 기다리는 작업이 없어도 「STE 로 걸면
+    집을 워커가 없다」 를 미리 말할 수 있다."""
     solvers = await _get(ctx, "/api/simulations/solvers")
     if _failed(solvers):
         return solvers

@@ -104,9 +104,12 @@ export function WorkersCard() {
 
   const data = overview.data
   const stranded = (data?.queues ?? []).filter((one) => one.queued > 0 && one.workers_alive === 0)
+  // **이 서버에서 푸는 자리로 센다**(ADR 0020) — STE 전용 워커는 솔브 동안 STE 를 기다리기만 해서,
+  // 그 워커가 여럿이어도 이 서버 작업은 한 줄로 선다. 칸이 없는 옛 서버면 솔버 전체로 센다.
   const lonely = (data?.queues ?? []).find(
-    (one) => one.solver === 'calculix' && one.workers_alive === 1,
+    (one) => one.solver === 'calculix' && (one.workers_by_place?.local ?? one.workers_alive) === 1,
   )
+  const steOnly = lonely ? lonely.workers_alive - 1 : 0
   const placeGaps = data?.place_gaps ?? []
 
   return (
@@ -139,7 +142,10 @@ export function WorkersCard() {
 
       {lonely && (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
-          CalculiX 를 집는 워커가 1개입니다 — 여러 사람이 동시에 걸면 한 줄로 섭니다
+          {steOnly > 0
+            ? `이 서버에서 푸는 CalculiX 를 집는 워커가 1개입니다(STE 전용 워커 ${steOnly}개는 빼고 셉니다)`
+            : 'CalculiX 를 집는 워커가 1개입니다'}{' '}
+          — 여러 사람이 동시에 걸면 한 줄로 섭니다
           {lonely.queued > 0 ? `(지금 ${lonely.queued}건 대기)` : ''}. CalculiX 는 라이선스가 없어
           코어 수만큼 띄울 수 있습니다 —{' '}
           <span className="font-mono">WORKER_COUNT</span> 와 워커마다{' '}

@@ -97,6 +97,8 @@ class _Context:
     types: dict[uuid.UUID, ObjectType]
     kinds: dict[str, RelationType]
     """관계 종류 — slug 로. 선을 다시 이을 때 규칙(허용 타입 · 개수 제약 · 순환)을 본다."""
+    held: frozenset[tuple[str, uuid.UUID]] = frozenset()
+    """적용이 줄을 돌기 전에 잠근 (관계 종류 slug, 제한 쪽 끝)(`_hold_counted_ends`)."""
     ends: interfaces.Ends | None = None
     """허용 타입 판정에 쓰는 정의 — 처음 쓸 때 한 번 읽는다(줄마다 읽으면 수만 번이다)."""
     keys: dict[uuid.UUID, str | None] = field(default_factory=dict)
@@ -208,12 +210,12 @@ def run_undo(
         kinds={one.slug: one for one in db.scalars(select(RelationType))},
     )
     if apply:
-        # **이 판이 만들거나 고친 객체를 먼저, 한 id 차례로 잠근다**(`_hold_made_rows`) — 그
-        # 뒤 이 판이 이은 선의 줄을 잠근다(`_hold_made_lines`). 관계 파일 적용 · 일괄 수정 ·
-        # 병합도 객체 줄을 id 차례로 한 번에, 선의 줄을 뒤에 잡는다 — 줄마다 잡으면 그
-        # 쓰기들과 서로 기다려 교착한다. 세이브포인트 **밖에서** — 오류로 거두는 세이브포인트가
-        # 잠금까지 풀지 않게(SP ADR 0123 E9).
-        _hold_made_rows(db, entries)
+        # **개수 제약을 셀 끝과 이 판이 만들거나 고친 객체를 먼저, 한 id 차례로 잠근다**
+        # (`_hold_counted_ends`, SP ADR 0123 N4 · E9) — 그 뒤 이 판이 이은 선의 줄을
+        # 잠근다(`_hold_made_lines`). 관계 파일 적용 · 일괄 수정 · 병합도 객체 줄을 id 차례로
+        # 한 번에, 선의 줄을 뒤에 잡는다 — 줄마다 잡으면 그 쓰기들과 서로 기다려 교착한다.
+        # 세이브포인트 **밖에서** — 오류로 거두는 세이브포인트가 잠금까지 풀지 않게.
+        ctx.held = _hold_counted_ends(db, entries, ctx)
         _hold_made_lines(db, entries)
     # **적용은 세이브포인트 안에서** — 줄마다 flush 하므로, 뒤 줄이 오류면 앞 줄이 이미 DB 에
     # 있다. 워커는 결과가 무엇이든 커밋하므로 여기서 거둬야 전부 아니면 무가 된다.
@@ -268,25 +270,46 @@ def run_undo(
     return out
 
 
-def _hold_made_rows(db: Session, entries: list[BundleUndoEntry]) -> None:
-    """적용이 줄을 돌기 전에 — 이 판이 만들거나 고친 객체(객체 줄 · 별칭 줄의 객체)를 **id
-    차례로 한 번에** 잠근다(`relations.hold_ends` 의 `also` — 관계 파일 적용이 끝을 잡는 것과
-    같은 문장 · 같은 차례). `_object` · `_alias` 가 어차피 같은 잠금으로 쥘 줄이다. 그 줄들을
-    줄마다(기록의 역순) 잡으면, 앞에서 쥔 큰 id 를 든 채 작은 id 를 기다리는 동안 객체 줄을
-    id 차례로 한 번에 잡는 다른 쓰기(관계 파일 적용 · 일괄 수정 · 병합)와 서로 기다린다.
+def _hold_counted_ends(
+    db: Session, entries: list[BundleUndoEntry], ctx: _Context
+) -> frozenset[tuple[str, uuid.UUID]]:
+    """적용이 줄을 돌기 전에 — 다시 이을 선(끊었던 선 · `delete` 줄)의 개수 제약을 셀 끝을 판
+    전체에서 모아 **id 차례로 한 번에** 잠근다(`relations.hold_ends` — 관계 파일 적용의
+    `bulk._hold_file_ends` 와 같은 꼴). 잠근 (관계 종류 slug, 끝)을 돌려준다. 안 잠그고 세던
+    때는 그 틈에 화면이 같은 끝에 맺은 선과 서로 커밋 전 선을 못 보고 둘 다 넣어 「하나만」 이
+    둘이 됐다(SP ADR 0123 N4).
 
-    다시 이을 선의 개수 제약 끝(SP ADR 0123 N4 — 묶음 되돌리기 몫)은 아직 들이지 않았다.
-    들일 때는 그 끝을 **이 한 문장에** 함께 넘긴다 — 끝과 객체 줄이 한 id 차례여야 한다."""
+    **이 판이 만들거나 고친 객체(객체 줄 · 별칭 줄의 객체)의 줄도 끝과 함께 한 id 차례로**
+    잡는다(`also`) — `_object` · `_alias` 가 어차피 같은 잠금으로 쥘 줄이다. 그 줄들을 나중에
+    줄마다(기록의 역순) 잡으면, 끝을 쥔 채 그 줄을 기다리는 동안 객체 줄을 id 차례로 한 번에
+    잡는 다른 쓰기(관계 파일 적용 · 일괄 수정 · 병합)가 그 줄을 쥔 채 끝을 기다려 서로
+    기다린다(SP ADR 0123 E9). 여기서 못 본 끝(그 사이 병합이 선의 끝을 옮겼다)은 세는 자리가
+    따로 잠근다(`_hold_counted`)."""
+    chosen: dict[tuple[str, uuid.UUID], RelationType] = {}
+    for entry in entries:
+        if entry.table_name != "object_relations" or entry.action != "delete":
+            continue
+        kind = ctx.kinds.get(str(entry.before.get("relation") or ""))
+        if kind is None:
+            continue
+        try:
+            src = uuid.UUID(str(entry.before.get("src")))
+            dst = uuid.UUID(str(entry.before.get("dst")))
+        except (TypeError, ValueError):
+            continue  # 끝을 못 읽는 줄 — 다시 잇지 못한다(`_missing_end`)
+        for end in rel.limited_ends(kind, src, dst):
+            chosen.setdefault((kind.slug, end), kind)
     rows = {
         entry.target_id
         for entry in entries
         if entry.table_name in ("objects", "object_aliases")
     }
-    rel.hold_ends(db, (), also=rows)
+    rel.hold_ends(db, [(kind, end) for (_slug, end), kind in chosen.items()], also=rows)
+    return frozenset(chosen)
 
 
 def _hold_made_lines(db: Session, entries: list[BundleUndoEntry]) -> None:
-    """이 판이 이었거나 고친 선의 줄(두 표)을 id 차례로 잠근다 — 객체 줄(`_hold_made_rows`)
+    """이 판이 이었거나 고친 선의 줄(두 표)을 id 차례로 잠근다 — 객체 줄(`_hold_counted_ends`)
     뒤에. 줄마다 잡으면 그 사이 화면의 관계 수정이 껴, 다른 줄이 본 판정과 그 선의 줄이
     어긋난다(SP ADR 0123 E9)."""
     made: dict[str, set[uuid.UUID]] = {"object_relations": set(), "object_links": set()}
@@ -301,6 +324,20 @@ def _hold_made_lines(db: Session, entries: list[BundleUndoEntry]) -> None:
                 .order_by(model.id)
                 .with_for_update(**_ROW_LOCK)
             ).all()
+
+
+def _hold_counted(
+    db: Session, ctx: _Context, kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID
+) -> None:
+    """다시 잇는 줄이 셀 끝 가운데 줄을 돌기 전에 못 잠근 것을 잠근다(`_hold_counted_ends` —
+    그 사이 병합이 선의 끝을 옮겼다). 드물다."""
+    missing = [
+        end
+        for end in rel.limited_ends(kind, src_id, dst_id)
+        if (kind.slug, end) not in ctx.held
+    ]
+    if missing:
+        rel.hold_ends(db, [(kind, end) for end in missing])
 
 
 def _get[Row: (ObjectInstance, ObjectRelation, ObjectLink)](
@@ -717,6 +754,10 @@ def _relation(
                 label=entry.label,
                 message="같은 선이 이미 이어져 있습니다",
             )
+        kind = ctx.kinds.get(slug)
+        if apply and kind is not None:
+            # 셀 끝은 줄을 돌기 전에 잠갔다 — 그때 못 본 끝만 여기서(`_hold_counted`).
+            _hold_counted(db, ctx, kind, src_id, dst_id)
         refused = _edge_refusal(db, user, src_id, slug, ctx) or _relink_refusal(
             db, ctx, slug, src_id, dst_id, cut, period=(valid_from, valid_to)
         )

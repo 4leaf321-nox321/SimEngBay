@@ -38,6 +38,7 @@ from app.modules.objects import keys as key_history
 from app.modules.objects.models import ObjectInstance
 from app.modules.objects.services import (
     audit_state,
+    leftover_properties,
     normalize_key,
     properties_of,
     require_key_free,
@@ -761,6 +762,10 @@ def restore(
         {k: v for k, v in wanted.properties.items() if k in known},
         from_ref=_retyped_from_ref(db, object_type, entry.id),
     )
+    # 지금 정의에 없는 저장값(지운 속성의 값)은 **지금 값 그대로** — 되돌리기는 지금 정의의
+    # 칸만 그때 값으로 바꾼다. 걷어 내면 같은 키로 정의를 되살려도 이 객체의 값만 안
+    # 돌아온다(고치기와 같다, `patched_properties`, SP ADR 0123 G1).
+    properties.update(leftover_properties(defs, row.properties))
     require_refs_exist(db, defs, properties, row.properties or {}, user=user)
     require_unique_properties(
         db,

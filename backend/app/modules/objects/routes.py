@@ -204,10 +204,12 @@ from app.modules.objects.services import (
     cursor_rows,
     normalize_key,
     page_rows,
+    patched_properties,
     properties_of,
     require_key_free,
     require_refs_exist,
     require_unique_properties,
+    require_year_order,
 )
 from app.modules.ontology import datascope, managed, rename
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
@@ -916,7 +918,12 @@ def summary(
         le=summary_service.MAX_BUCKET_PAGE,
         description="막대를 몇 개까지(쪽) — 기본 30, 쪽으로 넘길 때 500 까지",
     ),
-    offset: int = Query(default=0, ge=0, description="몇 번째 막대부터(0 부터)"),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        le=summary_service.MAX_OFFSET,
+        description="몇 번째 막대부터(0 부터)",
+    ),
     split_limit: int = Query(
         default=summary_service.MAX_SPLITS,
         ge=1,
@@ -927,7 +934,12 @@ def summary(
             "없는 값은 막대마다 「그 밖에」(`other_part`)로 묶인다(ADR 0079)"
         ),
     ),
-    split_offset: int = Query(default=0, ge=0, description="몇 번째 세부 기준 값부터(0 부터)"),
+    split_offset: int = Query(
+        default=0,
+        ge=0,
+        le=summary_service.MAX_OFFSET,
+        description="몇 번째 세부 기준 값부터(0 부터)",
+    ),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),
@@ -1405,7 +1417,7 @@ def summary_export(
     limit: int = Query(
         default=summary_service.MAX_BUCKETS, ge=1, le=summary_service.MAX_BUCKET_PAGE
     ),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=summary_service.MAX_OFFSET),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),
@@ -3413,6 +3425,7 @@ def create_object(
     )
     key = normalize_key(object_type, payload.key)
     require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
+    require_year_order(payload.valid_from_year, payload.valid_to_year)
 
     defs = properties_of(db, object_type.id)
     properties = validate_properties(defs, payload.properties, apply_defaults=True)
@@ -3490,15 +3503,22 @@ def update_object(
         row.description = payload.description
     if payload.status is not None:
         row.status = require_choice(payload.status, OBJECT_STATUSES, what="상태")
-    if payload.valid_from_year is not None:
+    # 연도는 **보낸 칸이면 null 도 쓴다**(그쪽 끝이 열린다 — 시작은 처음부터, 끝은 지금도
+    # 유효). 안 보낸 칸은 그대로다. `None` 이면 건너뛰던 때는 「안 보냄」 과 「비움」 이 같아,
+    # 정한 끝 연도를 다시 비울 길이 없었다(200 인데 그대로, SP ADR 0123 G12).
+    sent = payload.model_fields_set
+    if "valid_from_year" in sent:
         row.valid_from_year = payload.valid_from_year
-    if payload.valid_to_year is not None:
+    if "valid_to_year" in sent:
         row.valid_to_year = payload.valid_to_year
+    if {"valid_from_year", "valid_to_year"} & sent:
+        require_year_order(row.valid_from_year, row.valid_to_year)
 
     if payload.properties is not None:
         defs = properties_of(db, object_type.id)
-        merged = merge_properties(row.properties or {}, payload.properties)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다
+        # (SP ADR 0123 G1).
+        cleaned = patched_properties(defs, row.properties, payload.properties)
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,

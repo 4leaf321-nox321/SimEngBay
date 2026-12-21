@@ -1200,3 +1200,59 @@ def test_주제를_못_보게_된_작성자는_후보도_저장도_막히고_아
         row.title,
         row.content,
     )
+
+
+def test_주제_이름_의견에_U_FFFE_가_섞여도_pptx_가_끝나고_그_글자만_공백으로_적는다(
+    client: TestClient, admin: Signed, member: Signed, world: dict[str, Any]
+) -> None:
+    """글 상자 · 표 칸은 C0 제어 문자(세로 탭 `\\x0b`)를 「_x000B_」 로 바꿔 적지만, U+FFFE ·
+    U+FFFF · 홀로 선 대리 문자에서는 python-pptx 가 ValueError 를 내 장표의 pptx 전체가
+    500 이었다(SP ADR 0123 F6). 입력은 NUL 만 거절하므로 그대로 저장되고, pptx 에 적을 때만
+    공백으로 바꾼다."""
+    import io
+
+    from pptx import Presentation
+
+    subject = _make_object(client, admin, world["model"], label="S\ufffe9")
+    slide = _slide(client, member, _made_template(client, admin, world), subject["id"])
+    patched = client.patch(
+        f"/api/slides/{slide['id']}",
+        json={"texts": {"opinion": "대책\ufffe확인\x0b재검토"}},
+        headers=member.headers,
+    )
+    assert patched.status_code == 200, patched.text
+    got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    [page] = Presentation(io.BytesIO(got.content)).slides
+    words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
+    assert "주제: S 9 ·" in words
+    tables = [shape.table for shape in page.shapes if shape.has_table]
+    assert tables[-1].cell(1, 0).text.startswith("대책 확인")
+    # 화면 · API 의 값은 그대로다 — 바꾸는 것은 pptx 에 적는 글자뿐이다.
+    assert slide["subject"]["label"] == "S\ufffe9"
+
+
+def test_장표_제목의_제어_문자는_pptx_파일_이름에_싣지_않는다(
+    client: TestClient, admin: Signed, member: Signed, world: dict[str, Any]
+) -> None:
+    """제목(기본값은 「<주제 이름> <틀 이름>」)의 세로 탭 `\\x0b` 이 `Content-Disposition`
+    에 그대로 실렸다 — 운영의 uvicorn(h11)은 제어 문자가 든 헤더 값을 거절해 받기가 500
+    이었다(SP ADR 0123 F6). 파일 이름에서는 `_` 로 바꾼다."""
+    import re
+    from urllib.parse import unquote
+
+    made = client.post(
+        "/api/slides",
+        json={
+            "template_id": _made_template(client, admin, world)["id"],
+            "subject_id": world["models"]["A"]["id"],
+            "title": "주간\x0b보고\x01",
+        },
+        headers=member.headers,
+    )
+    assert made.status_code == 201, made.text
+    got = client.get(f"/api/slides/{made.json()['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    header = got.headers["content-disposition"]
+    assert not re.search(r"[\x00-\x1f\x7f]", header), header
+    assert unquote(header.split("filename*=UTF-8''", 1)[1]).startswith("주간_보고_")

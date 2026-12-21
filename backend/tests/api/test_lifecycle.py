@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.modules.objects.models import ObjectInstance
+from app.modules.objects.models import ObjectInstance, ObjectLink
+from app.modules.workspaces.models import Workspace
 from tests.api.conftest import Signed
 from tests.api.test_ontology import (
     _link,
@@ -307,3 +308,141 @@ def test_합칠_때도_관계_종류의_규칙을_지킨다(client: TestClient, 
     assert result["relations_moved"] == 0 and result["relations_dropped"] == 1
     profile = client.get(f"/api/objects/{part}/{bolt['id']}", headers=admin.headers).json()
     assert [one["object_label"] for one in profile["related"]] == ["ACME"]
+
+
+# --- 병합이 원 표와 이은 선을 옮길 때(SP ADR 0123 N4) -----------------------------------
+
+
+def _dept_link(
+    client: TestClient, admin: Signed, db: Session, cardinality: str, *, from_dept: bool
+) -> dict[str, Any]:
+    """부품과 부서(원 표)를 잇는 관계 — 진 쪽 「옛 볼트」 가 대상 부서와 이어져 있다.
+
+    `from_dept` 면 부서 → 부품이다. 화면은 부품에서 부서로만 잇지만, 타입을 원 표로 승격하면
+    (`ontology/promotion.py`) 그 타입에서 나가던 선이 이렇게 남는다 — 그 모양으로 직접
+    넣는다."""
+    dept = _make_type(
+        client, admin, "dept", label="부서", kind_class="system", system_source="workspace"
+    )
+    part = _make_type(client, admin, label="부품", key_policy="optional")
+    src_types, dst_types = ([dept], [part]) if from_dept else ([part], [dept])
+    kind = _make_relation(
+        client,
+        admin,
+        "headed",
+        label="대표 부품",
+        cardinality=cardinality,
+        src_type_slugs=src_types,
+        dst_type_slugs=dst_types,
+    )
+    loser = _make_object(client, admin, part, label="옛 볼트")
+    target = _make_object(client, admin, part, label="볼트")
+    place = Workspace(slug=f"team-{uuid.uuid4().hex[:8]}", name="대상 부서")
+    db.add(place)
+    db.commit()
+    if from_dept:
+        db.add(
+            ObjectLink(
+                src_type=dept,
+                src_id=place.id,
+                dst_type=part,
+                dst_id=uuid.UUID(loser["id"]),
+                relation=kind,
+            )
+        )
+        db.commit()
+    else:
+        made = _link(client, admin, part, loser["id"], kind, str(place.id))
+        assert made.status_code == 201, made.text
+    return {
+        "part": part,
+        "kind": kind,
+        "loser": loser,
+        "target": target,
+        "place": str(place.id),
+    }
+
+
+def _dept_links(db: Session, kind: str) -> list[tuple[str, str]]:
+    """그 관계의 원 표 선마다 (출발, 도착)."""
+    found = [
+        (str(src), str(dst))
+        for src, dst in db.execute(
+            select(ObjectLink.src_id, ObjectLink.dst_id).where(ObjectLink.relation == kind)
+        )
+    ]
+    db.rollback()
+    return sorted(found)
+
+
+def _merge(client: TestClient, admin: Signed, w: dict[str, Any]) -> dict[str, Any]:
+    merged = client.post(
+        f"/api/objects/{w['part']}/{w['loser']['id']}/merge",
+        json={"into": w["target"]["id"]},
+        headers=admin.headers,
+    )
+    assert merged.status_code == 200, merged.text
+    return dict(merged.json())
+
+
+@pytest.mark.parametrize(
+    ("cardinality", "from_dept"),
+    [
+        # 부서 쪽이 하나만인 종류 — 옮기는 선 자신이 부서 끝에서 세어져 버려졌다.
+        ("one_to_many", False),
+        ("one_to_one", False),
+        ("many_to_one", True),
+        ("one_to_one", True),
+        # 부서 쪽이 여럿이어도 되는 종류 — 예전에도 옮겼다.
+        ("many_to_one", False),
+        ("many_to_many", False),
+        ("one_to_many", True),
+    ],
+)
+def test_병합은_원_표와_이은_선을_그_선_자신을_세지_않고_옮긴다(
+    client: TestClient, admin: Signed, db: Session, cardinality: str, from_dept: bool
+) -> None:
+    """진 쪽이 부서와 이어져 있으면 그 선을 이긴 쪽으로 옮긴다. 예전에는 개수 검사가 아직 진
+    쪽에 걸린 그 선 자신을 부서 끝에서 세어(원 표 선에는 `skip` 이 없었다) 부서 쪽이 하나만인
+    종류(부품 → 부서 `one_to_many` · `one_to_one`, 부서 → 부품 `many_to_one` · `one_to_one`)의
+    선을 다른 선이 없는데도 버렸다 — moved 0 · dropped 1. 병합은 되돌릴 수 없어 그 선은 조용히
+    사라졌다."""
+    w = _dept_link(client, admin, db, cardinality, from_dept=from_dept)
+
+    body = _merge(client, admin, w)
+
+    assert (body["relations_moved"], body["relations_dropped"]) == (1, 0), body
+    wanted = (w["place"], w["target"]["id"]) if from_dept else (w["target"]["id"], w["place"])
+    assert _dept_links(db, w["kind"]) == [wanted]
+
+
+def test_병합은_이긴_쪽이_같은_부서와_이미_이어져_있으면_원_표_선을_버린다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """같은 선이 이긴 쪽에 이미 있으면 옮기지 않고 버린다 — 두 겹으로 남기면 복제다."""
+    w = _dept_link(client, admin, db, "many_to_one", from_dept=False)
+    again = _link(client, admin, w["part"], w["target"]["id"], w["kind"], w["place"])
+    assert again.status_code == 201, again.text
+
+    body = _merge(client, admin, w)
+
+    assert (body["relations_moved"], body["relations_dropped"]) == (0, 1), body
+    assert _dept_links(db, w["kind"]) == [(w["target"]["id"], w["place"])]
+
+
+def test_병합은_원_표_선을_옮겨_이긴_쪽이_하나만을_어기면_버린다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """옮기는 선 자신만 빼고 센다 — 이긴 쪽이 이미 다른 부서의 대표 부품이면(`one_to_one`)
+    옮기면 이긴 쪽에 둘이 되므로 여전히 버린다."""
+    w = _dept_link(client, admin, db, "one_to_one", from_dept=False)
+    elsewhere = Workspace(slug=f"team-{uuid.uuid4().hex[:8]}", name="다른 부서")
+    db.add(elsewhere)
+    db.commit()
+    taken = _link(client, admin, w["part"], w["target"]["id"], w["kind"], str(elsewhere.id))
+    assert taken.status_code == 201, taken.text
+
+    body = _merge(client, admin, w)
+
+    assert (body["relations_moved"], body["relations_dropped"]) == (0, 1), body
+    assert _dept_links(db, w["kind"]) == [(w["target"]["id"], str(elsewhere.id))]

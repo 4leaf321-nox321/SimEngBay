@@ -7,6 +7,7 @@
  * - 홈 위젯이 싣는 `year=all` 을 읽는다 — 위젯은 연도 없이 센다.
  * - 「뷰로 저장」 이 통계의 기간 단위까지 담는다.
  * - 파일 열은 쪽마다 실려 온 칸을 그린다 — 사진은 미리보기(원본이 아니다), 그 밖은 이름.
+ * - 끝이 열린 막대(9999년의 마지막 기간)는 시작 조건 하나로 건다.
  *
  * 무거운 이웃(조건 줄 · 트리 · 통계 · 뷰 고르개)은 가짜로 두고 **넘기는 것**만 본다.
  */
@@ -50,6 +51,12 @@ vi.mock('@/modules/objects/ViewPicker', () => ({
 vi.mock('@/modules/objects/SummaryPanel', () => ({
   SummaryPanel: (props: {
     onGrain?: (grain: string | null) => void
+    onPick?: (
+      field: string,
+      key: string | null,
+      range?: { gte: string; lt?: string | null } | null,
+      drill?: null,
+    ) => void
     homeWorkspace?: string | null
     query: unknown
     settings: unknown
@@ -57,13 +64,24 @@ vi.mock('@/modules/objects/SummaryPanel', () => ({
     const { onGrain } = props
     useEffect(() => onGrain?.('month'), [onGrain])
     return (
-      <pre data-testid="summary-panel">
-        {JSON.stringify({
-          home: props.homeWorkspace,
-          query: props.query,
-          settings: props.settings,
-        })}
-      </pre>
+      <>
+        <pre data-testid="summary-panel">
+          {JSON.stringify({
+            home: props.homeWorkspace,
+            query: props.query,
+            settings: props.settings,
+          })}
+        </pre>
+        {/* 9999년의 마지막 기간(「종료 없음」 9999-12-31)의 막대 — 범위의 끝이 열렸다. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onPick?.('properties.made', '9999-12-01', { gte: '9999-12-01', lt: null }, null)
+          }
+        >
+          끝이 열린 막대
+        </button>
+      </>
     )
   },
 }))
@@ -237,6 +255,18 @@ describe('타입 목록', () => {
         year: new Date().getFullYear(),
       }),
     )
+  })
+
+  it('끝이 열린 막대(9999년의 마지막 기간)를 누르면 시작 조건 하나로 거른다', async () => {
+    // 다음 기간이 없어 `lt` 가 null 이다 — 끝 조건을 빈 값으로 세우지 않는다(2026-12-19 점검 F1).
+    await open('/o/part?group=1&group_by=properties.made')
+    await userEvent.click(await screen.findByRole('button', { name: '끝이 열린 막대' }))
+    await waitFor(() =>
+      expect(objectApi.list.mock.calls.at(-1)?.[1]).toMatchObject({
+        conditions: [{ field: 'made', op: 'gte', value: '9999-12-01' }],
+      }),
+    )
+    expect(objectApi.list.mock.calls.at(-1)?.[1]?.conditions).toHaveLength(1)
   })
 
   it('group=1 이면 주소의 통계 설정으로 펼쳐 연다 — 모르는 값은 기본으로', async () => {

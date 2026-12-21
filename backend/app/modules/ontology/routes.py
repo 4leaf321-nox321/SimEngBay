@@ -3251,8 +3251,11 @@ def _property_deletion(
         )
     count = _objects_with_value(db, [owner.id], row.key)
     if count:
+        # 남은 값은 그 객체를 수정해도 막지 않고 그대로 남는다(`patched_properties`, SP ADR
+        # 0123 G1) — 예전에는 그 객체의 어느 칸을 고쳐도 「정의되지 않은 속성」 으로 거절됐다.
         found.keeps.append(
-            f"저장값 {count}개 — 화면에서는 안 보이고, 같은 키로 정의를 되살리면 돌아옵니다"
+            f"저장값 {count}개 — 화면에서는 안 보이고 객체를 수정해도 그대로 남습니다. "
+            "같은 키로 정의를 되살리면 돌아옵니다"
         )
 
     # **딸려 깨지는 것을 말한다** — 저장된 뷰 · 홈 위젯 · 지표는 흉내 내어(`retype.breaking`),

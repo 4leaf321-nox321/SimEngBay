@@ -527,7 +527,7 @@ where=["joint-force:크랭크 핀<=50"]`. 정해지지 않아 비운 점은 그 
 | **못 찾은 이름을 별칭으로** — 「이걸로는 왜 안 찾혀?」 | `alias_candidates` → 사람 확인 → `alias_candidate_apply(action="attach", object_id=, apply=true)` | `suggestions` 는 짐작 — **어느 객체인지 사람이 정한다.** 아닌 말은 `ignore` |
 | **판단을 기다리는 일 한꺼번에** — 「검토할 것 뭐 있어?」 「확실한 것은 추천대로 해」 | `review_list` → 사람 확인 → `review_decide(..., apply=false)` → 사람 확인 → 같은 인자에 `apply=true, fingerprint=` | 별칭 후보 · 검수 대기 별칭 · 병합 후보 · 지워진 것을 가리키는 칸 · 낡은 파생물을 한 곳에서. **추천대로 모두(`recommended=True`)는 사람이 그러라고 했을 때만.** 병합은 복원이 없다 |
 | 객체 하나 만들기 | `object_create` | 정의에 없는 속성 키는 거절된다 |
-| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 |
+| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 — 유효 연도를 비우려면 `clear=["valid_to_year"]` |
 | **사진 · 파일 붙이기** | `attachment_upload_prepare` → 셸에서 `curl` | **파일을 읽거나 base64 로 옮기지 않는다** — 바이트는 셸이 직접 올린다. 셸이 없으면 사람에게 화면에서 |
 | 잘못 붙인 첨부 떼기 | `attachment_remove(attachment_id)` | 사람이 떼라고 한 것만 |
 | 객체 지우기(하나 · 여럿) | `objects_delete(apply=false)` → 사람 확인 → `apply=true` | 가리키는 것이 있으면 그 줄은 거절(`block`). `detach` 는 사람이 고른 뒤에만. 그만 쓰는 것이면 `status="deprecated"` |
@@ -1321,6 +1321,7 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
 - 「그 칸이 뭔데」 는 `buckets[].key` 를 조건 값으로 `objects_list` — 기준이 `properties.<키>`
   면 field `<키>`, 다른 타입의 칸이면 그 주소, key 가 null 이면 `empty`. **날짜 칸은 `range` 로** —
   `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).
+  `range.lt` 가 null 이면 끝이 열린 기간(9999년의 마지막 기간)이라 `gte` 하나만 건다.
 - **세부 기준 값은 기본 12개**(큰 것부터) — 더 보려면 `split_limit`(200 까지) · `split_offset` 으로
   넘긴다(`split_offset + len(splits) < split_total` 면 다음 쪽). 이 쪽에 없는 값은 칸마다 `other_part`
   (「그 밖에 N종류」)로 묶여 `parts` 와 합이 칸의 `count` 다 — 「그 밖에」 를 빼고 옮기지 않는다.
@@ -1354,7 +1355,12 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   **누가 만드나:** 기록 타입(`usage=log`)은 그 부서의 **구성원**이면 넣고, 넣은 사람과 부서
   관리자가 고친다. 축 타입(모델 · 부품 …)은 그 부서의 관리자만. 거절되면 그 말을 사람에게 전한다.
 - `object_update(type_slug, object_id, properties=)` — **보낸 키만** 병합한다.
-  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다.
+  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다. 유효 연도(`valid_from_year` · `valid_to_year`)는
+  인자의 `null` 이 「안 보냄」 이라, 비우려면 `clear=["valid_to_year"]` 처럼 이름을 적는다(단종을
+  취소해 「지금도 유효」 로). `aliases=` 를 다른 칸과 함께 주면 다른 칸을
+  저장한 **뒤에** 별칭을 저장한다 — 다른 칸이 거절되면 별칭도 안 바뀐다. 다른 칸은 저장됐는데
+  별칭만 거절되면 답의 `error` 곁에 `saved`(이미 저장된 객체)가 온다 — 「다른 칸은 저장됐고 별칭만
+  거절됐다」 고 전하고 별칭만 다시 보낸다.
 - 참조 속성(`data_type: object_ref`)에는 상대 객체의 **id** 를 넣는다. id 를 모르면
   `objects_list` 로 먼저 찾는다 — 찾기는 별칭에도 걸린다. 상대는 **그 칸의 대상 타입**이어야
   한다(`ref_type_slug` — 인터페이스면 그것을 구현한 타입). 아니면 `[OBJECTS-0094]` 로 거절된다 —
@@ -2231,6 +2237,16 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 - `overlap` — 한 기록이 여러 셀에 든다(여러 값 기준 · 여럿과 이어진 걸음). 셀의 합이 기록
   수보다 크다.
 - `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.
+- `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을
+  9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년
+  뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).
+- 추이의 `trimmed` — 기간이 상한(1만 기간 — 일 단위 약 27년, 주 단위 약 192년)을 넘어 **최근 쪽만**
+  그렸다(`truncated` 도 true). 자를 때는 마지막 기록 뒤의 빈 기간부터 자르므로 요청한 끝이 멀다고 기록이
+  빠지지는 않는다. `shown_from` 이 그린 첫 기간, `dropped_count` 가 그 앞의 기록 수, `earliest` 가 그
+  가운데 가장 이른 기간이다. 「○○부터만 그렸다 — 그 앞 기록 N건」 으로 옮기고, `earliest` 가 1970-01-01 ·
+  1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은 값일 수 있다고 함께 말한다. 앞 기간은
+  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의
+  `earlier_excluded` 로 온다.
 - `denominator.missing` — 분모가 없거나 0 이라 비율이 빈 셀 수. 분모의 기간이 아직 안 들어온
   것일 수 있다.
 - 「그 수가 뭔데」 — 셀의 `drill.params` 를 `objects_list(type_slug=drill.type_slug, conditions=)`

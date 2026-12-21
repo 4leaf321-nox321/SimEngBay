@@ -625,7 +625,11 @@ def merge_into(
             continue
         if kind is not None:
             try:
-                rel.require_cardinality(db, kind, src_id, dst_id)
+                # **옮기는 그 선 자신은 빼고 센다**(`skip_link` — 위 관계의 `skip` 과
+                # 같다). 아직 진 쪽에 걸려 있어, 안 빼면 바뀌지 않는 원 표 끝에서 그 선
+                # 자신이 세어져 부서 쪽이 하나만인 종류의 선을 다른 선이 없는데도
+                # 버렸다(SP ADR 0123 N4).
+                rel.require_cardinality(db, kind, src_id, dst_id, skip_link=link.id)
             except AppError:
                 db.delete(link)
                 dropped_edges += 1

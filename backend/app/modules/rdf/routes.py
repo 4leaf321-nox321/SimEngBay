@@ -44,15 +44,27 @@ def _names(request: Request) -> export.Names:
     return export.Names(str(request.base_url))
 
 
-def _require_size(db: Session, types: list[str] | None, user: User) -> None:
-    """그래프를 **세우기 전에** 크기를 본다 — 세운 뒤에 거절하면 이미 메모리를 다 쓴 뒤다."""
+#: 범위를 좁히라는 말 — **길마다 인자 이름이 다르다.** 내려받기(`GET /data` · `/inferred`)는
+#: 주소의 `type`(여러 번), 질의(`POST /query`)는 몸통의 `types` 다. 예전에는 둘 다 `types` 로
+#: 안내해, 내려받기에서 안내대로 `?types=` 를 붙이면 모르는 인자라 조용히 버려지고 같은 409 를
+#: 되풀이해 받았다(SP ADR 0123 F12).
+_NARROW_DOWNLOAD = (
+    "주소에 `?type=<타입>` 을 추가해 범위를 좁히세요(여러 타입이면 `type` 을 여러 번 — "
+    "`?type=a&type=b`)"
+)
+_NARROW_QUERY = "`types` 로 범위를 좁히세요"
+
+
+def _require_size(db: Session, types: list[str] | None, user: User, *, narrow: str) -> None:
+    """그래프를 **세우기 전에** 크기를 본다 — 세운 뒤에 거절하면 이미 메모리를 다 쓴 뒤다.
+    `narrow` 는 그 길에서 범위를 좁히는 말이다(`_NARROW_DOWNLOAD` · `_NARROW_QUERY`) — 기본값이
+    없어 새 길도 제 안내를 정해야 한다."""
     count = export.size_of(db, types, user=user)
     if count > export.MAX_OBJECTS:
         raise Conflict(
             code("RDF", 5),
             f"그래프로 올리기에는 큽니다(객체 {count:,}건, 상한 {export.MAX_OBJECTS:,}). "
-            "`types` 로 범위를 좁히세요 — 한 타입 안의 세기 · 거르기는 목록 · 통계가 "
-            "빠릅니다.",
+            f"{narrow} — 한 타입 안의 세기 · 거르기는 목록 · 통계가 빠릅니다.",
             details={"objects": count, "limit": export.MAX_OBJECTS},
         )
 
@@ -91,7 +103,7 @@ def data(
     db: Session = Depends(get_db),
 ) -> Response:
     """데이터(객체 · 값 · 관계) → RDF. 정의는 `/schema` 와 합쳐 쓴다. **목록과 같은 것만**."""
-    _require_size(db, type, user)
+    _require_size(db, type, user, narrow=_NARROW_DOWNLOAD)
     return _respond(
         export.data_graph(db, _names(request), type, user=user), _fmt(format), "data"
     )
@@ -388,7 +400,7 @@ def query(
                 )
 
     try:
-        _require_size(db, types, user)
+        _require_size(db, types, user, narrow=_NARROW_QUERY)
     except Conflict as refused:
         # 끊긴 질문으로 남긴다 — 트리플 스토어가 정말 필요한지를 실제 물음으로 가른다
         # (ADR 0031).
@@ -697,7 +709,7 @@ def inferred(
     플랫폼 안에서 돌리므로 별도 추론 서버가 없어도 「추론하면 무엇이 더 나오나」 를 본다.
     규모가 커지면 `/schema` + `/data` 를 트리플 스토어에 넣고 거기서 돌린다."""
     names = _names(request)
-    _require_size(db, type, user)
+    _require_size(db, type, user, narrow=_NARROW_DOWNLOAD)
     graph = export.inferred(
         export.schema_graph(db, names), export.data_graph(db, names, type, user=user)
     )

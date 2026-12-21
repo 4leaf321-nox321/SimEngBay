@@ -677,7 +677,9 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   사이 · 시험 셋(`mcp_server/tests/test_ontology_sp.py`, `backend/tests/api/test_mcp_ontology*.py`)을 다시 만든다.
   생성기는 끝에서 그 생성물에 ruff(`check --fix` · `format`)를 스스로 돌린다 — `backend/.venv/bin/ruff`, 없으면 PATH 의
   `ruff`(둘 다 없으면 돌릴 명령을 말하고 멈춘다). 그래야 CI 의 ruff 를 지나고 다시 만들어도 바이트까지 같다.
-  SP 판을 바꿀 때는 백엔드도 같은 판이어야 한다. 겹치는 이름은 SimEngBay 것이 이긴다 — SP 의 데이터 작업은
+  SP 판을 바꿀 때는 백엔드도 같은 판이어야 한다. 그 판 뒤의 SP 고침 가운데 백엔드도 받은 것은 생성기의
+  「SP 판 뒤의 고침」 바꿔 쓰기로 싣는다(SP ADR 0123 B6 · G12 — `object_update` 의 `clear` · 별칭, 시험은
+  `mcp_server/tests/test_ontology_after_sp.py`). 겹치는 이름은 SimEngBay 것이 이긴다 — SP 의 데이터 작업은
   `task_*`, SP 의 서버 상태는 `platform_status`. 위험 도구는 둘을 합쳐 게이트웨이에 요청하고(요청서 7절), MCP 로
   시스템 관리자만 쓰게 좁히는 것(`_admin_only`)은 온톨로지 쪽만이다.
 - **워커는 15초마다 신호를 적는다**(`simulation_workers`). 집는 솔버 · 집는 풀 곳 · 깔린 도구는 **워커가

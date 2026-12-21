@@ -1108,8 +1108,7 @@ def _fill_refs(
     넣었다. `apply` 가 거짓이면 찾기만 한다(미리 보기). 사람이 고쳐 둔 칸은 비켜 간다(적재의
     규칙)."""
     from app.modules.objects import humanedits
-    from app.modules.objects.services import audit_state
-    from app.modules.ontology.services import merge_properties, validate_properties
+    from app.modules.objects.services import audit_state, patched_properties
 
     if not items:
         return 0, []
@@ -1140,9 +1139,10 @@ def _fill_refs(
             continue
         before = audit_state(target)
         try:
-            target.properties = validate_properties(
-                defs, merge_properties(target.properties or {}, {field_key: value})
-            )
+            # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다 — 저장값
+            # 전체를 검사하던 때는 그 거절을 「못 찾음」 으로 세어 참조 대기가 끝내 오류로
+            # 올라갔다(SP ADR 0123 G1).
+            target.properties = patched_properties(defs, target.properties, {field_key: value})
         except AppError:
             missing.append(index)
             continue

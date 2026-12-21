@@ -10205,6 +10205,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "description": "몇 번째 막대부터(0 부터)",
               "default": 0,
@@ -10232,6 +10233,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "description": "몇 번째 세부 기준 값부터(0 부터)",
               "default": 0,
@@ -11107,6 +11109,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "default": 0,
               "title": "Offset"
@@ -28570,6 +28573,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -32868,6 +32888,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -33450,6 +33487,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -34046,6 +34100,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "cumulative": {
             "type": "boolean",
@@ -34874,6 +34945,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -37495,6 +37583,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -38075,6 +38180,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -42454,6 +42576,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -44253,6 +44392,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -46508,6 +46664,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -47793,6 +47966,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -53275,6 +53465,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -54844,6 +55051,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -56631,6 +56855,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -57432,6 +57673,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -63799,6 +64057,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "split": {
             "anyOf": [
               {
@@ -63825,6 +64100,16 @@
             "type": "boolean",
             "title": "Composition",
             "default": false
+          },
+          "trimmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeriesTrimOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -63850,6 +64135,53 @@
           "lines_truncated"
         ],
         "title": "SeriesOut"
+      },
+      "SeriesTrimOut": {
+        "properties": {
+          "max_periods": {
+            "type": "integer",
+            "title": "Max Periods"
+          },
+          "periods_total": {
+            "type": "integer",
+            "title": "Periods Total"
+          },
+          "shown_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Shown From"
+          },
+          "earliest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliest"
+          },
+          "dropped_cells": {
+            "type": "integer",
+            "title": "Dropped Cells"
+          },
+          "dropped_count": {
+            "type": "integer",
+            "title": "Dropped Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_periods",
+          "periods_total",
+          "shown_from",
+          "dropped_cells",
+          "dropped_count"
+        ],
+        "title": "SeriesTrimOut",
+        "description": "기간이 상한(`max_periods`)을 넘어 **최근 쪽만** 그렸다 — 그때 머리의 `truncated` 도\n참이다.\n\n빈 기간을 0 으로 채운 기간 목록은 상한까지만 편다. 예전에는 가장 이른 셀부터 펴다\n상한에서 멈춰, 날짜를 모를 때 적는 1970-01-01 접수일 하나로 일 단위 추이가 1970 ~\n1997년만 그리고 최근 자료를 말없이 버렸다(2026-12-19 점검). 자를 때는 **끝의 빈 기간**(범위\n안의 마지막 기록 뒤)부터 자르고 — 요청한 끝이 기록보다 훨씬 뒤여도 기록을 버리지 않는다 —\n그래도 넘으면 범위(`period_from`)를 안 주었을 때는 최근 쪽 상한 안의 **첫 기록부터**(줄은\n첫 기록부터다), 주었을 때는 그 범위의 최근 쪽 상한만큼 그린다. 수는 읽은 셀에서 센다."
       },
       "ServerStatusOut": {
         "properties": {
@@ -65508,6 +65840,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -66106,6 +66455,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -68343,6 +68709,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "dims": {
             "items": {
@@ -71319,14 +71702,20 @@
             "title": "Gte"
           },
           "lt": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Lt"
           }
         },
         "type": "object",
         "required": [
-          "gte",
-          "lt"
+          "gte"
         ],
         "title": "RangeOut",
         "description": "날짜 칸의 범위 조건 — `f.<칸>.gte` · `f.<칸>.lt` 로 그대로 쓴다."

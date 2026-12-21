@@ -1119,8 +1119,11 @@ export interface Bucket {
   count: number
   value: number | null
   parts: Part[]
-  /** 날짜 축이면 이 칸의 범위 — 막대를 누르면 `gte` · `lt` 두 조건이 된다(`eq` 는 0건). */
-  range?: { gte: string; lt: string } | null
+  /**
+   * 날짜 축이면 이 칸의 범위 — 막대를 누르면 `gte` · `lt` 두 조건이 된다(`eq` 는 0건). `lt` 가
+   * null 이면 끝이 열렸다 — 9999년의 마지막 기간(「종료 없음」 9999-12-31)은 `gte` 하나다.
+   */
+  range?: { gte: string; lt?: string | null } | null
   /**
    * 계층 축(`…@<단계>`, ADR 0035)이면 누를 때 거는 조건 — 그 단계의 조상이면 「하위 전체」,
    * 그보다 얕아 자기 자신이 값이면 「같음」. 기준의 주소는 조건의 칸이 아니라서 따로 온다.

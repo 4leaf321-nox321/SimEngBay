@@ -178,6 +178,139 @@ for old, new in (
     text = text.replace(old, new)
 assert "identity(" not in text and "_profile_cache" not in text, "자기소개 자리가 남았다"
 
+# SP 판 뒤의 고침 — SP 가 이 판(v0.4.111) 뒤에 고친 것 가운데 SimEngBay 백엔드도 받은 것만 여기서
+# 바꿔 쓴다(그 판의 SP 에 없는 기능 — 데이터 규칙 경고 · 상태 흐름 — 은 싣지 않는다). SP 판을 올리면
+# 그 판의 글에 이미 든 고침은 여기서 뺀다(assert 가 알린다).
+for old, new in (
+    # 연도를 **비우는 길**(`clear`, SP ADR 0123 G12)과, 고치기가 거절되면 별칭을 보내지 않고 그
+    # 거절을 돌려주는 것(SP ADR 0123 B6) — 백엔드도 보낸 칸의 null 로 연도를 비운다.
+    (
+        """    base_updated_at: str | None = None,
+) -> Any:
+    \"\"\"객체를 고친다 — **보낸 것만.**""",
+        """    base_updated_at: str | None = None,
+    clear: list[str] | None = None,
+) -> Any:
+    \"\"\"객체를 고친다 — **보낸 것만.**""",
+    ),
+    (
+        """    `valid_from_year` · `valid_to_year` 는 유효 연도.
+""",
+        """    `valid_from_year` · `valid_to_year` 는 유효 연도(끝 연도는 그해까지 유효 — 시작이 끝보다
+    늦으면 거절된다). 연도 인자의 `null` 은 「안 보냄」 이라, **연도를 비우려면 `clear` 에 그
+    이름을 적는다** — `clear=["valid_to_year"]` 면 끝이 열린다(단종을 취소해 「지금도 유효」),
+    `"valid_from_year"` 면 「처음부터」. 같은 연도를 값으로 주면서 비울 수는 없다.
+""",
+    ),
+    (
+        """    객체가 쓰는 별칭이면 거절된다.
+
+    **계보의 원천**이면""",
+        """    객체가 쓰는 별칭이면 거절된다. 다른 칸과 함께 주면 **다른 칸을 저장한 뒤에** 따로
+    저장한다 — 다른 칸이 거절되면 별칭도 보내지 않고 그 거절을 돌려준다(아무것도 안 바뀐다).
+    다른 칸은 저장됐는데 별칭만 거절되면 답은 그 거절(`error`)에 **`saved`**(이미 저장된
+    객체)를 함께 싣는다 — 사람에게 「다른 칸은 저장됐고 별칭만 거절됐다」 고 전하고, 별칭은
+    까닭을 고쳐 `aliases` 만 다시 보낸다.
+
+    **계보의 원천**이면""",
+    ),
+    (
+        """    아무것도 안 바꾸고 409(OBJECTS-0162)다 — 다시 읽고 무엇이 바뀌었는지 본 뒤 고친다. 안
+    주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다).\"\"\"""",
+        """    아무것도 안 바꾸고(별칭도) 409(OBJECTS-0162)다 — 다시 읽고 무엇이 바뀌었는지 본 뒤
+    고친다. 안 주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다).
+    별칭만 보내면 견주지 않는다.\"\"\"""",
+    ),
+    (
+        """    if body and base_updated_at:
+        # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
+        body["base_updated_at"] = base_updated_at
+    path = f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}"
+    got = await _patch(ctx, path, body) if body else None
+    if aliases is not None:
+        got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
+    return got if got is not None else {"ok": True, "message": "바꿀 것이 없었습니다"}""",
+        """    # 「안 보냄」 과 「비움」 을 가른다 — 비울 연도는 이름으로 받아 null 로 싣는다(서버가 그쪽
+    # 끝을 연다). 연도 인자의 None 은 「안 보냄」 이라, 이것이 없던 때는 AI 가 연도를 비울 길이
+    # 없었다(SP ADR 0123 G12).
+    clearable = ("valid_from_year", "valid_to_year")
+    for name in clear or []:
+        if name not in clearable:
+            return {"error": f"clear 에는 {' · '.join(clearable)} 만 적는다: {name!r}"}
+        if body.get(name) is not None:
+            return {"error": f"{name} 을(를) 값으로 주면서 비울 수 없다 — 하나만 적는다."}
+        body[name] = None
+    if body and base_updated_at:
+        # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
+        body["base_updated_at"] = base_updated_at
+    path = f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}"
+    patched = await _patch(ctx, path, body) if body else None
+    if patched is None and aliases is None:
+        return {"ok": True, "message": "바꿀 것이 없었습니다"}
+    if aliases is None or _failed(patched):
+        # 고치기가 거절됐으면(OBJECTS-0162 · 422) 별칭도 보내지 않는다 — 보내면 별칭만
+        # 저장되고, 그 답(옛 값이 든 객체)이 거절을 덮어 AI 는 「고쳤다」 고 말했다(SP ADR
+        # 0123 B6).
+        return patched
+    got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
+    if isinstance(patched, dict) and _failed(got):
+        # 앞의 고치기는 이미 저장됐다 — 별칭의 거절만 돌려주면 저장된 변경이 가려진다.
+        got = {
+            **got,
+            "saved": patched,
+            "note": (
+                "별칭 말고 보낸 칸은 저장됐다(`saved`) — 별칭만 거절돼 그대로다. 사람에게 "
+                "둘을 함께 전하고, 별칭은 까닭을 고쳐 `aliases` 만 다시 보낸다(저장된 칸을 "
+                "다시 보내지 않는다)."
+            ),
+        }
+    return got""",
+    ),
+    # 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null(SP ADR 0123 F1). 목록 통계의 시간순 창 ·
+    # 「그 뒤」 막대(`later_groups`)는 이 판에 없어 싣지 않는다.
+    (
+        """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
+""",
+        """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다.
+""",
+    ),
+    # 지표 추이 · 코호트의 끝(`later_count`, F1 · N9)과 기간 상한을 넘은 추이(`trimmed`, F2).
+    # 코호트 칸 상한(코호트의 `trimmed`)은 이 판에 없어 싣지 않는다.
+    (
+        """      으로 선을 나눈다(`lines[]`).
+    - `shape="cohort"`""",
+        """      으로 선을 나눈다(`lines[]`). 기간이 상한(1만 기간 — 일 단위 약 27년)을 넘으면 마지막
+      기록 뒤의 빈 기간부터 자르고, 그래도 넘으면 **최근 쪽만** 그리고 `truncated` 와
+      `trimmed`(`shown_from` — 그린 첫 기간, `earliest` — 그리지 않은 가장 이른 기간,
+      `dropped_count` — 그 앞의 기록 수)를 준다. 앞 기간은 `period_to`(=`shown_from`) ·
+      `period_from` 으로 좁혀 다시 묻는다.
+    - `shape="cohort"`""",
+    ),
+    (
+        """    - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
+    - `composition`""",
+        """    - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
+      「끝 없이」 는 `period_to` 를 비운다(9999-12-31 처럼 2100년 뒤의 끝도 받는다 — 끝이
+      열린 것과 같다).
+    - `composition`""",
+    ),
+    (
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+    - `denominator.missing`""",
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+    - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
+      든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
+      값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).
+    - 추이에 `trimmed` 가 있으면 「○○부터만 그렸다 — 그 앞 기록 N건」 이라고 밝힌다. `earliest`
+      가 1970-01-01 · 1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은
+      값일 수 있다고 함께 말한다(그 셀은 `shape="table", by=["period"]` 가 싣는다).
+    - `denominator.missing`""",
+    ),
+):
+    assert text.count(old) == 1, old[:60]
+    text = text.replace(old, new)
+
 # 이름 — SimEngBay 의 해석 작업 도구(`jobs_list` · `job_cancel` …)와 겹친다. SP 의 데이터 작업은
 # `task_*`(CompCore 와 같은 이름), 경로는 `/api/jobs` 그대로.
 RENAMES = {
@@ -219,6 +352,9 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   §5 — `server.py` 의 해석 도구와 같은 규칙).
 - **등록** — SP 는 모듈의 `mcp` 에 곧장 붙인다. 여기서는 모았다가 `register(mcp)` 가
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
+- **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
+  `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
+  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. 줄 길이는 보지 않는다(`noqa: E501`) — SP 의 글을 그대로 옮기고 이름만 바꿔(`job_` →
@@ -339,9 +475,46 @@ GUIDE_FIXES = (
     ),
     # 확장 — SP 의 확장(자주검증 · 디지털 트윈)은 안 들였다(ADR 0015).
     ("한다(디지털 트윈은 `caegroup:write`).", "한다(`<확장>:write`)."),
+    # SP 판 뒤의 고침(위의 도구 바꿔 쓰기와 짝) — `object_update` 의 `clear` · 별칭 거절(SP ADR 0123
+    # G12 · B6).
+    (
+        "| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 |",
+        '| 객체 고치기 | `object_update` | **보낸 키만** 병합. 비우려면 `null`. 식별자 · 상태 · 유효 연도 · 별칭도 — 유효 연도를 비우려면 `clear=["valid_to_year"]` |',
+    ),
+    (
+        "- `object_update(type_slug, object_id, properties=)` — **보낸 키만** 병합한다.\n  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다.\n",
+        "- `object_update(type_slug, object_id, properties=)` — **보낸 키만** 병합한다.\n"
+        "  값을 비우려면 그 키에 `null`. 통째로 덮지 않는다. 유효 연도(`valid_from_year` · `valid_to_year`)는\n"
+        '  인자의 `null` 이 「안 보냄」 이라, 비우려면 `clear=["valid_to_year"]` 처럼 이름을 적는다(단종을\n'
+        "  취소해 「지금도 유효」 로). `aliases=` 를 다른 칸과 함께 주면 다른 칸을\n"
+        "  저장한 **뒤에** 별칭을 저장한다 — 다른 칸이 거절되면 별칭도 안 바뀐다. 다른 칸은 저장됐는데\n"
+        "  별칭만 거절되면 답의 `error` 곁에 `saved`(이미 저장된 객체)가 온다 — 「다른 칸은 저장됐고 별칭만\n"
+        "  거절됐다」 고 전하고 별칭만 다시 보낸다.\n",
+    ),
     (
         '- **자주검증 회의 표(`jajuverify`)는 온톨로지가 아니다**(ADR 0044 — 먼저 독립된 표). `objects_*` 로 안\n  보인다 — 읽고 쓰는 길 전부가 `get_guide(topic="jajuverify")` 에 있다.\n',
         "",
+    ),
+    # SP 판 뒤의 고침 — 먼 날짜(SP ADR 0123 F1 · F2 · N9). 코호트 칸 상한(코호트의 `trimmed`)은
+    # 이 판에 없어 싣지 않는다.
+    (
+        '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n',
+        '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n'
+        "  `range.lt` 가 null 이면 끝이 열린 기간(9999년의 마지막 기간)이라 `gte` 하나만 건다.\n",
+    ),
+    (
+        "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n",
+        "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n"
+        "- `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을\n"
+        "  9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년\n"
+        "  뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).\n"
+        "- 추이의 `trimmed` — 기간이 상한(1만 기간 — 일 단위 약 27년, 주 단위 약 192년)을 넘어 **최근 쪽만**\n"
+        "  그렸다(`truncated` 도 true). 자를 때는 마지막 기록 뒤의 빈 기간부터 자르므로 요청한 끝이 멀다고 기록이\n"
+        "  빠지지는 않는다. `shown_from` 이 그린 첫 기간, `dropped_count` 가 그 앞의 기록 수, `earliest` 가 그\n"
+        "  가운데 가장 이른 기간이다. 「○○부터만 그렸다 — 그 앞 기록 N건」 으로 옮기고, `earliest` 가 1970-01-01 ·\n"
+        "  1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은 값일 수 있다고 함께 말한다. 앞 기간은\n"
+        "  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의\n"
+        "  `earlier_excluded` 로 온다.\n",
     ),
 )
 for old, new in GUIDE_FIXES:

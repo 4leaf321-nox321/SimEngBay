@@ -342,6 +342,65 @@ describe('지표 상세', () => {
     )
   })
 
+  it('추이의 기간이 상한을 넘었으면 어디부터 표시했는지와 그 앞의 기록 수를 따로 경고한다', async () => {
+    const point = (period: string, count: number) => ({
+      period,
+      label: period.slice(0, 7),
+      count,
+      value: count,
+      ratio: null,
+      prev: null,
+      yoy: null,
+      closed: true,
+      drill: { type_slug: 'svc_case', params: { 'f.received.gte': period }, partial: [] },
+    })
+    metricsApi.series.mockResolvedValue({
+      ...HEADER,
+      truncated: true,
+      split: null,
+      lines_truncated: false,
+      lines: [
+        {
+          key: null,
+          label: '전체',
+          points: [point('2026-01-01', 4), point('2026-02-01', 5)],
+        },
+      ],
+      trimmed: {
+        max_periods: 10000,
+        periods_total: 24312,
+        shown_from: '2026-01-01',
+        earliest: '0001-01-01',
+        dropped_cells: 1,
+        dropped_count: 1,
+      },
+    })
+    await mount()
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '추이' }))
+    await waitFor(() =>
+      expect(screen.getByRole('note')).toHaveTextContent(
+        '기간이 상한 10,000기간을 넘어 2026-01부터 표시합니다(전체 24,312기간). 그 앞의 기록 1건(가장 이른 기간 0001-01)은 표시하지 않았습니다',
+      ),
+    )
+    // 그린 기간은 그대로 표에 선다.
+    expect(screen.getByText('2026-02')).toBeInTheDocument()
+  })
+
+  it('그 뒤(2100년부터) 기간의 기록은 표시하지 않았다고 머리가 말한다 — 9999-12-31 하나', async () => {
+    await mount()
+    metricsApi.cohort.mockResolvedValue({ ...COHORT, later_count: 3, later_from: '2100-01-01' })
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '코호트' }))
+    await waitFor(() =>
+      expect(
+        screen.getByText(/그 뒤\(2100년부터\) 기록 3건은 표시하지 않았습니다/),
+      ).toBeInTheDocument(),
+    )
+    // 행렬은 그대로 그린다.
+    expect(screen.getByText('2026-01')).toBeInTheDocument()
+  })
+
   it('계산 기록은 실패한 계산의 이유를 보여 준다 — 옛 값이 왜 그대로인지', async () => {
     metricsApi.runs.mockResolvedValue([
       {

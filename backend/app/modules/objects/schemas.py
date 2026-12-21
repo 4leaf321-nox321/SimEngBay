@@ -1019,7 +1019,9 @@ class RangeOut(BaseModel):
     """날짜 칸의 범위 조건 — `f.<칸>.gte` · `f.<칸>.lt` 로 그대로 쓴다."""
 
     gte: str
-    lt: str
+    lt: str | None = None
+    """「앞까지」 의 끝. **null 이면 끝이 열렸다** — 9999년의 마지막 기간(「종료 없음」
+    9999-12-31 의 막대)은 다음 기간이 없어 `gte` 하나가 그 기간 전부다."""
 
 
 class BucketOut(BaseModel):

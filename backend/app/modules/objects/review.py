@@ -1419,14 +1419,29 @@ def _ref_where(user: User, item: Item) -> tuple[ColumnElement[bool], ...]:
 
 
 def _ref_rows(db: Session, user: User, item: Item) -> list[ObjectInstance]:
-    """이 묶음의 줄 — 지금 다시 읽는다(그 사이 고친 줄은 빠진다). **줄 차례(id)로** — 감사
-    기록의 차례가 실행마다 같다."""
+    """이 묶음의 줄 — 지금 다시 읽는다(그 사이 고친 줄은 빠진다). **줄 차례(id)로 잠그고, 잠근
+    뒤의 값으로** — 감사 기록의 차례가 실행마다 같고, 겹친 줄을 다른 적용과 거꾸로 잡지 않는다
+    (병합의 `lifecycle._lock_for_rewrite` 와 같은 차례).
+
+    ⚠️ 쓰기는 이 줄의 속성에 그 칸만 바꿔 **통째로** 쓴다(`_write_ref_changes` →
+       `copyin.update_rows`). 잠그지 않고 읽던 때는 저장 검사를 도는 사이(10만 행이면 1분
+       남짓) 끝난 한 건 수정 · 동기화의 **다른 칸**을 먼저 읽은 옛 값으로 되돌렸고, 묶음
+       기록에는 그 칸만 남아 아무도 몰랐다(SP ADR 0123 G7). 잠근 뒤에 읽으면 커밋까지 아무도
+       그 줄을 못 고치므로, 통째로 써도 다른 칸은 지금 값 그대로다. `populate_existing` 은
+       세션에 이미 실린 줄도 잠근 뒤의 값으로 다시 채운다 — 대신할 것으로 고른 객체
+       (`_ref_target` 이 잠그기 전에 읽어 쥐고 있다)가 이 묶음의 줄이면, 안 채울 때 잠그기
+       전의 값을 그대로 쓴다.
+    """
+    # 세션에 실린 변경을 먼저 쓴다 — 다시 채우기(`populate_existing`)가 그것을 덮지 않게.
+    db.flush()
     return list(
         db.scalars(
             select(ObjectInstance)
             .join(ObjectRef, ObjectRef.src_id == ObjectInstance.id)
             .where(*_ref_where(user, item))
             .order_by(ObjectInstance.id)
+            .with_for_update(of=ObjectInstance)
+            .execution_options(populate_existing=True)
         )
     )
 
@@ -1763,6 +1778,7 @@ def apply_broken_ref(
             raise Conflict(code("REVIEW", 7), "그 칸에 지정할 수 없는 객체입니다.")
         new, label = str(target.id), target.label
     key = str(item.payload["key"])
+    # 잠그고 읽는다 — 계획도 잠근 뒤의 값으로 세우고, 쓰기 전에 다른 저장이 끼지 못한다.
     rows = _ref_rows(db, user, item)
     object_type, definition, changes = _ref_changes(
         db,
@@ -1818,17 +1834,25 @@ def undo_broken_ref(
     if refusal:
         return False, refusal
     entries = bulkedit.batch_entries(db, batch_id)
-    rows = {
-        row.id: row
-        for row in db.scalars(
-            select(ObjectInstance).where(
-                ObjectInstance.id.in_([one.target_id for one in entries if one.target_id]),
-                ObjectInstance.type_id == object_type.id,
-                ObjectInstance.deleted_at.is_(None),
-                visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-            )
+    stmt = select(ObjectInstance).where(
+        ObjectInstance.id.in_([one.target_id for one in entries if one.target_id]),
+        ObjectInstance.type_id == object_type.id,
+        ObjectInstance.deleted_at.is_(None),
+        visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+    )
+    if apply:
+        # 쓰는 것은 그 칸뿐이지만(`rewrite.write_key`), 「그 뒤에 다시 바뀐 줄은 덮어쓰지
+        # 않는다」 를 보는 지금 값은 잠근 뒤의 것이어야 한다 — 안 잠그면 보고 쓰는 사이에
+        # 저장된 그 칸을 그때 값으로 덮었다(SP ADR 0123 G7). 세션에 이미 실린 줄(같은 요청의
+        # 계획이 먼저 읽어 둔 것)도 잠근 뒤의 값으로 다시 채운다(`_ref_rows` 와 같다). 미리
+        # 보기는 아무것도 안 쓰므로 잠그지 않는다.
+        db.flush()
+        stmt = (
+            stmt.order_by(ObjectInstance.id)
+            .with_for_update(of=ObjectInstance)
+            .execution_options(populate_existing=True)
         )
-    }
+    rows = {row.id: row for row in db.scalars(stmt)}
     editable = reviewkit.Editable(db, user)
     writes: list[tuple[uuid.UUID, bool, Any]] = []
     history: list[tuple[uuid.UUID, str, uuid.UUID | None, dict[str, Any]]] = []

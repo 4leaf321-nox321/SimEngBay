@@ -53558,6 +53558,18 @@
             },
             "type": "array",
             "title": "Scopes"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "pipeline_kit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
           }
         },
         "type": "object",
@@ -53574,6 +53586,11 @@
           },
           "pat": {
             "$ref": "#/components/schemas/PatOut"
+          },
+          "replaced": {
+            "type": "integer",
+            "title": "Replaced",
+            "default": 0
           }
         },
         "type": "object",

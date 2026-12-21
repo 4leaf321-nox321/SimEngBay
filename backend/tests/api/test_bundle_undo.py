@@ -10,10 +10,13 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.objects.models import ObjectLink
+from app.modules.bundles import undo
+from app.modules.objects.models import ObjectInstance, ObjectLink
 from tests.api.conftest import Signed, bundle_import, finish_job
 
 
@@ -618,3 +621,323 @@ def test_되살리면_순환이_생기는_선은_오류다(client: TestClient, a
     done = _undo(client, admin, moved["run_id"], apply=True)
     assert done["applied"] is False, done
     assert _edges(client, admin, tool, ids["T-1"]) == {"툴3"}
+
+
+# --- 식별자 이력 · 사람이 고친 칸 표시 · 그 사이 다른 객체가 가져간 별칭 (SP ADR 0123) ---
+
+
+def _plan_then_apply(
+    client: TestClient, who: Signed, run_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """되돌리기를 **계획 → 그 계획의 적용(지문)** 으로 — 화면 「작업」 의 「적용」 이 가는 길.
+    (계획 작업, 적용 작업)."""
+    started = client.post(f"/api/bundles/runs/{run_id}/undo", headers=who.headers)
+    assert started.status_code == 202, started.text
+    plan = finish_job(client, who, started.json())
+    assert plan["status"] == "done", plan
+    applied = client.post(f"/api/jobs/{plan['id']}/apply", headers=who.headers)
+    assert applied.status_code == 202, applied.text
+    return plan, finish_job(client, who, applied.json())
+
+
+def _detail(client: TestClient, who: Signed, slug: str, object_id: str) -> dict[str, Any]:
+    got = client.get(f"/api/objects/{slug}/{object_id}", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return dict(got.json()["object"])
+
+
+def _aliases_of(client: TestClient, who: Signed, slug: str, object_id: str) -> list[str]:
+    return list(_detail(client, who, slug, object_id)["aliases"])
+
+
+def _realias(
+    client: TestClient, who: Signed, tool: str, rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """별칭을 **맞추는**(`replace`) 판 — 파일에 없는 별칭은 뺀다(허브 내보내기의 모양)."""
+    loaded = bundle_import(
+        client,
+        who,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": who.workspace,
+                    "rows": rows,
+                    "aliases_mode": "replace",
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    return loaded
+
+
+def _give(
+    client: TestClient, who: Signed, slug: str, object_id: str, values: list[str]
+) -> None:
+    """화면에서 별칭을 맞춘다(사람의 길)."""
+    put = client.put(
+        f"/api/objects/{slug}/{object_id}/aliases",
+        json={"aliases": values},
+        headers=who.headers,
+    )
+    assert put.status_code == 200, put.text
+
+
+def test_그_사이_다른_객체가_가져간_별칭은_제외하고_되돌린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """**별칭 하나 때문에 되돌리기 작업이 통째로 실패했다**(OBJECTS-80, SP ADR 0123 E8).
+
+    판이 T-1 의 별칭을 맞추며(`replace`) 「BT2041」 을 뺐고, 그 뒤 사람이 그것을 T-2 에
+    붙였다. 계획은 지금 별칭이 판이 남긴 것과 같은지만 봐 「넣기 전 별칭으로 되돌립니다」 라
+    했고, 적용은 그 별칭을 되살리다 거절당해 아무것도 안 되돌렸다 — 다시 미리 봐도 같았다.
+    """
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(
+        client,
+        admin,
+        tool,
+        [
+            {"key": "T-1", "label": "툴1", "aliases": ["BT2041", "옛이름"]},
+            {"key": "T-2", "label": "툴2"},
+        ],
+    )
+    moved = _realias(
+        client, admin, tool, [{"key": "T-1", "label": "툴1", "aliases": ["새이름"]}]
+    )
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    assert _aliases_of(client, admin, tool, ids["T-1"]) == ["새이름"]
+    _give(client, admin, tool, ids["T-2"], ["BT2041"])
+
+    plan, done = _plan_then_apply(client, admin, moved["run_id"])
+    row = next(one for one in plan["result"]["rows"] if one["label"].endswith("별칭"))
+    assert row["action"] == "update", row
+    assert "「BT2041」" in row["message"] and "다른 객체가 사용" in row["message"], row
+    assert "툴2" not in row["message"], row
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    # 판이 붙인 「새이름」 은 빠지고 「옛이름」 은 돌아온다 — 「BT2041」 은 그 뒤 붙인 T-2 의
+    # 것이다.
+    assert _aliases_of(client, admin, tool, ids["T-1"]) == ["옛이름"]
+    assert _aliases_of(client, admin, tool, ids["T-2"]) == ["BT2041"]
+
+
+def test_되돌릴_별칭을_모두_다른_객체가_쓰면_그_줄은_그대로_둔다(
+    client: TestClient, admin: Signed
+) -> None:
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(
+        client,
+        admin,
+        tool,
+        [
+            {"key": "T-1", "label": "툴1", "aliases": ["BT2041", "유지"]},
+            {"key": "T-2", "label": "툴2"},
+        ],
+    )
+    # 이 판은 「BT2041」 만 뺐다.
+    moved = _realias(
+        client, admin, tool, [{"key": "T-1", "label": "툴1", "aliases": ["유지"]}]
+    )
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    _give(client, admin, tool, ids["T-2"], ["BT2041"])
+
+    plan, done = _plan_then_apply(client, admin, moved["run_id"])
+    row = next(one for one in plan["result"]["rows"] if one["label"].endswith("별칭"))
+    assert row["action"] == "unchanged", row
+    assert "다른 객체가 사용하는 별칭 1개" in row["message"], row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert _aliases_of(client, admin, tool, ids["T-1"]) == ["유지"]
+    assert _aliases_of(client, admin, tool, ids["T-2"]) == ["BT2041"]
+
+
+def test_미리_본_뒤의_틈에_별칭이_겹치면_작업이_아니라_그_줄의_오류다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """겹침을 미리 못 본 것처럼(계획 뒤의 틈에 다른 객체가 가져갔다) — 적용의 겹침
+    (OBJECTS-80)이 작업 전체를 실패시키지 않고 그 줄의 오류가 되며, 판은 적용되지 않는다
+    (SP ADR 0123 E8)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(
+        client,
+        admin,
+        tool,
+        [
+            {"key": "T-1", "label": "툴1", "aliases": ["BT2041", "옛이름"]},
+            {"key": "T-2", "label": "툴2"},
+        ],
+    )
+    moved = _realias(
+        client, admin, tool, [{"key": "T-1", "label": "툴1", "aliases": ["새이름"]}]
+    )
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    _give(client, admin, tool, ids["T-2"], ["BT2041"])
+
+    monkeypatch.setattr(undo, "_held_elsewhere", lambda *_a, **_k: [])
+    raced = _undo(client, admin, moved["run_id"], apply=True)
+    assert raced["applied"] is False, raced
+    row = next(one for one in raced["rows"] if one["label"].endswith("별칭"))
+    assert row["action"] == "error", row
+    assert "「BT2041」" in row["message"] and "별칭입니다" in row["message"], row
+    assert _aliases_of(client, admin, tool, ids["T-1"]) == ["새이름"]
+
+
+def test_식별자가_없던_객체는_되돌리면_다시_식별자가_없다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판이 식별자 없던 메모에 식별자를 붙였으면(`id` 로 찾은 줄), 되돌리면 빈 글자가 아니라
+    없음이다 — 빈 글자로 되돌린 객체끼리 식별자 「」 가 같았다(SP ADR 0123 E2 의 한 줄)."""
+    note = _uniq("memo")
+    made = bundle_import(
+        client,
+        admin,
+        {
+            "ontology": {"types": [{"slug": note, "label": "메모", "key_policy": "optional"}]},
+            "objects": [
+                {
+                    "type_slug": note,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"label": "메모1"}],
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert made["applied"] is True, made
+    [memo] = _rows(client, admin, note)
+    assert memo["key"] is None, memo
+    keyed = _tools(client, admin, note, [{"id": memo["id"], "key": "N-1", "label": "메모1"}])
+    assert [one["key"] for one in _rows(client, admin, note)] == ["N-1"]
+
+    done = _undo(client, admin, keyed["run_id"], apply=True)
+    assert done["applied"] is True, done
+    assert [one["key"] for one in _rows(client, admin, note)] == [None]
+
+
+def test_식별자를_되돌리면_식별자_이력과_옛_식별자_별칭도_되돌린다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판이 식별자를 T-1 → T-1N 으로 바꾸면 이력(`previous_keys`)에 T-1 이 남고 옛 식별자가
+    별칭이 된다. 되돌리기는 식별자만 T-1 로 써 이력에 지금 식별자 T-1 만 남고 T-1N 은 없었다
+    — 밖(내보내기 · 코어 API)이 「T-1N 이 T-1 로 바뀌었다」 를 말할 수 없었다. 옛 식별자 별칭
+    T-1 도 남았다(되돌릴 기록에 안 적혔다, SP ADR 0123 E4)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    renamed = _tools(
+        client, admin, tool, [{"renamed_from": "T-1", "key": "T-1N", "label": "툴1"}]
+    )
+    [t1] = _rows(client, admin, tool)
+    assert _aliases_of(client, admin, tool, t1["id"]) == ["T-1"]
+
+    plan, done = _plan_then_apply(client, admin, renamed["run_id"])
+    assert [one["action"] for one in plan["result"]["rows"]] == ["update", "update"], plan
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    stored = db.get(ObjectInstance, uuid.UUID(t1["id"]))
+    assert stored is not None
+    db.refresh(stored)
+    assert (stored.key, stored.previous_keys) == ("T-1", ["T-1N"])
+    db.rollback()
+    assert _aliases_of(client, admin, tool, t1["id"]) == []
+    # 코어 API(코어 구독이 받는 창구)가 「T-1N 이 T-1 로 바뀌었다」 를 말한다 — 예전에는
+    # `renamed_from` 이 제 식별자 T-1 이었다.
+    opened = client.patch(
+        f"/api/ontology/types/{tool}", json={"core": True}, headers=admin.headers
+    )
+    assert opened.status_code == 200, opened.text
+    core = client.get(f"/api/core/{tool}", headers=admin.headers)
+    assert core.status_code == 200, core.text
+    [item] = core.json()["items"]
+    assert (item["key"], item["renamed_from"], item["previous_keys"]) == (
+        "T-1",
+        "T-1N",
+        ["T-1N"],
+    )
+
+
+def test_식별자가_옛_값으로_안_돌아가면_옛_식별자_별칭은_남긴다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판 뒤에 사람이 식별자를 또 바꿨으면 식별자 줄은 「그 사이 바뀌어」 안 되돌아간다.
+    그러면 객체는 아직 옛 번호(T-1)로 찾을 길이 필요하다 — 옛 식별자 별칭도 그대로 둔다
+    (SP ADR 0123 E4)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    renamed = _tools(
+        client, admin, tool, [{"renamed_from": "T-1", "key": "T-1N", "label": "툴1"}]
+    )
+    [t1] = _rows(client, admin, tool)
+    patched = client.patch(
+        f"/api/objects/{tool}/{t1['id']}", json={"key": "T-1M"}, headers=admin.headers
+    )
+    assert patched.status_code == 200, patched.text
+
+    plan, done = _plan_then_apply(client, admin, renamed["run_id"])
+    rows = plan["result"]["rows"]
+    assert [one["action"] for one in rows] == ["unchanged", "unchanged"], rows
+    kept = next(one for one in rows if "옛 식별자" in one["label"])
+    assert "식별자가 T-1 로 되돌아가지 않아" in kept["message"], kept
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert "T-1" in _aliases_of(client, admin, tool, t1["id"])
+
+
+def _human_marks(db: Session, object_id: str) -> dict[str, str]:
+    """그 객체의 「사람이 고친 칸」 표시 — 화면 API 는 안 싣는다."""
+    marks = db.scalar(
+        select(ObjectInstance.human_edits).where(ObjectInstance.id == uuid.UUID(object_id))
+    )
+    db.rollback()
+    return dict(marks or {})
+
+
+def test_덮어쓴_판을_되돌리면_사람이_고친_칸_표시도_돌아온다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """담당자가 화면에서 바로잡은 메모(「사람이 고친 칸」)를 키트가 「덮어라」(overwrite)
+    판으로 원천 값으로 덮고 표시를 지웠다. 그 판을 되돌리면 메모는 담당자의 값으로 돌아왔지만
+    표시는 돌아오지 않아(되돌릴 기록에 표시가 없었다), 다음 날 기본(keep)으로 같은 원천을 다시
+    넣으면 담당자의 값이 알림 없이 다시 원천 값으로 덮였다(SP ADR 0123 E5)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    source = [{"key": "T-1", "label": "툴1", "note": "원천 값"}]
+    _tools(client, admin, tool, source)
+    [t1] = _rows(client, admin, tool)
+    fixed = client.patch(
+        f"/api/objects/{tool}/{t1['id']}",
+        json={"properties": {"note": "담당자 값"}},
+        headers=admin.headers,
+    )
+    assert fixed.status_code == 200, fixed.text
+    marked_at = _human_marks(db, t1["id"])["properties.note"]
+
+    overwritten = _tools(client, admin, tool, source, human_edits="overwrite")
+    assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "원천 값"
+    assert "properties.note" not in _human_marks(db, t1["id"])
+
+    plan, done = _plan_then_apply(client, admin, overwritten["run_id"])
+    [row] = plan["result"]["rows"]
+    assert row["action"] == "update" and row["changes"] == ["properties"], row
+    assert "사람이 수정한 칸 표시도 복원합니다(메모)" in row["message"], row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "담당자 값"
+    # 표시한 때도 그때 그대로 — 되돌리기를 사람의 새 수정으로 적지 않는다.
+    assert _human_marks(db, t1["id"])["properties.note"] == marked_at
+
+    # 다음 날 같은 원천을 기본(keep)으로 다시 넣는다 — 담당자의 값을 비켜 간다.
+    again = _tools(client, admin, tool, source)
+    [kept] = again["objects"][0]["plan"]["rows"]
+    assert kept["action"] == "unchanged", kept
+    assert "사람이 고친 칸은 그대로 둡니다" in kept["message"], kept
+    assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "담당자 값"

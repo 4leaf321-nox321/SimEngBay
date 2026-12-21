@@ -24,12 +24,20 @@
   영영 못 되돌린다.
 - **합치기는 되돌리지 않는다.** 합치기는 참조를 옮긴 것이라 자동으로 풀면 어느 참조가
   원래 어느 쪽 것이었는지 알 수 없다 — 그 줄은 이유를 적고 사람에게 넘긴다.
+- **덮어쓴 판을 되돌리면 「사람이 고친 칸」 표시도 돌린다** — 값만 돌리면 담당자의 값이
+  돌아와도 표시가 없어, 다음 적재가 그 값을 알림 없이 다시 덮는다.
+- **식별자를 되돌리면 식별자 이력(`previous_keys`)도 되돌린다** — 판이 쓴 식별자를 이력에
+  붙이고 되돌릴 식별자는 뺀다(이력 되돌리기와 같다). 판이 옛 식별자를 남긴 별칭도 식별자가
+  돌아갈 때 함께 뺀다. 안 그러면 새 식별자를 받아 간 쌍둥이 · 코어 구독이 같은 객체를 둘
+  갖는다.
+- **그 사이 다른 객체가 가져간 별칭은 빼고 되돌린다** — 되살리면 같은 별칭이 둘이 된다.
+  남는 것이 없으면 그 줄은 「그대로」 다.
 """
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -37,9 +45,11 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.bundles import journal
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
-from app.modules.objects import aliases, bulk, lifecycle
+from app.modules.objects import aliases, bulk, humanedits, lifecycle
 from app.modules.objects import edges as edge_rule
+from app.modules.objects import keys as key_history
 from app.modules.objects import relations as rel
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRef, ObjectRelation
 from app.modules.objects.services import audit_state, properties_of
@@ -78,6 +88,10 @@ class _Context:
     """관계 종류 — slug 로. 선을 다시 이을 때 규칙(허용 타입 · 개수 제약 · 순환)을 본다."""
     ends: interfaces.Ends | None = None
     """허용 타입 판정에 쓰는 정의 — 처음 쓸 때 한 번 읽는다(줄마다 읽으면 수만 번이다)."""
+    keys: dict[uuid.UUID, str | None] = field(default_factory=dict)
+    """앞 줄(객체의 고침 줄)이 되돌린 식별자 — 객체 id 로. 옛 식별자를 남긴 별칭 줄이
+    「식별자가 옛 값으로 돌아갔나」 를 본다. 계획은 아무것도 안 바꾸므로 `row.key` 만 보면
+    계획과 적용이 갈린다."""
 
     def ends_of(self, db: Session) -> interfaces.Ends:
         if self.ends is None:
@@ -340,10 +354,23 @@ def _object(
                 f"않습니다 — {wrong}"
             ),
         )
+    restoring = {
+        key: value for key, value in entry.before.items() if key != journal.HUMAN_EDITS
+    }
+    if "key" in restoring:
+        ctx.keys[row.id] = _key_of(restoring["key"])
+    # **판이 지운 「사람이 고친 칸」 표시도 돌린다**(`overwrite` 로 덮은 판) — 값만 돌리던 때는
+    # 담당자의 값이 돌아와도 표시는 지워진 채라, 다음 적재(keep)가 그 값을 알림 없이 다시
+    # 덮었다(SP ADR 0123 E5). 이 줄은 「그 사이 바뀌었나」 를 통과했으므로 표시가 있던 칸은
+    # 모두 판 전 값으로 돌아간다. 표시한 때도 그때 그대로다 — 되돌리기를 사람의 새 수정으로
+    # 적으면 판 전에 기계 값이던 칸까지 지키게 된다.
+    marks = entry.before.get(journal.HUMAN_EDITS)
+    marked = sorted(humanedits.returning(row, marks))
     if apply:
         before = audit_state(row)
-        for key, value in entry.before.items():
+        for key, value in restoring.items():
             _restore(row, key, value)
+        humanedits.restore(row, marks)
         db.flush()
         audit.record(
             db,
@@ -361,9 +388,31 @@ def _object(
         action="update",
         label=entry.label,
         object_id=row.id,
-        changes=sorted(entry.before),
-        message="넣기 전 값으로 되돌립니다",
+        changes=sorted(restoring),
+        message=(
+            f"넣기 전 값으로 되돌립니다 — 사람이 수정한 칸 표시도 복원합니다"
+            f"({_marked_names(db, row, marked)})"
+            if marked
+            else "넣기 전 값으로 되돌립니다"
+        ),
     )
+
+
+def _marked_names(db: Session, row: ObjectInstance, names: list[str]) -> str:
+    """다시 붙일 「사람이 고친 칸」 표시 — 계획의 줄에 실을 칸 이름(다섯까지)."""
+    defs = (
+        properties_of(db, row.type_id)
+        if any(one.startswith(humanedits.PROP) for one in names)
+        else []
+    )
+    shown = [humanedits.label_of(one, defs) for one in names[:5]]
+    more = len(names) - len(shown)
+    return " · ".join(shown) + (f" 외 {more}칸" if more else "")
+
+
+def _key_of(value: Any) -> str | None:
+    """적어 둔 식별자 — 비었으면 식별자가 없던 것이다."""
+    return str(value) if value else None
 
 
 def _refusal(
@@ -420,7 +469,21 @@ def _restore(row: ObjectInstance, key: str, value: Any) -> None:
     if key in ("valid_from_year", "valid_to_year"):
         setattr(row, key, int(value) if value not in (None, "") else None)
         return
-    if key in ("key", "label", "description", "status"):
+    if key == "key":
+        # 식별자가 없던 객체는 빈 글자가 아니라 **없음(NULL)** 으로 — 빈 글자는 식별자 「」 가
+        # 있는 것으로 읽혀, 그렇게 되돌린 객체끼리 같은 식별자가 됐다(SP ADR 0123 E2 의 한 줄).
+        restored = _key_of(value)
+        if row.key and restored and row.key != restored:
+            # **식별자 이력도 되돌린다** — 판이 쓴 식별자(K1)를 이력에 붙이고 되돌릴
+            # 식별자(K0)는 뺀다(이력 되돌리기와 같다). 식별자만 쓰던 때는 이력에 K1 이 없어,
+            # 내보내기 · 코어 API 가 「K1 이 K0 로 바뀌었다」 를 못 알렸다 — K1 을 받아 간
+            # 쌍둥이 · 코어 구독은 K0 를 처음 보는 것으로 여겨 같은 객체를 하나 더
+            # 만들었다(SP ADR 0123 E4). 식별자를 없애는 되돌림은 붙이지 않는다 — 옛 식별자를
+            # 적은 줄에는 받는 쪽이 새 식별자를 요구해(OBJECTS-90) 그 줄이 오류다.
+            key_history.remember(row, row.key, restored)
+        row.key = restored
+        return
+    if key in ("label", "description", "status"):
         setattr(row, key, value if value is not None else "")
 
 
@@ -873,6 +936,20 @@ def _alias(
     refused = _refusal(db, user, row, object_type, ctx)
     if refused:
         return bulk.RowPlan(row=index, action="error", label=entry.label, message=refused)
+    kept_key = entry.before.get("key")
+    if kept_key and ctx.keys.get(row.id, row.key) != kept_key:
+        # 옛 식별자를 남긴 별칭(일괄 입력의 `keep_old_key`)은 **식별자가 그 값으로 돌아갔을
+        # 때만** 뺀다 — 식별자 줄이 안 되돌아갔으면(그 사이 바뀜) 객체는 아직 새 식별자이고,
+        # 이 별칭이 옛 번호로 적힌 문서 · 사람의 기억을 잇는다. 같은 객체의 식별자 줄은 이
+        # 줄보다 뒤에 적혀 먼저 되돌려진다(거꾸로 읽는다, SP ADR 0123 E4).
+        return bulk.RowPlan(
+            row=index,
+            action="unchanged",
+            label=entry.label,
+            message=(
+                f"식별자가 {kept_key} 로 되돌아가지 않아 옛 식별자를 남긴 별칭은 그대로 둡니다"
+            ),
+        )
     now = aliases.human_of(db, [row.id]).get(row.id, [])
     # **묶음으로 견준다** — 표의 차례(붙인 시각)와 파일의 차례가 다를 수 있다. 순서로 보면
     # 바뀐 것이 없는데도 「그 뒤에 바뀌었다」 가 되어 되돌리기가 늘 건너뛴다.
@@ -883,18 +960,61 @@ def _alias(
             label=entry.label,
             message="그 뒤에 별칭이 바뀌어 안 되돌립니다",
         )
+    wanted = aliases.load(list(entry.before.get("aliases") or []))
+    # **그 사이 다른 객체가 쓰게 된 별칭은 제외하고 되돌린다** — 판이 뺀 별칭을 그 뒤 검토함 ·
+    # 다른 묶음이 다른 객체에 붙였으면, 되살리면 같은 별칭이 둘이 된다(타입 안에서 하나뿐).
+    # 예전에는 계획이 그것을 안 보고 적용이 OBJECTS-80 으로 작업 전체를 실패시켜, 그 별칭을
+    # 손으로 떼기 전에는 판을 영영 못 되돌렸다(SP ADR 0123 E8). 임자는 말하지 않는다 — 보는
+    # 사람이 못 보는 객체일 수 있다.
+    taken = _held_elsewhere(db, row, object_type, [one.value for one in wanted])
+    held = ""
+    if taken:
+        skip = {compare_key(one) for one in taken}
+        wanted = [one for one in wanted if compare_key(one.value) not in skip]
+        held = f"그 사이 다른 객체가 사용하는 별칭 {len(taken)}개({_quoted(taken)})"
+        if _names([one.value for one in wanted]) == _names(now):
+            return bulk.RowPlan(
+                row=index,
+                action="unchanged",
+                label=entry.label,
+                message=f"되돌릴 것이 {held}뿐이라 그대로 둡니다",
+            )
     if apply:
-        aliases.set_human(
-            db,
-            row,
-            object_type,
-            aliases.load(list(entry.before.get("aliases") or [])),
-            mode="replace",
-        )
+        try:
+            # 겹침 오류는 보는 사람이 그 임자를 볼 수 있을 때만 이름으로 말한다(`viewer`).
+            aliases.set_human(db, row, object_type, wanted, mode="replace", viewer=user)
+        except AppError as caught:
+            # 미리 본 뒤의 틈에 다른 객체가 가져갔다 — 작업 전체가 아니라 이 줄의 오류다
+            # (세이브포인트가 앞 줄까지 거둔다). 별칭을 쓰기 전에 거절하므로 반쯤 쓴 것은 없다.
+            return bulk.RowPlan(
+                row=index, action="error", label=entry.label, message=caught.message
+            )
         db.flush()
     return bulk.RowPlan(
-        row=index, action="update", label=entry.label, message="넣기 전 별칭으로 되돌립니다"
+        row=index,
+        action="update",
+        label=entry.label,
+        message=(
+            f"넣기 전 별칭으로 되돌립니다 — {held}는 제외합니다"
+            if held
+            else "넣기 전 별칭으로 되돌립니다"
+        ),
     )
+
+
+def _held_elsewhere(
+    db: Session, row: ObjectInstance, object_type: ObjectType, values: list[str]
+) -> list[str]:
+    """되살릴 별칭 가운데 **지금 다른 객체가 쓰는 것** — 적은 차례대로. 겹침은 타입 전체에서
+    본다(`aliases.require_free` 와 같은 `taken_by`)."""
+    holders = aliases.taken_by(db, object_type, aliases.HUMAN, values)
+    return [one for one in values if holders.get(compare_key(one)) not in (None, row.id)]
+
+
+def _quoted(values: list[str], *, limit: int = 3) -> str:
+    """「A」 · 「B」 · 「C」 외 n개 — 줄 하나에 실을 만큼만."""
+    shown = " · ".join(f"「{one}」" for one in values[:limit])
+    return f"{shown} 외 {len(values) - limit}개" if len(values) > limit else shown
 
 
 def _names(values: list[Any]) -> set[str]:

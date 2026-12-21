@@ -31,4 +31,13 @@ describe('문서의 그림 표시', () => {
     expect(usesOf(body, ONE)).toBe(2)
     expect(photoIdsIn(body)).toEqual([ONE, TWO])
   })
+
+  it('`![` 만 잔뜩 든 본문도 글 길이만큼만 걸리고, 캡션에 짝 없는 `[` 가 든 것은 그림이 아니다', () => {
+    // 고치기 전 식은 자리마다 줄 끝까지 다시 훑어 4만 번(8만 자)에 1.8초였다(SP ADR 0123 N6).
+    const started = performance.now()
+    expect(photoIdsIn('!['.repeat(40_000))).toEqual([])
+    expect(photoIdsIn(`${'!['.repeat(40_000)}\n![가](photo:${ONE})`)).toEqual([ONE])
+    expect(performance.now() - started).toBeLessThan(500)
+    expect(photoIdsIn(`![a[b](photo:${ONE})`)).toEqual([])
+  })
 })

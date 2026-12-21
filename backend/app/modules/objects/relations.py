@@ -102,6 +102,7 @@ def require_cardinality(
     valid_from: date | None = None,
     valid_to: date | None = None,
     skip: uuid.UUID | None = None,
+    skip_link: uuid.UUID | None = None,
 ) -> None:
     """개수 제약을 지키는가.
 
@@ -110,10 +111,15 @@ def require_cardinality(
 
     유효 기간이 있으면 **기간이 겹치는 선만** 센다(ADR 0039) — 「3월부터 공급사가 B 로 바뀜」
     은 A 의 선(~3월)과 B 의 선(3월~)이 함께 있어도 같은 때에는 하나다. 기간이 빈 선은 늘
-    살아 있어 무엇과도 겹친다(꺼진 종류는 예전 그대로). `skip` 은 고치는 그 선 자신.
+    살아 있어 무엇과도 겹친다(꺼진 종류는 예전 그대로). `skip` 은 고치는 그 선 자신,
+    `skip_link` 는 옮기는 원 표 선(`object_links`) 자신이다 — 병합이 진 쪽의 원 표 선을 이긴
+    쪽으로 옮길 때, 그 선은 아직 진 쪽에 걸려 있어 바뀌지 않는 원 표 끝(부서 · 계정)에서
+    세어졌다. 안 빼던 때는 부서 쪽이 하나만인 종류의 선을 다른 선이 없는데도 「하나만」 에
+    걸린 것으로 보고 버렸다(SP ADR 0123 N4).
     """
     period = edges.overlaps(ObjectRelation, valid_from, valid_to)
     mine = ObjectRelation.id != skip if skip is not None else true()
+    mine_link = ObjectLink.id != skip_link if skip_link is not None else true()
     src_limited = kind.cardinality in ("one_to_one", "many_to_one")
     dst_limited = kind.cardinality in ("one_to_one", "one_to_many")
 
@@ -129,7 +135,7 @@ def require_cardinality(
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id
+                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id, mine_link
             )
         )
         if existing is not None:
@@ -148,7 +154,7 @@ def require_cardinality(
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id
+                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id, mine_link
             )
         )
         if existing is not None:

@@ -32,6 +32,9 @@
   갖는다.
 - **그 사이 다른 객체가 가져간 별칭은 빼고 되돌린다** — 되살리면 같은 별칭이 둘이 된다.
   남는 것이 없으면 그 줄은 「그대로」 다.
+- **적용은 줄을 잠그고 다시 읽은 뒤 판정하고 쓴다**(`_get`) — 「그 사이 바뀌었나」 를 본 뒤
+  쓰기까지의 몇 ms 틈에 커밋된 화면 저장을 판 전 값으로 덮지 않게. 판 행도 잠그고 「이미
+  되돌렸나」 를 본다 — 같은 판의 적용 둘이 함께 돌아도 한 번만 되돌린다(SP ADR 0123 E9).
 """
 
 from __future__ import annotations
@@ -57,12 +60,20 @@ from app.modules.ontology import interfaces, managed
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
 from app.modules.ontology.services import InvalidValue, check_value
 from app.shared import audit
+from app.shared.batches import chunks
 from app.shared.errors import AppError, Forbidden, NotFound, code
 from app.shared.permissions import require_owner_edit
 from app.shared.text import compare_key
 
 #: 한 질의에 담을 id 수 — 수만 개를 한 `IN` 에 넣으면 계획 수립이 먼저 느려진다.
 CHUNK = 500
+
+#: 적용이 줄(객체 · 선)을 읽을 때의 잠금 — `FOR NO KEY UPDATE`, 되돌림이 쓰는 UPDATE 가 어차피
+#: 잡는 바로 그 잠금이다(SP ADR 0123 E9). 화면 고치기 · 이력 되돌리기(`FOR UPDATE`)와 다른
+#: 쓰기는 이것을 기다리고, 그 객체를 가리키는 줄을 넣는 쪽(관계 · 별칭 · 지켜보기 — 외래키
+#: 검사가 `FOR KEY SHARE` 를 잡는다)은 안 막는다. `FOR UPDATE` 면 수만 줄을 되돌리는 몇 분 동안
+#: 그 객체들에 선 하나 못 잇는다. 계획은 아무것도 안 쓰므로 잠그지 않는다.
+_ROW_LOCK: dict[str, Any] = {"key_share": True}
 
 
 @dataclass
@@ -157,6 +168,11 @@ def run_undo(
 ) -> Outcome:
     """무엇이 되돌아가나 — `apply` 면 그대로 되돌린다. **커밋은 부르는 쪽이 한다.**"""
     out = Outcome(run=run, plan=bulk.Plan())
+    # **판을 잠그고 다시 읽는다** — 「이미 되돌렸나」 를 잠금 아래에서 본다. 안 잠그면 워커가
+    # 둘인 설치에서 같은 판의 적용 둘이 함께 「아직」 을 보고 둘 다 되돌렸다(SP ADR 0123 E9).
+    # 같은 판의 둘째는 첫째가 끝날 때까지 기다렸다가 「이미 되돌린 판입니다」 를 본다(계획을
+    # 확인한 적용이면 지문이 달라 JOBS-0020). 판 행은 이 되돌리기 말고는 아무도 안 고친다.
+    db.refresh(run, with_for_update=True)
     if run.undone_at is not None:
         out.plan.errors.append(
             f"이미 되돌린 판입니다({run.undone_at:%Y-%m-%d %H:%M}). {run.undo_note}".strip()
@@ -185,15 +201,23 @@ def run_undo(
         if one.table_name in ("object_relations", "object_links") and one.action == "create"
     }
     total = len(entries)
-    # **적용은 세이브포인트 안에서** — 줄마다 flush 하므로, 뒤 줄이 오류면 앞 줄이 이미 DB 에
-    # 있다. 워커는 결과가 무엇이든 커밋하므로 여기서 거둬야 전부 아니면 무가 된다.
-    savepoint = db.begin_nested() if apply else None
     ctx = _Context(
         run=run,
         now=db.execute(select(func.now())).scalar_one(),
         types=types,
         kinds={one.slug: one for one in db.scalars(select(RelationType))},
     )
+    if apply:
+        # **이 판이 만들거나 고친 객체를 먼저, 한 id 차례로 잠근다**(`_hold_made_rows`) — 그
+        # 뒤 이 판이 이은 선의 줄을 잠근다(`_hold_made_lines`). 관계 파일 적용 · 일괄 수정 ·
+        # 병합도 객체 줄을 id 차례로 한 번에, 선의 줄을 뒤에 잡는다 — 줄마다 잡으면 그
+        # 쓰기들과 서로 기다려 교착한다. 세이브포인트 **밖에서** — 오류로 거두는 세이브포인트가
+        # 잠금까지 풀지 않게(SP ADR 0123 E9).
+        _hold_made_rows(db, entries)
+        _hold_made_lines(db, entries)
+    # **적용은 세이브포인트 안에서** — 줄마다 flush 하므로, 뒤 줄이 오류면 앞 줄이 이미 DB 에
+    # 있다. 워커는 결과가 무엇이든 커밋하므로 여기서 거둬야 전부 아니면 무가 된다.
+    savepoint = db.begin_nested() if apply else None
     for done, entry in enumerate(entries, start=1):
         if on_progress is not None and (done % 200 == 0 or done == total):
             on_progress("되돌리기", done, total)
@@ -244,6 +268,55 @@ def run_undo(
     return out
 
 
+def _hold_made_rows(db: Session, entries: list[BundleUndoEntry]) -> None:
+    """적용이 줄을 돌기 전에 — 이 판이 만들거나 고친 객체(객체 줄 · 별칭 줄의 객체)를 **id
+    차례로 한 번에** 잠근다(`relations.hold_ends` 의 `also` — 관계 파일 적용이 끝을 잡는 것과
+    같은 문장 · 같은 차례). `_object` · `_alias` 가 어차피 같은 잠금으로 쥘 줄이다. 그 줄들을
+    줄마다(기록의 역순) 잡으면, 앞에서 쥔 큰 id 를 든 채 작은 id 를 기다리는 동안 객체 줄을
+    id 차례로 한 번에 잡는 다른 쓰기(관계 파일 적용 · 일괄 수정 · 병합)와 서로 기다린다.
+
+    다시 이을 선의 개수 제약 끝(SP ADR 0123 N4 — 묶음 되돌리기 몫)은 아직 들이지 않았다.
+    들일 때는 그 끝을 **이 한 문장에** 함께 넘긴다 — 끝과 객체 줄이 한 id 차례여야 한다."""
+    rows = {
+        entry.target_id
+        for entry in entries
+        if entry.table_name in ("objects", "object_aliases")
+    }
+    rel.hold_ends(db, (), also=rows)
+
+
+def _hold_made_lines(db: Session, entries: list[BundleUndoEntry]) -> None:
+    """이 판이 이었거나 고친 선의 줄(두 표)을 id 차례로 잠근다 — 객체 줄(`_hold_made_rows`)
+    뒤에. 줄마다 잡으면 그 사이 화면의 관계 수정이 껴, 다른 줄이 본 판정과 그 선의 줄이
+    어긋난다(SP ADR 0123 E9)."""
+    made: dict[str, set[uuid.UUID]] = {"object_relations": set(), "object_links": set()}
+    for one in entries:
+        if one.table_name in made and one.action in ("create", "update"):
+            made[one.table_name].add(one.target_id)
+    for model, table in ((ObjectRelation, "object_relations"), (ObjectLink, "object_links")):
+        for part in chunks(sorted(made[table]), CHUNK):
+            db.execute(
+                select(model.id)
+                .where(model.id.in_(part))
+                .order_by(model.id)
+                .with_for_update(**_ROW_LOCK)
+            ).all()
+
+
+def _get[Row: (ObjectInstance, ObjectRelation, ObjectLink)](
+    db: Session, model: type[Row], target_id: uuid.UUID, apply: bool
+) -> Row | None:
+    """줄 하나 — 적용이면 **잠그고 다시 읽는다**(`_ROW_LOCK` · `populate_existing`). 「그 사이
+    바뀌었나」 를 본 뒤 칸을 통째로 쓰기까지의 틈에 커밋된 화면 저장을 판 전 값으로 덮지
+    않게(SP ADR 0123 E9 — 화면 수정 · 이력 되돌리기와 같은 방식). 세션에 이미 실린 줄이어도
+    잠근 뒤의 값으로 다시 채운다. 세션에 실린 변경을 먼저 쓴다 — 다시 채우기가 그것을 덮지
+    않게. 계획은 아무것도 안 쓰므로 잠그지 않는다."""
+    if not apply:
+        return db.get(model, target_id)
+    db.flush()
+    return db.get(model, target_id, with_for_update=_ROW_LOCK, populate_existing=True)
+
+
 # --- 줄마다 -----------------------------------------------------------------------
 
 
@@ -283,7 +356,8 @@ def _object(
     cut: set[uuid.UUID],
     apply: bool,
 ) -> bulk.RowPlan:
-    row = db.get(ObjectInstance, entry.target_id)
+    # 적용이면 잠그고 다시 읽는다 — 읽은 값으로 「그 사이 바뀌었나」 를 보고 칸을 통째로 쓴다.
+    row = _get(db, ObjectInstance, entry.target_id, apply)
     if row is None or row.deleted_at is not None:
         return bulk.RowPlan(
             row=index, action="unchanged", label=entry.label, message="이미 없습니다"
@@ -575,7 +649,8 @@ def _relation(
     cut: set[uuid.UUID],
     apply: bool,
 ) -> bulk.RowPlan:
-    edge = db.get(ObjectRelation, entry.target_id)
+    # 객체 줄과 같다 — 적용이면 잠그고 다시 읽어 「그 사이 바뀌었나」 를 본 뒤 쓴다(`_get`).
+    edge = _get(db, ObjectRelation, entry.target_id, apply)
     if entry.action == "create":
         if edge is None:
             return bulk.RowPlan(
@@ -892,7 +967,7 @@ def _missing_end(db: Session, before: dict[str, Any]) -> str:
 def _link(
     db: Session, user: User, entry: BundleUndoEntry, index: int, ctx: _Context, *, apply: bool
 ) -> bulk.RowPlan:
-    link = db.get(ObjectLink, entry.target_id)
+    link = _get(db, ObjectLink, entry.target_id, apply)
     if link is None:
         return bulk.RowPlan(
             row=index, action="unchanged", label=entry.label, message="이미 끊겼습니다"
@@ -923,7 +998,7 @@ def _alias(
     *,
     apply: bool,
 ) -> bulk.RowPlan:
-    row = db.get(ObjectInstance, entry.target_id)
+    row = _get(db, ObjectInstance, entry.target_id, apply)
     if row is None or row.deleted_at is not None:
         return bulk.RowPlan(
             row=index, action="unchanged", label=entry.label, message="객체가 이미 없습니다"

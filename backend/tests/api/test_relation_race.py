@@ -10,7 +10,8 @@
 보고 그대로 넣는다(201). 시각에 기대지 않는다 — 기다리는 것을 DB 에서 본다.
 
 `_race` · `_blocked_or_done` 은 SP 에서는 식별자 잠금(ADR 0105) 시험에 있다 — 그것을 아직
-들이지 않아 여기 둔다. 묶음 되돌리기의 잠금 시험(`test_bundle_undo_race`)도 이것을 쓴다.
+들이지 않아 여기 둔다. `_held_add` 는 SP 에서 묶음 되돌리기의 다시 잇기 잠금(ADR 0123 N4)
+시험이 쓴다 — 그 고침을 들일 때 함께 쓴다.
 """
 
 from __future__ import annotations

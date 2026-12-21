@@ -65,8 +65,9 @@ ACCOUNT_TOKEN_REVOKED = "account.token_revoked"
 「소유자 · 토큰 이름」, changes 에 소유자 · 앞자리 · 범위, 사유는 reason. 연동이 갑자기
 401 을 받기 시작한 날 「누가 왜 끊었나」 를 답하는 줄이다."""
 LOGIN_THROTTLED = "auth.login_throttled"
-"""같은 계정의 실패가 문턱을 넘어 응답을 늦추기 시작했다. 실패마다 남기면 넘치므로
-문턱을 넘는 순간 한 번만."""
+"""같은 계정의 실패가 문턱을 넘어 그 아이디의 로그인을 잠시 받지 않기 시작했다(로그인 시도
+제한, 429). 실패마다 남기면 넘치므로 문턱을 넘는 순간 한 번만 — 계정이 없는 아이디는 같은 때에
+같이 막지만 가리킬 계정이 없어 남기지 않는다."""
 PORTAL_LOGIN = "auth.portal_login"
 """HWAX 포털이 보증한 신원으로 로그인했다(ADR 0009) — 통로(`actor_client`)는 `hwax-portal`,
 changes 에 포털의 `sub` · 무엇으로 찾았나(`matched_by`: email | sub) · `jti`. 비밀번호 로그인은

@@ -796,8 +796,11 @@ class Settings(BaseSettings):
         return f"/{cleaned}" if cleaned else ""
 
     login_delay_after: int = 5
-    """같은 계정의 로그인 실패가 이 횟수부터 응답을 늦춘다. **잠그지 않는다** —
-    관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다."""
+    """같은 아이디(계정이 있든 없든)의 로그인 실패가 이 횟수부터, 실패할 때마다 그
+    아이디의 다음 시도를 `LOGIN_DELAY_STEP_SECONDS` 씩 늘려(`LOGIN_DELAY_MAX_SECONDS`
+    까지) 받지 않는다 — 비밀번호를 견주지 않고 곧바로 429 · `Retry-After`. **잠그지
+    않는다** — 관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다(SP ADR 0123
+    B2 · B8 전에는 그 요청을 재워 늦췄다)."""
     login_delay_step_seconds: int = 2
     login_delay_max_seconds: int = 30
     login_failure_window_minutes: int = 15

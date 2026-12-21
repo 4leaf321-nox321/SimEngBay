@@ -97,7 +97,10 @@ class WorkspaceReference:
     count: int
     blocks_delete: bool
     """지우려면 먼저 정리해야 하는가. **DB 가 RESTRICT 로 거부하는 것은 반드시
-    True 다** — False 로 두면 화면은 지울 수 있다고 말하고 서버는 500 을 낸다."""
+    True 다** — False 로 두면 화면은 지울 수 있다고 말하고 서버는 500 을 낸다.
+    CASCADE 라도 **사람이 만든 것이 함께 사라지면** True 로 둔다(저장된 뷰 · 홈의 지표 —
+    자료 이동으로 넘길 수 있고, 지우면 되살릴 길이 백업뿐이다, SP ADR 0123 G6). SET NULL 이
+    아닌 부서 외래 키는 모두 어느 줄로든 서야 한다(`test_workspace_delete_refs.py`)."""
 
 
 @dataclass(frozen=True)

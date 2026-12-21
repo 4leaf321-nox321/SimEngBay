@@ -676,6 +676,17 @@ def workspace_reference(
         )
         or 0
     )
+    # 부서와 함께 쓰는 저장된 뷰 — 외래키가 CASCADE 라 DB 는 막지 않고 부서와 함께 지운다.
+    # 안 세면 확인 창이 「지워도 잃는 자료가 없습니다」 라고 말하고 그 뷰가 말없이 사라진다
+    # (SP ADR 0123 G6). 막는다 — 자료 이동으로 넘기거나 정리한 뒤에 지운다.
+    views = (
+        db.scalar(
+            select(func.count())
+            .select_from(SavedView)
+            .where(SavedView.workspace_id == workspace_id)
+        )
+        or 0
+    )
     return [
         extensions.WorkspaceReference(
             table="objects", label="객체", count=count, blocks_delete=True
@@ -691,6 +702,9 @@ def workspace_reference(
             label="이 부서를 가리키는 객체(속성)",
             count=int(referring),
             blocks_delete=True,
+        ),
+        extensions.WorkspaceReference(
+            table="saved_views", label="저장된 뷰", count=int(views), blocks_delete=True
         ),
     ]
 

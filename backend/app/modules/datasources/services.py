@@ -4274,6 +4274,30 @@ def workspace_content(
     ]
 
 
+def workspace_reference(
+    db: Session, workspace_id: uuid.UUID
+) -> list[extensions.WorkspaceReference]:
+    """부서 삭제 확인 — 이 부서에 넣는 데이터 소스. 외래키가 RESTRICT 라 **DB 가 거부한다.**
+
+    통폐합 이동(`workspace_content`)만 등록하고 이것을 빠뜨렸을 때, 객체가 아직 없는 부서(첫
+    동기화 전 · 자료 이동에서 데이터 소스만 빼고 옮긴 부서)를 지우면 확인 창은 「지워도 잃는
+    자료가 없습니다」 라고 말하고 삭제는 500 이었다(SP ADR 0123 F11). 비활성
+    소스도 센다 — 행이 남아 있으면 DB 는 그대로 막는다."""
+    count = (
+        db.scalar(
+            select(func.count())
+            .select_from(DataSource)
+            .where(DataSource.workspace_id == workspace_id)
+        )
+        or 0
+    )
+    return [
+        extensions.WorkspaceReference(
+            table="data_sources", label="데이터 소스", count=int(count), blocks_delete=True
+        )
+    ]
+
+
 # --- 멎음 — 홈 「남은 일」 · 객체 응답의 신선도 ----------------------------------
 
 #: 간격의 이 배를 넘도록 안 돌았으면 「멎었다」 로 본다. 딱 한 배로 보면 5분 간격에서

@@ -303,9 +303,26 @@ def basic_text(
     return f"{object_type.label} · " + " · ".join(parts)[:TEXT_MAX]
 
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+#: 제목 줄 — `#` 1~6개와 빈칸 뒤의 글 전부. 끝의 빈칸 · 닫는 `#` 은 `_heading_text` 가 뗀다.
+#:
+#: **끝을 정규식으로 떼지 않는다** — `(.*?)[ \t]*#*[ \t]*$` 로 떼던 때는 글 뒤에 긴 빈칸이
+#: 있고 그 뒤에 글자가 또 있는 줄(「# a」 + 빈칸 1,600개 + 「b」)에서, 게으른 칸이 한 자 늘
+#: 때마다 두 빈칸 칸의 나눔을 다 따져 글자 수의 세제곱만큼 걸렸다 — 1,600자에 3.9초, 1만 자면
+#: 15분이 넘고 그동안 뜻 계산(워커)이 섰다(SP ADR 0123 N6, 아래 `_LINK` 와 함께 고침).
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^[ \t]*(```|~~~)")
-_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+#: 링크 · 그림 — 글만 남긴다. **글 칸에서 `[` 를, 주소 칸에서 `]` 를 뺀다** — 그래야 한 자리의
+#: 훑기가 다음 `[` · `]` 앞에서 끊겨 줄 길이에 비례해 끝난다. 빼지 않았을 때는 `[` 만 잔뜩 든
+#: 제목 줄에서 자리마다 줄 끝까지 다시 훑어 글자 수의 제곱만큼 걸렸다(2만 자 1.2초 — 본문
+#: 상한 100만 자면 수십 분, SP ADR 0123 N6). 주소에 `]` 가 든 링크(`[a](http://[::1]/)`)는
+#: 글로 줄지 않는다 — 드물어 받아들였다.
+_LINK = re.compile(r"!?\[([^\[\]\n]*)\]\([^)\]\n]*\)")
+
+
+def _heading_text(raw: str) -> str:
+    """제목 줄의 글 — 끝의 빈칸, 닫는 `#`, 그 앞의 빈칸을 뗀다(「제목 ##」 → 「제목」). 떼던
+    정규식 `[ \\t]*#*[ \\t]*$` 와 결과가 같다(그 꼴로 뗄 수 있는 가장 긴 끝을 뒤에서부터)."""
+    return raw.rstrip(" \t").rstrip("#").rstrip(" \t")
 
 
 def plain_heading(raw: str) -> str:
@@ -385,7 +402,7 @@ def sections(body: str) -> list[Section]:
         flush()
         lines = []
         level = len(found.group(1))
-        title = plain_heading(found.group(2))
+        title = plain_heading(_heading_text(found.group(2)))
         slug = slug_of(title)
         used[slug] = used.get(slug, 0) + 1
         anchor = slug if used[slug] == 1 else f"{slug}-{used[slug]}"

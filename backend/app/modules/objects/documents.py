@@ -41,6 +41,7 @@ from app.modules.objects.models import (
     ObjectDocumentRevision,
     ObjectInstance,
 )
+from app.modules.objects.services import require_no_nul
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectType, PropertyDef
 from app.shared import audit
@@ -328,6 +329,8 @@ def write_body(
     묶음 되돌리기가 이 묶음이 만든 객체를 「그 뒤에 고쳐졌다」 로 보고 안 지웠다(0.4.106)."""
     if found is None:
         found = lock_document(db, row.id, key)
+    require_no_nul("문서 본문", body)
+    require_no_nul("고친 까닭", note)
     body = body.replace("\r\n", "\n")
     if found is not None and found.body == body:
         return found, False

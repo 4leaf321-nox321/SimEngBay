@@ -57,6 +57,7 @@ from app.modules.objects.services import (
     properties_of,
     require_key_free,
     require_label_fits,
+    require_no_nul,
     stored_text,
 )
 from app.modules.ontology import conversion, interfaces, managed
@@ -737,6 +738,7 @@ def alias_values(raw: Any) -> tuple[list[aliases.Incoming], list[str]]:
     items = raw if isinstance(raw, list | tuple) else str(raw).split(MULTI_SEP)
     asked: list[aliases.Incoming] = []
     for one in items:
+        require_no_nul("별칭", *(_texts(one)))
         if isinstance(one, dict):
             value = str(one.get("value") or "").strip()
             kind = str(one.get("kind") or aliases.HUMAN).strip()
@@ -773,6 +775,13 @@ def alias_values(raw: Any) -> tuple[list[aliases.Incoming], list[str]]:
         unique.append(one)
     long = [one.value for one in unique if len(one.value) > aliases.MAX_VALUE]
     return [one for one in unique if len(one.value) <= aliases.MAX_VALUE], long
+
+
+def _texts(one: Any) -> list[str]:
+    """별칭 칸 하나의 글자들 — 글자이거나 `{value, source, note}`."""
+    if isinstance(one, dict):
+        return [str(value) for value in one.values() if value is not None]
+    return [str(one)]
 
 
 def _is_blank(raw: Any) -> bool:
@@ -1488,6 +1497,8 @@ def _plan_row(
             )
     if raw_label not in (_MISSING, None):
         require_label_fits(str(raw_label).strip())
+    if raw_description not in (_MISSING, None):
+        require_no_nul("설명", str(raw_description))
 
     if existing is None:
         if raw_label is _MISSING or raw_label is None or not str(raw_label).strip():

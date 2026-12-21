@@ -831,7 +831,7 @@ def _moved(
         to = str(found.get("moved_to") or "")
         if before is not None and before.get("at") == at:
             continue
-        known[slug] = {"to": to, "at": at, "seen": now}
+        known[slug] = {"to": to, "at": at, "seen": _seen_floor(db, sources.get(slug)) or now}
         if not to:
             out.notes.append(
                 f"{slug}: 허브가 이 타입의 객체를 공개하지 않는 타입으로 옮겼습니다({at}) "
@@ -896,12 +896,37 @@ def _moved(
     return known
 
 
+#: 처음 본 옮기기의 원 타입에 객체가 하나도 없을 때의 선 — 그 뒤에 온 것은 모두 옮긴 뒤 다시
+#: 받은 것이라 아무것도 사용 중지하지 않는다.
+_NOTHING_BEFORE = datetime.min.replace(tzinfo=UTC).isoformat()
+
+
+def _seen_floor(db: Session, origin: DataSource | None) -> str | None:
+    """처음 본 옮기기의 「그때까지」 — 그 순간 원 타입 객체의 **마지막 고친 때**(DB 의 값). 이
+    선과 같거나 앞서 고쳐진 것만 사용 중지한다(`_retire_moved`).
+
+    예전에는 이 설치의 시계(`datetime.now`)를 적었다 — 객체의 고친 때는 DB 의 시계(`now()`)라
+    둘을 견주면 시계가 어긋난 만큼 틀렸다. 앱 · 워커와 DB 가 다른 서버이거나 시계가 뒤로 튀는
+    PC 에서 앱의 시계가 1초 늦으면, 옮기기를 처음 본 그 차례에 받은 객체(허브가 고친 뒤 옮긴
+    것)는 「처음 본 뒤에 고쳐짐」 으로 읽혀 **영영 사용 중지되지 않았다** — 선은 한 번만 적는다
+    (SP ADR 0105 5b). 이 선은 시계를 안 읽는다 — 견주는 두 값이 같은 칸이다. 원 타입의 소스가
+    없으면(받지 않는다) None."""
+    if origin is None:
+        return None
+    last = db.scalar(
+        select(func.max(ObjectInstance.updated_at)).where(
+            ObjectInstance.type_id == origin.type_id
+        )
+    )
+    return last.isoformat() if last is not None else _NOTHING_BEFORE
+
+
 def _retire_moved(
     db: Session, actor: User | None, origin: DataSource, target: DataSource, seen: str
 ) -> tuple[int, int]:
     """원 타입의 소스가 받아 온 객체 가운데 간 곳의 소스가 **같은 외부 식별자**로 받아 온 것을
-    사용 중지한다 — (중지한 수, 아직 간 곳에 없는 수). 처음 본 때(`seen`) 뒤에 고쳐진 것은
-    그대로 둔다(`_moved`).
+    사용 중지한다 — (중지한 수, 아직 간 곳에 없는 수). 처음 본 때의 선(`seen`, `_seen_floor`)
+    뒤에 고쳐진 것은 그대로 둔다(`_moved`).
 
     ⚠️ **두 소스가 이 설치의 같은 타입에 넣으면 아무것도 안 한다** — 같은 허브 주소를 가리키는
        사람이 만든 형제 코어 소스도 구독이 본다(`_own_sources`). 원 타입과 간 곳이 이 설치의 한
@@ -921,7 +946,8 @@ def _retire_moved(
         ObjectInstance.type_id == origin.type_id,
         ObjectInstance.deleted_at.is_(None),
         ObjectInstance.status == "active",
-        ObjectInstance.updated_at < since,
+        # 선과 **같은** 것도 — 선이 그때 원 타입의 마지막 고친 때 자체다(`_seen_floor`).
+        ObjectInstance.updated_at <= since,
     )
     arrived = exists().where(
         theirs.kind == aliases.source_kind(target.slug),

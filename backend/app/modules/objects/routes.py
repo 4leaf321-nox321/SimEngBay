@@ -207,6 +207,7 @@ from app.modules.objects.services import (
     patched_properties,
     properties_of,
     require_key_free,
+    require_no_nul,
     require_refs_exist,
     require_unique_properties,
     require_year_order,
@@ -3424,6 +3425,8 @@ def create_object(
         db, user, object_type, payload.workspace_slug, code_value=code("OBJECTS", 15)
     )
     key = normalize_key(object_type, payload.key)
+    require_no_nul("이름", payload.label)
+    require_no_nul("설명", payload.description)
     require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
     require_year_order(payload.valid_from_year, payload.valid_to_year)
 
@@ -3485,6 +3488,8 @@ def update_object(
 
     managed.require_objects_editable(object_type)
     _require_base(row, payload.base_updated_at)
+    require_no_nul("이름", payload.label)
+    require_no_nul("설명", payload.description)
     before = audit_state(row)
 
     if payload.key is not None:

@@ -142,8 +142,27 @@ KEY_MAX = 120
 LABEL_MAX = 200
 
 
+#: DB 가 못 담는 글자 — Postgres 의 text 는 NUL(`\x00`)을 못 담고, JSONB 는 `\u0000` 을
+#: 거절한다. 그대로 보내면 드라이버 · DB 가 거절한 것이 500 「서버 오류」 로 나갔다(SP ADR
+#: 0105 2.2 — 이름 · 설명 · 속성 · 문서 본문 · 행으로 넣기). 받는 자리에서 칸 이름과 함께
+#: 422 로 말한다. 여기서 못 본 자리는 오류 처리기가 같은 말로 422 를 낸다(`errors.py`).
+NUL = "\x00"
+
+
+def require_no_nul(what: str, *values: str | None) -> None:
+    """글자 칸에 NUL(`\\x00`)이 들었으면 그 칸 이름과 함께 거절한다(422)."""
+    if any(value and NUL in value for value in values):
+        raise InvalidValue(
+            code("OBJECTS", 163),
+            f"{what}에 보이지 않는 NUL 문자(\\x00)가 들어 있습니다 — DB 에 저장할 수 없는 "
+            "글자입니다. 그 문자를 삭제하고 다시 보내 주세요(파일 · 복사한 글에 섞여 오곤 "
+            "합니다).",
+        )
+
+
 def normalize_key(object_type: ObjectType, key: str | None) -> str | None:
     """타입의 `key_policy` 에 비추어 식별자를 받아들이거나 거절한다."""
+    require_no_nul("식별자", key)
     key = (key or "").strip() or None
 
     if object_type.key_policy == "none":
@@ -168,6 +187,7 @@ def normalize_key(object_type: ObjectType, key: str | None) -> str | None:
 
 def require_label_fits(label: str) -> None:
     """이름이 칸에 들어가나 — 화면 요청은 스키마가 보고, 파일 가져오기가 이것을 부른다."""
+    require_no_nul("이름", label)
     if len(label) > LABEL_MAX:
         raise InvalidValue(
             code("OBJECTS", 7),

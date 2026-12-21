@@ -1,4 +1,4 @@
-"""도메인이 공통 화면에 자기를 끼우는 자리 — **일곱.**
+"""도메인이 공통 화면에 자기를 끼우는 자리 — **여덟.**
 
 공통 틀에는 도메인을 모르는 화면이 있고, 그것들은 도메인이 무엇인지 모른다.
 
@@ -8,6 +8,7 @@
     부서 자료 옮기기     -> contents        이 부서가 가진 것을 어떻게 옮기나
     객체의 연도 추론     -> temporal_source  이 객체가 언제 쓰였나
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
+    첨부 목록 · 내려받기 -> attachment_reader 그 자료를 지금 볼 수 있나
     계정 정지 · 삭제 · STE 해제 -> access_reduced  그 사람이 바깥에 남긴 자격을 거둔다
 
 ## 왜 레지스트리인가
@@ -191,6 +192,11 @@ class AttachmentOwner:
 #: 묻는다 — 칸이 지워졌거나 종류가 바뀐 뒤에도 이미 붙은 것은 뗄 수 있어야 한다.
 AttachmentOwnerProvider = Callable[[Session, User, uuid.UUID, str | None], AttachmentOwner]
 
+#: (db, 사람, 자료 id) -> 그 자료에 붙은 첨부를 **읽을 수 있나**(목록 · 내려받기 ·
+#: 미리보기). 자료 표마다 하나. 붙이는 길(`AttachmentOwnerProvider`)과 따로다 — 붙이려면
+#: 고칠 수 있어야 하고, 읽으려면 볼 수 있으면 된다.
+AttachmentReaderProvider = Callable[[Session, User, uuid.UUID], bool]
+
 #: (db, 그 사람, 바꾼 사람) — 계정의 접근이 **줄어든 것을 커밋한 뒤에** 부른다(정지 · 삭제 ·
 #: STE 사용 해제). 도메인이 그 사람 명의로 바깥에 남긴 자격(STE 토큰)을 거둔다.
 AccessReducedProvider = Callable[[Session, User, User | None], None]
@@ -201,6 +207,7 @@ _references: list[ReferenceProvider] = []
 _contents: list[ContentProvider] = []
 _temporal: list[TemporalProvider] = []
 _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
+_attachment_readers: dict[str, AttachmentReaderProvider] = {}
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 #: 확장이 코드 · 설정에서 slug · 키를 글자로 쓰는 타입 — slug → 까닭(ADR 0093).
 _type_guards: list[Callable[[Session], dict[str, str]]] = []
@@ -335,6 +342,24 @@ def access_reduced(db: Session, user: User, actor: User | None) -> None:
                 getattr(provider, "__qualname__", provider),
                 exc_info=True,
             )
+
+
+def register_attachment_reader(owner_table: str, provider: AttachmentReaderProvider) -> None:
+    """그 표의 자료에 붙은 첨부를 **읽을 때** 그 자료를 볼 수 있는지 묻는 길 — 목록 ·
+    내려받기 · 미리보기 · 떼기가 모두 지난다.
+
+    등록하지 않은 표는 예전 동작이다 — 첨부의 부서(`workspace_id`)만 본다. 그 표에 부서
+    말고도 가리는 판정이 있으면 등록한다: 객체는 지워도 첨부 행이 그대로라, 등록 전에는 객체는
+    404 인데 그 객체의 파일은 id 만으로 내려받아졌다(SP ADR 0123 A2)."""
+    _attachment_readers[owner_table] = provider
+
+
+def attachment_readable(
+    db: Session, user: User, owner_table: str, owner_id: uuid.UUID
+) -> bool:
+    """등록된 표면 그 답, 아니면 참(부르는 쪽이 첨부의 부서만 본다)."""
+    provider = _attachment_readers.get(owner_table)
+    return True if provider is None else provider(db, user, owner_id)
 
 
 def has_temporal_source() -> bool:

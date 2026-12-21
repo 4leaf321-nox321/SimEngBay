@@ -274,6 +274,7 @@ def _register_extensions() -> None:
     extensions.register_workspace_content(metrics_services.workspace_content)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).
     extensions.register_attachment_owner("objects", objects_attachments.owner)
+    extensions.register_attachment_reader("objects", objects_attachments.readable)
     # 게시글의 첨부 — 작성자가 자기 글에 붙이고 뗀다(ADR 0033). 안 걸면 첨부의 예전 규칙
     # (전역은 시스템 관리자만)이 걸려 작성자가 파일을 못 붙인다.
     extensions.register_attachment_owner(

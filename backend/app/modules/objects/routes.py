@@ -918,7 +918,12 @@ def summary(
         le=summary_service.MAX_BUCKET_PAGE,
         description="막대를 몇 개까지(쪽) — 기본 30, 쪽으로 넘길 때 500 까지",
     ),
-    offset: int = Query(default=0, ge=0, description="몇 번째 막대부터(0 부터)"),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        le=summary_service.MAX_OFFSET,
+        description="몇 번째 막대부터(0 부터)",
+    ),
     split_limit: int = Query(
         default=summary_service.MAX_SPLITS,
         ge=1,
@@ -929,7 +934,12 @@ def summary(
             "없는 값은 막대마다 「그 밖에」(`other_part`)로 묶인다(ADR 0079)"
         ),
     ),
-    split_offset: int = Query(default=0, ge=0, description="몇 번째 세부 기준 값부터(0 부터)"),
+    split_offset: int = Query(
+        default=0,
+        ge=0,
+        le=summary_service.MAX_OFFSET,
+        description="몇 번째 세부 기준 값부터(0 부터)",
+    ),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),
@@ -1407,7 +1417,7 @@ def summary_export(
     limit: int = Query(
         default=summary_service.MAX_BUCKETS, ge=1, le=summary_service.MAX_BUCKET_PAGE
     ),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=summary_service.MAX_OFFSET),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),

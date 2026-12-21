@@ -122,11 +122,12 @@ interface Props {
   settings: SummarySettings
   onSettings: (next: SummarySettings) => void
   /** 막대를 눌렀을 때 — 걸 수 있는 축이면 부른다. 날짜 축이면 그 칸의 범위(`gte` · `lt`)를
-   *  함께 준다 — 키 하나를 `eq` 로 걸면 0건이다. */
+   *  함께 준다 — 키 하나를 `eq` 로 걸면 0건이다. `lt` 가 없으면 끝이 열렸다(9999년의 마지막
+   *  기간). */
   onPick: (
     field: string,
     key: string | null,
-    range?: { gte: string; lt: string } | null,
+    range?: Bucket['range'],
     drill?: Bucket['drill'],
   ) => void
   onClose: () => void

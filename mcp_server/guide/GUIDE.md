@@ -1321,6 +1321,7 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
 - 「그 칸이 뭔데」 는 `buckets[].key` 를 조건 값으로 `objects_list` — 기준이 `properties.<키>`
   면 field `<키>`, 다른 타입의 칸이면 그 주소, key 가 null 이면 `empty`. **날짜 칸은 `range` 로** —
   `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).
+  `range.lt` 가 null 이면 끝이 열린 기간(9999년의 마지막 기간)이라 `gte` 하나만 건다.
 - **세부 기준 값은 기본 12개**(큰 것부터) — 더 보려면 `split_limit`(200 까지) · `split_offset` 으로
   넘긴다(`split_offset + len(splits) < split_total` 면 다음 쪽). 이 쪽에 없는 값은 칸마다 `other_part`
   (「그 밖에 N종류」)로 묶여 `parts` 와 합이 칸의 `count` 다 — 「그 밖에」 를 빼고 옮기지 않는다.
@@ -2236,6 +2237,16 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 - `overlap` — 한 기록이 여러 셀에 든다(여러 값 기준 · 여럿과 이어진 걸음). 셀의 합이 기록
   수보다 크다.
 - `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.
+- `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을
+  9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년
+  뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).
+- 추이의 `trimmed` — 기간이 상한(1만 기간 — 일 단위 약 27년, 주 단위 약 192년)을 넘어 **최근 쪽만**
+  그렸다(`truncated` 도 true). 자를 때는 마지막 기록 뒤의 빈 기간부터 자르므로 요청한 끝이 멀다고 기록이
+  빠지지는 않는다. `shown_from` 이 그린 첫 기간, `dropped_count` 가 그 앞의 기록 수, `earliest` 가 그
+  가운데 가장 이른 기간이다. 「○○부터만 그렸다 — 그 앞 기록 N건」 으로 옮기고, `earliest` 가 1970-01-01 ·
+  1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은 값일 수 있다고 함께 말한다. 앞 기간은
+  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의
+  `earlier_excluded` 로 온다.
 - `denominator.missing` — 분모가 없거나 0 이라 비율이 빈 셀 수. 분모의 기간이 아직 안 들어온
   것일 수 있다.
 - 「그 수가 뭔데」 — 셀의 `drill.params` 를 `objects_list(type_slug=drill.type_slug, conditions=)`

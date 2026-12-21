@@ -49,7 +49,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -282,7 +282,8 @@ def _launched(
     ]
     if not starts:
         return []
-    since = query.advance(max(starts), -(within - 1), built.cohort.grain)
+    # 창이 달력의 처음(1년)을 넘으면 처음부터 — 그 앞은 날짜로 적을 수 없다(`query.advance`).
+    since = query.advance(max(starts), -(within - 1), built.cohort.grain) or date.min
 
     def having(found: list[query.Cell]) -> set[str]:
         return {

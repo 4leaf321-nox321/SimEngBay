@@ -834,7 +834,8 @@ def _same_signal(
 
 def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
     """지표 하나를 훑어 적는다 — **분석 하나의 실패는 훑기를 멈추지 않는다**(그 줄만
-    적는다)."""
+    적는다). 분석이 **모두** 뜻밖의 오류(AppError 가 아닌 것)로 실패하면 훑은 시각을 밀지
+    않는다 — 지난 결론이 그대로 보인다."""
     result = ScanResult()
     metric = db.get(MetricDef, metric_id)
     if metric is None or not metric.is_active or metric.insights_off:
@@ -854,6 +855,7 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
     today = _last_period(db, metric, built) or datetime.now(UTC).date()
     started = monotonic()
     founds: list[Found] = []
+    unexpected = 0
     for plan in plans_of(db, viewer, metric, built):
         if plan.combo and monotonic() - started > SCAN_BUDGET_SECONDS:
             result.failed.append(
@@ -876,8 +878,18 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
             result.failed.append(f"{plan.recipe} {plan.values}: {caught.message}")
         except Exception as caught:
             db.rollback()
+            unexpected += 1
             log.exception("눈여겨볼 것 훑기 실패: %s %s", metric.slug, plan)
             result.failed.append(f"{plan.recipe} {plan.values}: {type(caught).__name__}")
+    if result.plans and unexpected == result.plans:
+        # 분석이 모두 뜻밖의 오류로 실패했다(예: 날짜 계산이 달력 밖으로 — 2026-12-19
+        # 점검). 훑은 시각을 밀면 지난 결론이 목록에서 빠지고 새것도 서지 않는다 — 시각을
+        # 그대로 두어 지난 결론을 남긴다. 까닭은 작업 결과(`failed`)와 서버 로그에.
+        result.failed.append(
+            "분석이 모두 서버 오류로 실패해 마지막 탐색 시각을 그대로 두었습니다 — 지난 "
+            "결론이 계속 표시됩니다."
+        )
+        return result
     now = datetime.now(UTC)
     existing = {
         row.key: row

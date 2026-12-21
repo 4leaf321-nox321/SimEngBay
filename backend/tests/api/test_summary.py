@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from app.modules.objects import summary as summary_service
 from tests.api.conftest import Signed
 from tests.api.test_ontology import _make_object, _make_property, _make_type
 
@@ -809,3 +810,98 @@ def test_문턱을_넘은_막대만_쪽으로_넘겨_받는다(client: TestClien
         headers=admin.headers,
     )
     assert too_many.status_code == 422
+
+
+def _endless(client: TestClient, admin: Signed) -> str:
+    """2026-01 ~ 2026-05 의 다섯 달(달마다 한 건)과 「종료 없음」 9999-12-31 두 건."""
+    kind = _make_type(client, admin, label="계약")
+    _make_property(client, admin, kind, key="ends", label="유효 종료일", data_type="date")
+    for month in range(1, 6):
+        _make_object(
+            client,
+            admin,
+            kind,
+            label=f"계약{month}",
+            properties={"ends": f"2026-{month:02d}-15"},
+        )
+    for index in range(2):
+        _make_object(
+            client, admin, kind, label=f"무기한{index}", properties={"ends": "9999-12-31"}
+        )
+    return kind
+
+
+def test_종료_없음_9999년_하나로_날짜_축_통계가_멈추지_않고_그_막대는_끝이_열린_범위다(
+    client: TestClient, admin: Signed
+) -> None:
+    """2026-12-19 점검 F1 — 9999-12-31 하나로 단위와 상관없이 500 이었다(9999년의 마지막
+    기간의 다음 기간을 만들다 넘쳤다). 그 막대는 `lt` 없이 `gte` 하나로 거른다."""
+    kind = _endless(client, admin)
+    for grain in ("day", "week", "month", "quarter", "year"):
+        found = _summary(client, admin, kind, group_by="properties.ends", grain=grain)
+        buckets = {one["key"]: one for one in found["buckets"]}
+        last = max(key for key in buckets if key)
+        assert last.startswith("9999-"), (grain, sorted(buckets))
+        assert buckets[last]["count"] == 2, grain
+        assert buckets[last]["range"] == {"gte": last, "lt": None}, grain
+        assert found["total"] == 7, grain
+
+    month = _summary(client, admin, kind, group_by="properties.ends", grain="month")
+    ordinary = next(one for one in month["buckets"] if one["key"] == "2026-03-01")
+    assert ordinary["range"] == {"gte": "2026-03-01", "lt": "2026-04-01"}
+    # 그 막대의 거르기(`gte` 하나)로 목록을 열면 두 건이다.
+    listed = client.get(
+        f"/api/objects/{kind}", params={"f.ends.gte": "9999-12-01"}, headers=admin.headers
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == 2
+
+    # 전수 집계도 같은 막대를 끝이 열린 범위로 싣는다.
+    census = client.get(
+        f"/api/objects/{kind}/census",
+        params={"group_by": "properties.ends", "grain": "month"},
+        headers=admin.headers,
+    )
+    assert census.status_code == 200, census.text
+    rows = {one["key"]: one for one in census.json()["rows"]}
+    assert rows["9999-12-01"]["range"] == {"gte": "9999-12-01", "lt": None}
+    assert rows["9999-12-01"]["count"] == 2
+
+
+def test_통계의_터무니없는_offset_은_500_이_아니라_422(
+    client: TestClient, admin: Signed
+) -> None:
+    """2026-12-19 점검 F1 의 반박 검토 — `offset` 에 상한이 없어 `9223372036854775808` 이 DB
+    의 쪽 넘기기에서 「bigint out of range」 로 500 이었다(통계 파일도). 세부 기준의
+    쪽(`split_offset`)도 같은 상한이다. 상한 안의 큰 값은 예전처럼 빈 쪽이다."""
+    kind = _endless(client, admin)
+    huge = str(2**63)
+    for params in (
+        {"grain": "month", "offset": huge},
+        {"grain": "month", "offset": huge, "order": "desc"},
+        {"grain": "month", "split_by": "status", "split_offset": huge},
+    ):
+        got = client.get(
+            f"/api/objects/{kind}/summary",
+            params={"group_by": "properties.ends", **params},
+            headers=admin.headers,
+        )
+        assert got.status_code == 422, (params, got.status_code, got.text[:300])
+    exported = client.get(
+        f"/api/objects/{kind}/summary/export",
+        params={"group_by": "properties.ends", "grain": "month", "offset": huge},
+        headers=admin.headers,
+    )
+    assert exported.status_code == 422, (exported.status_code, exported.text[:300])
+
+    for order in ("key", "desc"):
+        edge = _summary(
+            client,
+            admin,
+            kind,
+            group_by="properties.ends",
+            grain="day",
+            order=order,
+            offset=summary_service.MAX_OFFSET,
+        )
+        assert edge["buckets"] == [], order

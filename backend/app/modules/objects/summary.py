@@ -93,6 +93,10 @@ MAX_BUCKETS = 30
 #: 쪽으로 넘겨 받을 때(`limit` · `offset`) 한 쪽의 상한 — 「불합격 8건 이상인 모델 전부」 처럼
 #: 막대가 그림이 아니라 **목록**일 때다. 그림(화면)은 `MAX_BUCKETS` 그대로.
 MAX_BUCKET_PAGE = 500
+#: 쪽의 시작(`offset` · `split_offset`)이 받는 가장 큰 값 — 넘으면 422. 막대 · 세부 기준 값이
+#: 이만큼 있는 타입은 없다. 상한이 없던 때는 `offset=9223372036854775808` 이 DB 의 쪽
+#: 넘기기에서 「bigint out of range」 로 500 이었다(2026-12-19 점검의 반박 검토).
+MAX_OFFSET = 1_000_000_000
 #: 문턱 인자의 설명 — 통계 · 통계 파일이 같은 글을 쓴다.
 MIN_VALUE = "막대의 값(건수 또는 metric)이 이 이상인 것만 — 「8건 이상인 모델」"
 MAX_VALUE = "막대의 값이 이 이하인 것만"
@@ -121,9 +125,10 @@ class Bucket:
     other_part: Part | None = None
     """이 쪽에 없는 세부 기준 값들(앞 쪽 · 뒤 쪽)을 묶은 조각 — 그런 값이 이 막대에 있을 때만.
     `parts` 와 이것의 건수 합이 `count` 다(여러 값 칸이면 더 클 수 있다 — `split_multi`)."""
-    range: tuple[str, str] | None = None
+    range: tuple[str, str | None] | None = None
     """날짜 축이면 이 칸의 (gte, lt) — 막대를 누르면 **범위 조건** 둘이 된다. 키 하나를 `eq` 로
-    걸면 0건이다(저장값은 날짜 하나하나다)."""
+    걸면 0건이다(저장값은 날짜 하나하나다). 9999년의 마지막 기간은 `lt` 가 None 이다(`gte`
+    하나가 그 기간 전부 — `axes.period_range`)."""
     drill: tuple[str, str] | None = None
     """계층 축이면(ADR 0035) 막대를 누를 때 거는 (칸, 연산) — 그 단계의 조상이면 「하위 전체」,
     그보다 얕아 자기 자신이 값인 것이면 「같음」. 기준의 주소(`…@<단계>`)는 조건의 칸이

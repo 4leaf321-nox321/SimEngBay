@@ -266,6 +266,47 @@ for old, new in (
         }
     return got""",
     ),
+    # 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null(SP ADR 0123 F1). 목록 통계의 시간순 창 ·
+    # 「그 뒤」 막대(`later_groups`)는 이 판에 없어 싣지 않는다.
+    (
+        """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
+""",
+        """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다.
+""",
+    ),
+    # 지표 추이 · 코호트의 끝(`later_count`, F1 · N9)과 기간 상한을 넘은 추이(`trimmed`, F2).
+    # 코호트 칸 상한(코호트의 `trimmed`)은 이 판에 없어 싣지 않는다.
+    (
+        """      으로 선을 나눈다(`lines[]`).
+    - `shape="cohort"`""",
+        """      으로 선을 나눈다(`lines[]`). 기간이 상한(1만 기간 — 일 단위 약 27년)을 넘으면 마지막
+      기록 뒤의 빈 기간부터 자르고, 그래도 넘으면 **최근 쪽만** 그리고 `truncated` 와
+      `trimmed`(`shown_from` — 그린 첫 기간, `earliest` — 그리지 않은 가장 이른 기간,
+      `dropped_count` — 그 앞의 기록 수)를 준다. 앞 기간은 `period_to`(=`shown_from`) ·
+      `period_from` 으로 좁혀 다시 묻는다.
+    - `shape="cohort"`""",
+    ),
+    (
+        """    - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
+    - `composition`""",
+        """    - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
+      「끝 없이」 는 `period_to` 를 비운다(9999-12-31 처럼 2100년 뒤의 끝도 받는다 — 끝이
+      열린 것과 같다).
+    - `composition`""",
+    ),
+    (
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+    - `denominator.missing`""",
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+    - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
+      든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
+      값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).
+    - 추이에 `trimmed` 가 있으면 「○○부터만 그렸다 — 그 앞 기록 N건」 이라고 밝힌다. `earliest`
+      가 1970-01-01 · 1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은
+      값일 수 있다고 함께 말한다(그 셀은 `shape="table", by=["period"]` 가 싣는다).
+    - `denominator.missing`""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
@@ -312,7 +353,8 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
 - **등록** — SP 는 모듈의 `mcp` 에 곧장 붙인다. 여기서는 모았다가 `register(mcp)` 가
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
-  `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6).
+  `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
+  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. 줄 길이는 보지 않는다(`noqa: E501`) — SP 의 글을 그대로 옮기고 이름만 바꿔(`job_` →
@@ -452,6 +494,27 @@ GUIDE_FIXES = (
     (
         '- **자주검증 회의 표(`jajuverify`)는 온톨로지가 아니다**(ADR 0044 — 먼저 독립된 표). `objects_*` 로 안\n  보인다 — 읽고 쓰는 길 전부가 `get_guide(topic="jajuverify")` 에 있다.\n',
         "",
+    ),
+    # SP 판 뒤의 고침 — 먼 날짜(SP ADR 0123 F1 · F2 · N9). 코호트 칸 상한(코호트의 `trimmed`)은
+    # 이 판에 없어 싣지 않는다.
+    (
+        '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n',
+        '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n'
+        "  `range.lt` 가 null 이면 끝이 열린 기간(9999년의 마지막 기간)이라 `gte` 하나만 건다.\n",
+    ),
+    (
+        "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n",
+        "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n"
+        "- `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을\n"
+        "  9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년\n"
+        "  뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).\n"
+        "- 추이의 `trimmed` — 기간이 상한(1만 기간 — 일 단위 약 27년, 주 단위 약 192년)을 넘어 **최근 쪽만**\n"
+        "  그렸다(`truncated` 도 true). 자를 때는 마지막 기록 뒤의 빈 기간부터 자르므로 요청한 끝이 멀다고 기록이\n"
+        "  빠지지는 않는다. `shown_from` 이 그린 첫 기간, `dropped_count` 가 그 앞의 기록 수, `earliest` 가 그\n"
+        "  가운데 가장 이른 기간이다. 「○○부터만 그렸다 — 그 앞 기록 N건」 으로 옮기고, `earliest` 가 1970-01-01 ·\n"
+        "  1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은 값일 수 있다고 함께 말한다. 앞 기간은\n"
+        "  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의\n"
+        "  `earlier_excluded` 로 온다.\n",
     ),
 )
 for old, new in GUIDE_FIXES:

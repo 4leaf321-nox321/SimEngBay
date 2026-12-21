@@ -386,6 +386,9 @@ sudo ./deploy.sh update
 **서비스를 내리기 전에 이것들을 본다** — 여기서 멈추면 서비스는 그대로 돈다.
 
 1. pgvector(1절) — 못 갖추면 멈춘다.
+   새 판이 뜰 비밀인가 — `JWT_SECRET` 이 기본값 · 예시의 자리표(`REPLACE_…`)이거나 적어 둔 `HEAX_SSO_SECRET` 이
+   자리표면 앱이 기동을 거부하므로 여기서 멈춘다(누구나 아는 값이라 토큰을 위조할 수 있다). 32자 미만은 경고만 찍고
+   간다 — 앱은 뜬다. 규칙은 번들의 `env-check.sh --secrets` 하나다(SP ADR 0105 §1.4).
 2. 판이 내려가지 않나 — 깔린 이미지의 판보다 이 번들이 옛 판이면 멈춘다(옛 번들 폴더에서 친 것). 정말 내리려면
    `sudo ALLOW_DOWNGRADE=1 APP_SLUG=<slug> ./deploy.sh update`.
 3. 새 이미지를 설치 폴더 옆(`app.sif.new`)에 놓고, 그 이미지가 지금 DB 를 아는지(`alembic current`) 본다 — DB 가

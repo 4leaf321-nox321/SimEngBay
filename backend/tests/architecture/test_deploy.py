@@ -1230,6 +1230,7 @@ _UPDATE_NOOPS = (
     "sync_env_portal",
     "sync_env_paths",
     "require_vector",
+    "update_check_secrets",
     "grant_temp_limit",
     "render_service_unit",
     "run_notices",
@@ -1650,6 +1651,40 @@ def test_env_check_는_BOM_과_CRLF_를_잡는다(tmp_path: Path) -> None:
     done = _env_check(tmp_path, b"\xef\xbb\xbf" + _GOOD_ENV.replace("\n", "\r\n").encode())
     assert done.returncode == 1
     assert "BOM" in done.stdout and "CRLF" in done.stdout
+
+
+@_no_bash
+def test_env_check_는_자리표_비밀을_오류로_짧은_비밀을_경고로(tmp_path: Path) -> None:
+    """앱의 기동 검사와 같은 규칙(SP ADR 0105 §1.4) — 누구나 아는 값은 앱이 안 뜨고, 짧은 값은
+    뜬다. `--secrets` 는 그 둘만 본다(deploy.sh update 가 내리기 전에 부른다)."""
+    placeholder = _GOOD_ENV.replace(f"JWT_SECRET={'x' * 64}", "JWT_SECRET=REPLACE_SECRET_X")
+    done = _env_check(tmp_path, placeholder + "HEAX_SSO_SECRET=REPLACE_SSO\n")
+    assert done.returncode == 1
+    assert "JWT_SECRET 이 예시의 자리표" in done.stdout
+    assert "HEAX_SSO_SECRET 이 예시의 자리표" in done.stdout
+
+    short = _GOOD_ENV.replace(f"JWT_SECRET={'x' * 64}", "JWT_SECRET=secret")
+    done = _env_check(tmp_path, short + "HEAX_SSO_SECRET=short-gateway\n")
+    assert done.returncode == 0, done.stdout
+    assert "경고 JWT_SECRET 이 6자" in " ".join(done.stdout.split())
+    assert "HEAX_SSO_SECRET 이 13자" in done.stdout
+
+    env_file = tmp_path / "only-secrets.env"
+    env_file.write_text("JWT_SECRET=REPLACE_X\n", encoding="utf-8")  # 다른 키가 없어도 비밀만
+    secrets_only = subprocess.run(
+        [
+            shutil.which("bash") or "bash",
+            str(DEPLOY / "env-check.sh"),
+            "--secrets",
+            str(env_file),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert secrets_only.returncode == 1
+    assert "JWT_SECRET 이 예시의 자리표" in secrets_only.stdout
+    assert "APP_SLUG" not in secrets_only.stdout
 
 
 @_no_bash

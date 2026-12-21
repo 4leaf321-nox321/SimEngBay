@@ -764,6 +764,25 @@ installed_version() {
 }
 
 # 판이 내려가나 — $1 지금 판, $2 번들 판(`sort -V`). 같으면 다시 까는 것이고, 모르면 막지 않는다.
+# 새 판이 **뜨지 않을** 비밀이면 내리기 전에 멈춘다 — 서비스는 그대로 돈다(SP ADR 0105 §1.4). 규칙은
+# env-check.sh 의 `check_secrets` 하나다(앱의 기동 검사 `main.py _guard_production_secrets` 와 같다):
+# 기본값 · 예시의 자리표(REPLACE_…)는 누구나 아는 값이라 오류, 짧은 값(32자 미만)은 경고만. 예전에는
+# 내리고 마이그레이션한 **뒤에** 앱이 뜨지 않아서야 알았다(되돌리기는 되지만 그동안 서비스가 내려가 있다).
+# 이미지가 APP_ENV 를 production 으로 덮으므로 .env 의 APP_ENV 는 안 본다.
+update_check_secrets() {
+    local checker="$HERE/env-check.sh" shown
+    if [[ ! -f "$checker" ]]; then
+        warn "env-check.sh 가 $HERE 에 없어 비밀 점검을 건너뜁니다 — 앱이 뜨지 않으면 update 가 직전 판으로 되돌립니다."
+        return 0
+    fi
+    if shown="$(bash "$checker" --secrets "$ENV_FILE" 2>&1)"; then
+        [[ -z "$shown" ]] || printf '%s\n' "$shown" | sed 's/^ *경고 */경고: /' >&2
+        return 0
+    fi
+    printf '%s\n' "$shown" | sed 's/^ *\(오류\|경고\) */\1: /' >&2
+    err "새 판이 뜨지 않을 비밀입니다(위의 오류) — 서비스는 그대로 돌고 있습니다. $ENV_FILE 을 고치고 다시 update 하세요(JWT_SECRET 은 python3 -c 'import secrets; print(secrets.token_urlsafe(48))' — 바꾸면 전원이 다시 로그인합니다, HEAX_SSO_SECRET 은 openssl rand -hex 32 로 만들어 포털 담당에게 전하거나 위임을 안 쓰면 비웁니다)."
+}
+
 is_downgrade() {
     [[ -n "$1" && -n "$2" && "$1" != "$2" ]] || return 1
     [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
@@ -1607,6 +1626,8 @@ cmd_update() {
 
     # **내리기 전에** — 못 갖추면 여기서 멈춘다(옛 판이 그대로 돈다). 0015 의 뜻 칸 표가 확장을 쓴다.
     require_vector
+    # **내리기 전에** — 새 판이 뜨지 않을 비밀(기본값 · 자리표)이면 여기서 멈춘다(서비스는 그대로).
+    update_check_secrets
     # **내리기 전에** — 판이 내려가지 않나 · 새 SIF 를 옆에 놓고 · 그 이미지가 지금 DB 를 아나 · 이번 마이그레이션
     # (지우는 것이 있으면 백업할지 묻기). 여기서 멈추면 서비스는 그대로 돈다(위의 「update 의 안전장치」).
     update_preflight

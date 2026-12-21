@@ -30,6 +30,7 @@ from app.logging_setup import setup_logging
 from app.modules.accounts import routes as accounts_routes
 from app.modules.accounts import services as accounts_services
 from app.modules.audit import routes as audit_routes
+from app.modules.auth import delegation
 from app.modules.auth import routes as auth_routes
 from app.modules.autopipe import policy as autopipe_policy
 from app.modules.autopipe import routes as autopipe_routes
@@ -607,17 +608,75 @@ def _mount_spa(app: FastAPI, settings: Settings) -> None:
     logger.info("SPA 서빙: %s", dist)
 
 
+def _secret_problem(value: str, *, default: str | None = None) -> str | None:
+    """운영에 못 쓰는 비밀이면 까닭 — 기본값 · 예시의 자리표(`REPLACE_…`). 둘 다 공개 저장소에
+    있어 **누구나 아는 값**이다."""
+    if default is not None and value == default:
+        return "기본값입니다"
+    if value.strip().upper().startswith("REPLACE_"):
+        return f"예시 파일의 자리표 그대로입니다({value.strip()})"
+    return None
+
+
+def _secret_short(value: str) -> str | None:
+    """짧은 비밀이면 까닭 — **막지 않고 경고만 한다.** 하한은 위임 비밀의 진단과 같은 값이다
+    (`delegation.SECRET_MIN_CHARS` — 32자). `deploy.sh` 는 `token_urlsafe(48)` · `openssl rand
+    -hex 32`(둘 다 64자)를 만든다."""
+    least = delegation.SECRET_MIN_CHARS
+    if len(value.strip()) < least:
+        return f"{len(value.strip())}자로 짧습니다(권장 {least}자 이상)"
+    return None
+
+
 def _guard_production_secrets(settings: Settings) -> None:
-    """운영에서 기본 비밀키로 뜨는 것을 막는다.
+    """운영에서 **누구나 아는** 비밀(기본값 · 예시의 자리표)로 뜨는 것을 막는다.
 
     기본값이 그대로 배포되면 누구나 access 토큰을 위조할 수 있다. **경고 로그는
-    아무도 읽지 않으므로 기동 자체를 거부한다.**
+    아무도 읽지 않으므로 기동 자체를 거부한다.** 기본값만 보던 때는 예시 파일의 자리표
+    (`REPLACE_…` — 예시 파일은 저장소에 있어 누구나 안다)로도 운영이 떴다(SP ADR 0105 §1.4).
+    개발(`APP_ENV=development`)은 그대로 뜬다.
+
+    게이트웨이 위임 비밀(`HEAX_SSO_SECRET`)도 같다 — 그 비밀을 아는 쪽은 **아무 사람의
+    이메일로** 그 사람 명의의 토큰을 받는다(ADR 0009). 비우면 위임이 꺼질 뿐이라 비운 것은
+    막지 않고, 적었는데 자리표면 막는다.
+
+    **짧은 값(32자 미만)은 막지 않고 경고만 남긴다**(SP v0.4.113 보강). 짧아도 난수면 위조가
+    어렵고, 위임 비밀은 포털과 함께 쓰는 값이라 이 설치 혼자 못 바꾼다 — 막으면 그 설치는 포털
+    담당과 맞출 때까지 갱신이 멈춘다. 위임 비밀이 짧으면 서버 화면의 「HWAX 포털 로그인」 도
+    경고한다(`delegation.problems`), `deploy/env-check.sh` 도 경고다.
     """
     if settings.app_env != "production":
         return
-    if settings.jwt_secret == Settings.model_fields["jwt_secret"].default:
+    problem = _secret_problem(
+        settings.jwt_secret, default=Settings.model_fields["jwt_secret"].default
+    )
+    if problem:
         raise RuntimeError(
-            "JWT_SECRET 이 기본값입니다. .env 에 난수 값을 넣고 다시 시작하세요."
+            f"JWT_SECRET 이 {problem}. .env 에 난수 값(예: python3 -c 'import secrets; "
+            "print(secrets.token_urlsafe(48))')을 넣고 다시 시작하세요."
+        )
+    sso = settings.heax_sso_secret
+    problem = _secret_problem(sso) if sso.strip() else None
+    if problem:
+        raise RuntimeError(
+            f"HEAX_SSO_SECRET 이 {problem}. openssl rand -hex 32 로 다시 만들어 .env 에 넣고 "
+            "포털 담당에게 다시 전한 뒤 시작하세요(게이트웨이 위임을 안 쓰면 그 줄을 "
+            "비웁니다)."
+        )
+    short = _secret_short(settings.jwt_secret)
+    if short:
+        logger.warning(
+            "JWT_SECRET 이 %s — 그대로 뜨지만 난수 64자로 바꾸기를 권합니다"
+            "(python3 -c 'import secrets; print(secrets.token_urlsafe(48))', "
+            "바꾸면 전원이 다시 로그인합니다).",
+            short,
+        )
+    short = _secret_short(sso) if sso.strip() else None
+    if short:
+        logger.warning(
+            "HEAX_SSO_SECRET 이 %s — 그대로 뜨지만 openssl rand -hex 32 로 다시 만들어 포털 "
+            "담당과 함께 바꾸기를 권합니다.",
+            short,
         )
 
 

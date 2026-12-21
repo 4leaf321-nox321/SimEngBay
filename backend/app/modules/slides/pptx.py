@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
@@ -37,6 +38,11 @@ LABEL_SHARE = 0.32
 #: 글자 크기(pt) — 머리글 · 값 · 칸 이름과 연결 항목 줄. 한 장을 넘으면 함께 줄인다.
 HEAD_PT, VALUE_PT, SMALL_PT = 11.0, 10.0, 9.0
 MIN_SCALE = 0.8
+#: 글 상자 · 표 칸(`run.text`)이 못 받는 글자 — 홀로 선 대리 문자, U+FFFE · U+FFFF.
+#: python-pptx 는 다른 C0 제어 문자(세로 탭 `\x0b` 등)는 「_x000B_」 로 바꿔 적지만, 이
+#: 셋에서는 ValueError 를 내 이름 · 값 하나로 장표의 pptx 전체가 500 이었다(SP ADR 0123 F6).
+#: 입력은 NUL 만 거절하므로 내보낼 때 공백으로 바꾼다.
+_NOT_XML_RUN = re.compile(r"[\ud800-\udfff\ufffe\uffff]")
 
 
 def _rgb(hex_value: str) -> RGBColor:
@@ -516,7 +522,8 @@ def _paragraphs(
     for index, line in enumerate(text.split("\n")):
         paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
         run = paragraph.add_run()
-        run.text = line
+        # 이름 · 값 하나의 U+FFFE 로 장표의 pptx 전체가 500 이 되지 않게(`_NOT_XML_RUN`).
+        run.text = _NOT_XML_RUN.sub(" ", line)
         font = run.font
         font.size = Pt(round(size, 1))
         font.bold = bold

@@ -262,11 +262,7 @@ def put_document(
     # 같다.
     managed.require_objects_editable(object_type, what="문서를 고치지")
     definition = _definition(db, object_type, key)
-    found = db.scalar(
-        select(ObjectDocument)
-        .where(ObjectDocument.object_id == row.id, ObjectDocument.key == key)
-        .with_for_update()
-    )
+    found = lock_document(db, row.id, key)
     now_revision = found.revision if found is not None else 0
     if payload.base_revision != now_revision:
         raise Conflict(
@@ -282,6 +278,33 @@ def put_document(
     db.commit()
     db.refresh(found)
     return _out(db, definition, found, True)
+
+
+def lock_document(db: Session, object_id: uuid.UUID, key: str) -> ObjectDocument | None:
+    """지금 문서를 잠가 읽는다 — **아직 없으면 객체 행을 잠근 뒤 다시 읽는다.**
+
+    있는 문서는 그 행의 잠금(`FOR UPDATE`)이 늦게 온 쪽을 세운다. 없는 문서는 잠글 행이 없어,
+    빈 문서에 둘이 함께 처음 저장하면 둘 다 「판 0」 을 보고 둘 다 새 행을 넣었다 — 늦은 쪽은
+    「먼저 바뀌었습니다」(409) 대신 기본 키 충돌로 500 을 받았다(SP ADR 0123 F10). 객체 행을
+    먼저 잠그면 늦은 쪽은 앞사람이 커밋할 때까지 기다렸다가 그 판을 본다. 잠금은
+    `FOR NO KEY UPDATE` — 문서를 쓰면 어차피 객체의 「고친 때」 를 고쳐 같은 잠금을 잡고, 그
+    객체를 가리키는 줄(관계 · 첨부)을 넣는 일은 막지 않는다. 이미 있는 문서를 고칠 때는 질의가
+    더 늘지 않는다. 빈 행을 먼저 넣는 길(`INSERT … ON CONFLICT`)은 실패한 저장도 판 0 의 빈
+    행을 남겨 「행 없음 = 빈 문서(판 0)」 약속이 흔들려 버렸다."""
+    stmt = (
+        select(ObjectDocument)
+        .where(ObjectDocument.object_id == object_id, ObjectDocument.key == key)
+        .with_for_update()
+    )
+    found = db.scalar(stmt)
+    if found is not None:
+        return found
+    db.execute(
+        select(ObjectInstance.id)
+        .where(ObjectInstance.id == object_id)
+        .with_for_update(key_share=True)
+    )
+    return db.scalar(stmt)
 
 
 def write_body(
@@ -304,11 +327,7 @@ def write_body(
     적으면
     묶음 되돌리기가 이 묶음이 만든 객체를 「그 뒤에 고쳐졌다」 로 보고 안 지웠다(0.4.106)."""
     if found is None:
-        found = db.scalar(
-            select(ObjectDocument)
-            .where(ObjectDocument.object_id == row.id, ObjectDocument.key == key)
-            .with_for_update()
-        )
+        found = lock_document(db, row.id, key)
     body = body.replace("\r\n", "\n")
     if found is not None and found.body == body:
         return found, False

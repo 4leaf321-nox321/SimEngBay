@@ -1282,3 +1282,110 @@ def test_자동_도구는_닿지_못하면_infra_이고_인자로_경로를_바�
         assert got.isError is True, run_ref
         assert _json_of(got)["error"] == "bad_request", run_ref
     assert seen == [], "막힌 인자는 백엔드에 닿지 않는다"
+
+
+# --- 업로드 주소(SP ADR 0105 §1.1 — 생성기 `port_from_sp.py` 가 당겨 온 고침) -----------
+
+_UPLOAD_TICKET = {
+    "ticket": "t1",
+    "upload_path": "/api/attachments/upload",
+    "accept": None,
+    "max_bytes": 1,
+    "expires_in_seconds": 300,
+}
+
+
+def _origin_of(headers: dict[str, str]) -> str | None:
+    return ontology._public_origin(
+        SimpleNamespace(
+            request_context=SimpleNamespace(request=SimpleNamespace(headers=headers))
+        )
+    )
+
+
+def _host_ctx(host: str) -> Any:
+    headers = {"authorization": "Bearer t", "host": host}
+    return SimpleNamespace(
+        request_context=SimpleNamespace(request=SimpleNamespace(headers=headers))
+    )
+
+
+def _prepare(handler: Any, host: str, path: str) -> Any:
+    ontology._TRANSPORT = httpx.MockTransport(handler)
+    try:
+        return asyncio.run(
+            ontology.attachment_upload_prepare(_host_ctx(host), "part", "o1", path)
+        )
+    finally:
+        ontology._TRANSPORT = None
+
+
+def test_업로드_주소의_호스트는_모양을_보고_X_Forwarded_Host_는_믿는_설치에서만(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """들어온 `Host` 는 사람의 AI 가 셸에서 돌리는 `curl` 줄에 들어간다 — 따옴표 · 공백 · `;` ·
+    `@` 가 든 값은 주소로 안 쓴다. `X-Forwarded-Host` 는 누구나 적으므로 `MCP_TRUST_PROXY`
+    를 켠 설치에서만 본다(그 전에는 그것만으로 파일과 표를 남의 호스트로 보냈다)."""
+    monkeypatch.delenv("MCP_TRUST_PROXY", raising=False)
+    monkeypatch.delenv("MCP_PORT", raising=False)
+    for forged in (
+        "seb.example.com'; touch /tmp/x; echo '",
+        "seb.example.com rm",
+        "evil.example.com/x",
+        "me@evil.example.com",
+        "seb.example.com:99999",
+    ):
+        assert _origin_of({"host": forged}) is None, forged
+    # 믿지 않는 설치 — 머리는 버리고 `Host` 로.
+    sent = {"host": "seb.example.com", "x-forwarded-host": "evil.example.com"}
+    assert _origin_of(sent) == "http://seb.example.com"
+    # 스킴은 둘만 — 그 밖의 값은 버린다.
+    assert _origin_of({"host": "seb.example.com", "x-forwarded-proto": "javascript"}) == (
+        "http://seb.example.com"
+    )
+    assert _origin_of({"host": "seb.example.com", "x-forwarded-proto": "https"}) == (
+        "https://seb.example.com"
+    )
+    # MCP 포트(8072)로 바로 들어왔으면 앱은 그 -2(8070)다.
+    assert _origin_of({"host": "[fd00::5]:8072"}) == "http://[fd00::5]:8070"
+
+    monkeypatch.setenv("MCP_TRUST_PROXY", "1")
+    assert _origin_of(sent) == "http://evil.example.com"
+    # 믿는 설치에서도 모양은 본다.
+    piped = {"host": "seb.example.com", "x-forwarded-host": "a.example.com'|sh"}
+    assert _origin_of(piped) is None
+
+
+def test_업로드_curl_은_인자마다_따옴표로_싸여_주소가_한_인자다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """주소를 손으로 `'…'` 에 넣던 때는 따옴표 하나가 그 줄을 끝내고 뒤를 명령으로 돌렸다 —
+    주소(백엔드가 준 `upload_url` 이어도)는 셸이 쪼개도 **한 인자**로 남는다. 모양이 아닌
+    `Host` 면 명령을 안 주고 MCP_PUBLIC_URL 을 적으라고 말한다."""
+    import shlex
+
+    monkeypatch.delenv("MCP_TRUST_PROXY", raising=False)
+    monkeypatch.delenv("MCP_PORT", raising=False)
+    odd = "https://seb.example.com/a'b; touch /tmp/pwned; echo /api/attachments/upload"
+    got = _prepare(
+        lambda _r: httpx.Response(201, json={**_UPLOAD_TICKET, "upload_url": odd}),
+        "seb.example.com",
+        "/tmp/사진 (1).png",
+    )
+    assert shlex.split(got["curl"]) == [
+        "curl",
+        "-sS",
+        "-T",
+        "/tmp/사진 (1).png",
+        "-H",
+        "X-Upload-Ticket: t1",
+        f"{odd}?filename=%EC%82%AC%EC%A7%84%20%281%29.png",
+    ]
+
+    ticket = lambda _r: httpx.Response(201, json=_UPLOAD_TICKET)  # noqa: E731
+    forged = _prepare(ticket, "seb.example.com'; touch /tmp/pwned; echo '", "/tmp/a.png")
+    assert "curl" not in forged and "MCP_PUBLIC_URL" in forged["error"]
+    plain = _prepare(ticket, "10.0.0.5:8072", "/tmp/a.png")
+    assert shlex.split(plain["curl"])[-1] == (
+        "http://10.0.0.5:8070/api/attachments/upload?filename=a.png"
+    )

@@ -1652,6 +1652,15 @@ def test_env_check_는_BOM_과_CRLF_를_잡는다(tmp_path: Path) -> None:
     assert "BOM" in done.stdout and "CRLF" in done.stdout
 
 
+@_no_bash
+def test_env_check_는_env_에_적은_MCP_TRUST_PROXY_를_경고한다(tmp_path: Path) -> None:
+    """MCP 프로세스는 .env 를 읽지 않는다 — 적어 두고 켜졌다고 믿지 않게(SP ADR 0105 §1.1)."""
+    done = _env_check(tmp_path, _GOOD_ENV + "MCP_TRUST_PROXY=1\n")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "MCP_TRUST_PROXY 는 .env 에서 읽지 않는다" in done.stdout
+    assert "MCP_TRUST_PROXY" not in _env_check(tmp_path, _GOOD_ENV).stdout
+
+
 def test_env_check_는_번들에_든다() -> None:
     builder = (DEPLOY / "build_bundle.sh").read_text(encoding="utf-8")
     assert 'cp deploy/env-check.sh               "$STAGE/"' in builder

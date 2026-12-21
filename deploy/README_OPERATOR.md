@@ -551,6 +551,12 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
   형태, 앱 포트로 직접이면 `+2` 형태. 그 둘로 안 되는 구성(표준이 아닌 포트의 프록시, **HWAX 포털 뒤**)은
   `.env` 에 `MCP_PUBLIC_URL=http://<서버>:<MCP 포트>/mcp` 를 적어 정본을 준다.
 - **포트**: `BUILD_INFO` 의 `mcp_port` — **앱 포트 +2**(8072). 바꾸려면 `sudo MCP_PORT=<포트> ./deploy.sh update`.
+- **사진 업로드 안내의 주소**(`attachment_upload_prepare` 의 curl 줄): `MCP_PUBLIC_URL` 이 있으면 그것, 없으면
+  들어온 `Host`(호스트 이름[:포트] 모양만 — 모양이 아니면 curl 을 주지 않고 `MCP_PUBLIC_URL` 을 적으라고 말한다).
+  `X-Forwarded-Host` 는 **`MCP_TRUST_PROXY=1`** 인 설치에서만 본다 — `.env` 가 아니라 MCP 유닛 드롭인이다
+  (`sudo systemctl edit <slug>-mcp` 에 `[Service]` · `Environment=MCP_TRUST_PROXY=1`, 갱신이 유닛을 다시 써도
+  남는다). **`Host` 를 바꿔 넘기는 프록시 뒤에서만** 켠다 — 켰는데 프록시가 아니면 아무나 그 머리로 업로드 안내의
+  주소를 남의 호스트로 바꾼다. 포털 nginx 는 `Host` 를 그대로 넘기므로 켤 일이 없다(SP ADR 0105 §1.1).
 - **살아 있나 보기**: `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<mcp포트>/mcp` → **406 · 400 이면
   정상**(스트리밍 규약이라 평범한 GET 에는 그렇게 답한다), `404` 면 앱에 물은 것, 연결 실패면 서비스가 안 떴다.
 - **외부 노출**: 기본 `0.0.0.0` — 사람들의 Claude · HWAX 게이트웨이가 밖에서 부르라고 있다(단독 · 이중화 모두,

@@ -107,6 +107,9 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
             say 오류 "포털 로그인이 켜졌는데 PORTAL_ISSUER · PORTAL_LAUNCH_URL · PUBLIC_URL 이 모두 없다 — 발급자(iss)를 못 정해 포털 로그인이 전부 「확인 실패」 다. PORTAL_LAUNCH_URL=https://<포털 호스트>/launch/<id> 를 적는다"
         fi
     fi
+    # MCP_TRUST_PROXY 는 MCP 유닛의 환경값이다(SP ADR 0105 §1.1) — .env 에 적으면 아무도 안 읽는다.
+    grep -qE '^MCP_TRUST_PROXY=' "$f" \
+        && say 경고 "MCP_TRUST_PROXY 는 .env 에서 읽지 않는다 — MCP 유닛 드롭인(sudo systemctl edit <slug>-mcp)에 적는다"
     v="$(get "$f" HEAX_SSO_SECRET)"
     [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 32자 이상(openssl rand -hex 32)"
     if [[ -n "$prefix" && -z "$(get "$f" PORTAL_JWKS_URL)" ]] && ! on "$(get "$f" TRUST_PROXY)"; then

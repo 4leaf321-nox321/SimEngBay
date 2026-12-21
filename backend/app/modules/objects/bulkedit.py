@@ -220,15 +220,9 @@ def _field_label(object_type: ObjectType, defs: list[PropertyDef], field_name: s
     return str(found.label)
 
 
-def _one(
-    db: Session,
-    user: User,
-    object_type: ObjectType,
-    defs: list[PropertyDef],
-    row: ObjectInstance,
-    field_name: str,
-    value: Any,
-) -> RowPlan:
+def _refusal(db: Session, user: User, row: ObjectInstance) -> RowPlan | None:
+    """고칠 수 없는 줄이면 그 오류 줄 — **값을 싣지 않는다**(계획이 고칠 수 없는 사람에게
+    그 칸의 지금 값 · 그때 값을 열지 않게). 고칠 수 있으면 None."""
     try:
         require_owner_edit(
             db, user, row.owner_workspace_id, what="객체", code_value=code("OBJECTS", 16)
@@ -240,6 +234,23 @@ def _one(
             action="error",
             message="이 부서의 것은 고칠 수 없습니다.",
         )
+    return None
+
+
+def _one(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    defs: list[PropertyDef],
+    row: ObjectInstance,
+    field_name: str,
+    value: Any,
+    checked: bool = False,
+) -> RowPlan:
+    """`checked` 면 고칠 권한을 부르는 쪽이 이미 봤다(`_refusal`)."""
+    refused = None if checked else _refusal(db, user, row)
+    if refused is not None:
+        return refused
 
     if field_name == "status":
         text = str(value or "")
@@ -580,6 +591,13 @@ def undo_plan(
                 )
             )
             continue
+        refused = _refusal(db, user, row)
+        if refused is not None:
+            # **고칠 수 없는 줄에는 값을 싣지 않는다** — 일괄 수정 계획과 같다. 「그대로」 ·
+            # 「그 뒤에 다시 바뀜」 줄이 권한을 보기 전에 지금 값 · 그때 값을 실어, 그 부서를
+            # 볼 수만 있는 사람도 계획을 직접 부르면 받았다(SP ADR 0123 A4).
+            undo.plan.rows.append(refused)
+            continue
         one = entry.changes.get(BATCH_KEY) or {}
         was, put, now = one.get("before"), one.get("after"), raw_value(row, field_name)
         if now == was:
@@ -618,7 +636,9 @@ def undo_plan(
         # **저장과 같은 검증을 거친다** — 그 사이 규칙이 생겼거나 가리키던 것이
         # 지워졌으면 그 행만 막고 이유를 말한다.
         undo.inputs[row.id] = value
-        undo.plan.rows.append(_one(db, user, object_type, defs, row, field_name, value))
+        undo.plan.rows.append(
+            _one(db, user, object_type, defs, row, field_name, value, checked=True)
+        )
     return undo
 
 

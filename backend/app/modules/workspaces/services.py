@@ -224,9 +224,34 @@ def create(
     # **만든 사람이 그 부서의 관리자로 들어간다.** 안 그러면 방금 만든 부서에
     # 아무도 손댈 수 없고, 첫 멤버를 넣는 것조차 막힌다.
     db.add(WorkspaceMember(workspace_id=workspace.id, user_id=creator.id, role="manager"))
+    # **만든 것도 남긴다** — 붙여 넣어 추가는 남기는데 화면으로 만든 것만 안 남았다(SP ADR
+    # 0123 B3). 첫 관리자도 함께 — 그 역할이 이 부서 자료를 고치는 권한이다.
+    audit.record(
+        db,
+        action=audit.WORKSPACE_CREATED,
+        actor=creator,
+        target_table="workspaces",
+        target_id=workspace.id,
+        target_label=workspace.name,
+        workspace_id=workspace.id,
+        changes={
+            "slug": workspace.slug,
+            "parent": parent.slug if parent else None,
+            "manager": creator.email,
+        },
+    )
     db.commit()
     db.refresh(workspace)
     return workspace
+
+
+def _audit_state(workspace: Workspace) -> dict[str, Any]:
+    """부서를 고친 기록의 앞 · 뒤 — 붙여 넣어 추가(`apply_import`)와 같은 칸."""
+    return {
+        "name": workspace.name,
+        "description": workspace.description,
+        "is_active": workspace.is_active,
+    }
 
 
 def update(
@@ -236,16 +261,33 @@ def update(
     name: str | None,
     description: str | None,
     is_active: bool | None,
+    actor: User | None = None,
 ) -> Workspace:
     """**안 보낸 것과 비운 것을 구별한다.** None 은 "안 바꿈" 이다 — 구별하지 않으면
-    이름만 고칠 때마다 보관 상태가 함께 초기화된다."""
+    이름만 고칠 때마다 보관 상태가 함께 초기화된다.
+
+    바뀐 것만 감사에 남긴다(`workspace.updated`) — 보관은 그 부서에 새 활동을 막는 일이고,
+    이름이 바뀌면 옛 기록 · 파일의 부서 이름과 어긋난다. 아무것도 안 바뀌면 안 남긴다."""
     workspace = workspace_by_slug(db, slug)
+    before = _audit_state(workspace)
     if name is not None:
         workspace.name = clean(name)
     if description is not None:
         workspace.description = clean(description)
     if is_active is not None:
         workspace.is_active = is_active
+    changed = audit.diff(before, _audit_state(workspace))
+    if changed:
+        audit.record(
+            db,
+            action=audit.WORKSPACE_UPDATED,
+            actor=actor,
+            target_table="workspaces",
+            target_id=workspace.id,
+            target_label=workspace.name,
+            workspace_id=workspace.id,
+            changes=changed,
+        )
     db.commit()
     db.refresh(workspace)
     return workspace
@@ -769,7 +811,42 @@ def _member_out(db: Session, member: WorkspaceMember) -> MemberOut:
     )
 
 
-def add_member(db: Session, *, workspace: Workspace, email: str, role: str) -> MemberOut:
+def _record_member(
+    db: Session,
+    *,
+    action: str,
+    actor: User | None,
+    workspace: Workspace,
+    user_id: uuid.UUID,
+    before: str | None,
+    after: str | None,
+) -> None:
+    """구성원 · 역할을 바꾼 기록 — 대상은 그 사람, 부서는 `workspace_id`(그 부서의 관리자가
+    변경 이력에서 본다). 계정 화면의 소속 변경(`account.workspaces_changed`)과 같은 대상 모양.
+
+    **권한이 실린 일이다** — 관리자 역할은 그 부서 자료를 고치는 권한이다. 안 남기면 「누가
+    언제 X 에게 그 권한을 주고 거뒀나」 를 아무도 답하지 못한다(SP ADR 0123 B3)."""
+    user = db.get(User, user_id)
+    audit.record(
+        db,
+        action=action,
+        actor=actor,
+        target_table="users",
+        target_id=user_id,
+        target_label=user.email if user else str(user_id),
+        workspace_id=workspace.id,
+        changes={"workspace": workspace.slug, "role": {"before": before, "after": after}},
+    )
+
+
+def add_member(
+    db: Session,
+    *,
+    workspace: Workspace,
+    email: str,
+    role: str,
+    actor: User | None = None,
+) -> MemberOut:
     if role not in ROLES:
         raise AppError(code("WORKSPACES", 8), f"모르는 역할입니다: {role}", status=400)
 
@@ -783,6 +860,15 @@ def add_member(db: Session, *, workspace: Workspace, email: str, role: str) -> M
 
     member = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=role)
     db.add(member)
+    _record_member(
+        db,
+        action=audit.WORKSPACE_MEMBER_ADDED,
+        actor=actor,
+        workspace=workspace,
+        user_id=user.id,
+        before=None,
+        after=role,
+    )
     db.commit()
     db.refresh(member)
     return _member_out(db, member)
@@ -804,7 +890,14 @@ def manager_count(db: Session, workspace_id: uuid.UUID) -> int:
     )
 
 
-def set_role(db: Session, *, workspace: Workspace, user_id: uuid.UUID, role: str) -> MemberOut:
+def set_role(
+    db: Session,
+    *,
+    workspace: Workspace,
+    user_id: uuid.UUID,
+    role: str,
+    actor: User | None = None,
+) -> MemberOut:
     if role not in ROLES:
         raise AppError(code("WORKSPACES", 8), f"모르는 역할입니다: {role}", status=400)
 
@@ -820,13 +913,26 @@ def set_role(db: Session, *, workspace: Workspace, user_id: uuid.UUID, role: str
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 바꾸세요.",
         )
 
+    before = member.role
     member.role = role
+    if before != role:
+        _record_member(
+            db,
+            action=audit.WORKSPACE_MEMBER_ROLE_CHANGED,
+            actor=actor,
+            workspace=workspace,
+            user_id=user_id,
+            before=before,
+            after=role,
+        )
     db.commit()
     db.refresh(member)
     return _member_out(db, member)
 
 
-def remove_member(db: Session, *, workspace: Workspace, user_id: uuid.UUID) -> None:
+def remove_member(
+    db: Session, *, workspace: Workspace, user_id: uuid.UUID, actor: User | None = None
+) -> None:
     member = membership_of(db, workspace_id=workspace.id, user_id=user_id)
     if member is None:
         raise NotFound(code("WORKSPACES", 11), "이 부서의 멤버가 아닙니다.")
@@ -835,6 +941,15 @@ def remove_member(db: Session, *, workspace: Workspace, user_id: uuid.UUID) -> N
             code("WORKSPACES", 12),
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 빼세요.",
         )
+    _record_member(
+        db,
+        action=audit.WORKSPACE_MEMBER_REMOVED,
+        actor=actor,
+        workspace=workspace,
+        user_id=user_id,
+        before=member.role,
+        after=None,
+    )
     db.delete(member)
     db.commit()
 
@@ -1168,9 +1283,12 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
             db.add(workspace)
             db.flush()
             by_slug[slug] = workspace
+            # 화면으로 만든 것과 **같은 이름**(`workspace.created`) — 예전 이름
+            # `workspace.create` 는 화면 길에 기록이 없던 때의 것이다(SP ADR 0123 B3). 두
+            # 이름이면 「부서를 만든 일」 을 찾는 사람이 한쪽만 찾는다.
             audit.record(
                 db,
-                action="workspace.create",
+                action=audit.WORKSPACE_CREATED,
                 actor=actor,
                 target_table="workspaces",
                 target_id=workspace.id,
@@ -1198,7 +1316,7 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
         }
         audit.record(
             db,
-            action="workspace.update",
+            action=audit.WORKSPACE_UPDATED,
             actor=actor,
             target_table="workspaces",
             target_id=workspace.id,

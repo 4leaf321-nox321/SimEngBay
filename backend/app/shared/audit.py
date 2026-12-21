@@ -88,6 +88,20 @@ WORKSPACE_MOVED = "workspace.moved"
 WORKSPACE_REASSIGNED = "workspace.reassigned"
 """자료를 다른 부서로 통째 옮겼다. 부서 통폐합의 앞 단계 — 옮기고 나서 보관하거나
 지운다. 무엇이 몇 건 옮겨졌는지가 changes 에 남는다."""
+WORKSPACE_CREATED = "workspace.created"
+"""부서를 만들었다 — 화면(시스템 관리자)과 붙여 넣어 추가가 같은 이름이다(붙여 넣기는 사유
+「붙여 넣어 추가」). 화면으로 만들면 만든 사람이 첫 관리자로 들어간다(changes 의 `manager`)."""
+WORKSPACE_UPDATED = "workspace.updated"
+"""부서의 이름 · 설명 · 보관(`is_active`)을 바꿨다 — 바뀐 것만 changes 에. 화면과 붙여 넣어
+추가가 같은 이름이다."""
+WORKSPACE_MEMBER_ADDED = "workspace.member_added"
+"""부서 화면에서 구성원을 추가했다 — 대상은 그 사람(`users`), 부서는 `workspace_id`, changes 에
+부서 · 역할. **권한이 실린 일이다** — 부서 관리자 역할은 그 부서 자료를 고치는 권한이다. 안
+남기면 「왜 X 가 고칠 수 있었나」 를 답할 수 없다(X 의 수정은 X 의 이름으로만 남는다)."""
+WORKSPACE_MEMBER_ROLE_CHANGED = "workspace.member_role_changed"
+"""부서 화면에서 구성원의 역할(member · manager)을 바꿨다 — changes 에 역할 전 · 후."""
+WORKSPACE_MEMBER_REMOVED = "workspace.member_removed"
+"""부서 화면에서 구성원을 제외했다 — changes 에 그때의 역할."""
 
 
 def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:

@@ -7,17 +7,25 @@
 
 from __future__ import annotations
 
+import json
+import threading
+import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.database import SessionLocal
+from app.modules.accounts.models import User
+from app.modules.audit.models import AuditEntry
 from app.modules.bundles import undo
-from app.modules.objects.models import ObjectInstance, ObjectLink
-from tests.api.conftest import Signed, bundle_import, finish_job
+from app.modules.bundles.models import BundleRun
+from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
+from tests.api.conftest import Signed, bundle_import, finish_job, work_until
 
 
 def _uniq(base: str) -> str:
@@ -941,3 +949,174 @@ def test_덮어쓴_판을_되돌리면_사람이_고친_칸_표시도_돌아온�
     assert kept["action"] == "unchanged", kept
     assert "사람이 고친 칸은 그대로 둡니다" in kept["message"], kept
     assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "담당자 값"
+
+
+# --- 되돌리는 틈의 저장 · 같은 판의 적용 둘 (SP ADR 0123 E9) --------------------------------
+#
+# 적용은 객체 · 선의 줄을 잠그고 다시 읽은 뒤 판정하고 쓴다(`undo._get`), 판 행은 잠그고
+# 「이미 되돌렸나」 를 본다. 시험은 다른 세션이 무언가를 쥔 채(커밋 전) 작업을 워커 스레드로
+# 돌리고, 워커가 잠금을 기다리는 것을 DB 에서 본 뒤 그 세션을 커밋한다 — 시각에 기대지 않는다.
+
+
+def _start_undo(client: TestClient, who: Signed, run_id: str, *, apply: bool) -> uuid.UUID:
+    started = client.post(
+        f"/api/bundles/runs/{run_id}/undo", params={"apply": apply}, headers=who.headers
+    )
+    assert started.status_code == 202, started.text
+    return uuid.UUID(started.json()["id"])
+
+
+def _job(client: TestClient, who: Signed, job_id: uuid.UUID) -> dict[str, Any]:
+    got = client.get(f"/api/jobs/{job_id}", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return dict(got.json())
+
+
+def _run_while_held(db: Session, job_id: uuid.UUID, release: Callable[[], None]) -> bool:
+    """다른 세션이 무언가를 쥔 채(커밋 전) 그 작업을 **워커 스레드**로 돌린다 — 워커가 잠금을
+    기다리거나 끝나면 `release`(그 세션의 커밋)를 부르고, 작업이 끝날 때까지. 워커가 잠금을
+    기다렸으면 참이다. 시각에 기대지 않는다 — 기다리는 것을 DB 에서 본다
+    (`test_object_concurrency.py` 와 같다)."""
+
+    def work() -> None:
+        with SessionLocal() as session:
+            work_until(session, job_id)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    waited = False
+    try:
+        deadline = time.monotonic() + 15
+        while worker.is_alive():
+            # `pg_stat_activity` 는 트랜잭션 안에서 한 번 찍은 값을 계속 주므로 물을 때마다
+            # 끝낸다.
+            waiting = db.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                    "AND pid <> pg_backend_pid()"
+                )
+            )
+            db.rollback()
+            if waiting:
+                waited = True
+                break
+            assert time.monotonic() < deadline, "작업이 잠금에도 안 닿고 끝나지도 않았다"
+            time.sleep(0.05)
+    finally:
+        release()
+        worker.join(timeout=60)
+    assert not worker.is_alive(), "작업이 끝나지 않았다"
+    return waited
+
+
+def test_되돌리는_틈에_커밋된_화면_저장을_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """**되돌리기가 객체를 잠그지 않고 읽어**, 「그 사이 바뀌었나」 를 본 뒤 칸을 통째로
+    쓰기까지의 틈에 커밋된 담당자의 저장을 판 전 값으로 덮었다(화면 고치기 · 이력 되돌리기는
+    잠근다).
+
+    다른 세션이 T-1 의 메모를 고쳐 둔 채(줄을 잠그고 썼고 커밋 전) 적용을 돌린다. 잠그고
+    읽으면 적용은 그 커밋을 기다렸다가 새 값을 보고 「그 뒤에 바뀌어 안 되돌립니다」 다. 안
+    잠그면 커밋 전의 값으로 판정해 담당자의 메모를 「처음」 으로 덮었다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "두번째"}])
+    t1 = str(_rows(client, admin, tool)[0]["id"])
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        other.execute(
+            text(
+                "UPDATE objects SET properties = properties || CAST(:patch AS jsonb), "
+                "updated_at = now() WHERE id = :id"
+            ),
+            {"patch": json.dumps({"note": "담당자가 고침"}), "id": t1},
+        )
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    [row] = done["result"]["rows"]
+    assert row["action"] == "unchanged" and "그 뒤에" in row["message"], row
+    assert _detail(client, admin, tool, t1)["properties"]["note"] == "담당자가 고침"
+
+
+def test_되돌리는_틈에_커밋된_관계_저장도_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """관계 줄도 객체 줄과 같다 — 판이 고친 선의 근거를 담당자가 그 틈에 고쳐 저장했으면,
+    잠그고 읽어 그 저장을 보고 안 되돌린다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, made_by = names["tool"], names["made_by"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    link = {"src": "T-1", "relation": made_by, "dst": "C-1"}
+    _links(client, admin, tool, [{**link, "evidence_note": "근거1"}])
+    moved = _links(client, admin, tool, [{**link, "evidence_note": "근거2"}])
+    edge_id = db.scalar(select(ObjectRelation.id).where(ObjectRelation.relation == made_by))
+    db.rollback()
+    assert edge_id is not None
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        other.execute(
+            text("UPDATE object_relations SET evidence_note = :note WHERE id = :id"),
+            {"note": "담당자가 고친 근거", "id": str(edge_id)},
+        )
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    [row] = done["result"]["rows"]
+    assert row["action"] == "unchanged" and "그 뒤에" in row["message"], row
+    note = db.scalar(select(ObjectRelation.evidence_note).where(ObjectRelation.id == edge_id))
+    db.rollback()
+    assert note == "담당자가 고친 근거"
+
+
+def test_같은_판의_적용_둘이_함께_돌면_둘째는_이미_되돌린_판을_본다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """워커가 둘인 설치에서 **같은 판의 적용 둘이 함께 돌았다** — 「이미 되돌렸나」 를 잠금
+    없이 읽어 둘 다 「아직」 을 봤다. 판을 잠그고 읽으면 둘째는 첫째의 커밋을 기다렸다가
+    「이미 되돌린 판입니다」 를 본다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "두번째"}])
+    run_id = uuid.UUID(moved["run_id"])
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    # 다른 워커가 같은 판을 먼저 되돌리는 중이다(아직 커밋 전).
+    other = SessionLocal()
+    try:
+        user = other.scalar(select(User).where(User.email == admin.email))
+        run = other.get(BundleRun, run_id)
+        assert user is not None and run is not None
+        assert undo.run_undo(other, user, run, apply=True).applied is True
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is False, done["result"]
+    assert any("이미 되돌린 판" in one for one in done["result"]["errors"]), done["result"]
+    undone = db.scalar(
+        select(func.count())
+        .select_from(AuditEntry)
+        .where(AuditEntry.action == "bundle.undo", AuditEntry.target_id == run_id)
+    )
+    db.rollback()
+    assert undone == 1

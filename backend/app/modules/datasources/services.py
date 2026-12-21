@@ -61,7 +61,7 @@ from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef,
 from app.shared import audit, extensions, singleton
 from app.shared.batches import any_of
 from app.shared.batches import chunks as id_batches
-from app.shared.errors import AppError, Conflict, code
+from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit
 from app.shared.text import compare_key
 
@@ -1341,14 +1341,18 @@ def sync(db: Session, user: User | None, source: DataSource, *, apply: bool) -> 
     **부르는 쪽이 커밋하지 않는다** — 여기서 커밋한다(bulk 가 그렇고, 기록은 실패해도
     남아야 한다). **실패는 늘 실행 기록과 `last_status` 에 남는다**(`_sync` 의 그물) —
     예외로 빠져나가는 것은 「다른 곳이 이 소스를 지금 넣고 있다」(`BUSY`) 하나뿐이고, 그때는
-    이 소스에 아무 일도 안 했다.
+    이 소스에 아무 일도 안 했다(그사이 소스가 삭제됐으면 `NotFound`).
 
     **적용은 소스마다 한 곳에서만 돈다** — DB 의 자문 잠금(`singleton.held`). 워커가 둘이면
     화면의 「동기화」 와 타이머의 차례가 같은 소스를 함께 돌 수 있었고, 둘 다 같은 새 행을
     만들어 늦은 쪽이 외부 식별자의 유일 제약에서 터졌다 — 그 사이에 같은 객체가 둘이
     됐다(2026-10-08). 계획은 아무것도 안 바꾸므로 잠그지 않는다.
+
+    **차례마다 소스를 다시 읽는다**(`_reread`). 이 잠금은 소스 수정은 막지 않는다 — 도는 사이
+    걸린 「처음부터 다시 받기」 는 끝에서 소스 행을 잠가 다시 읽고 지킨다(`_settle`).
     """
     if not apply:
+        _reread(db, source)
         return _sync_announced(db, user, source, apply=False)
     with singleton.held(f"datasource:{source.slug}") as locked:
         if locked is None:
@@ -1357,7 +1361,24 @@ def sync(db: Session, user: User | None, source: DataSource, *, apply: bool) -> 
                 f"「{source.name}」 은 다른 작업이 지금 동기화하고 있습니다 — 겹쳐 돌리면 "
                 "같은 행이 두 번 만들어집니다. 그 작업이 끝난 뒤에 다시 하세요.",
             )
+        _reread(db, source)
         return _sync_announced(db, user, source, apply=True)
+
+
+def _reread(db: Session, source: DataSource) -> None:
+    """**소스를 DB 에서 다시 읽는다** — 이 차례가 지금의 대응 · 받은 자리 · 끊은 자리로 돌게.
+
+    세션은 커밋에 값을 버리지 않는다(`expire_on_commit=False`). 그래서 한 작업이 끊은 자리를
+    이어 받는 동안(`sync_through`, 최대 `CATCH_UP_ROUNDS` 차례 — 몇 시간일 수 있다) 처음 읽은
+    소스를 들고 돌아, 그사이 관리자가 칸 대응을 고치거나 받은 시점을 비워도 다음 차례가 옛
+    대응 · 옛 끊은 자리로 이었다(SP ADR 0123 D3). 소스와 소스 사이는 이미 이렇게 읽는다
+    (`jobs/kinds._sync_in_order`). 부르는 쪽이 고쳐 둔 것이 있으면 먼저 보낸다(다시 읽기가
+    버리지 않게)."""
+    db.flush()
+    if db.get(DataSource, source.id, populate_existing=True) is None:
+        raise NotFound(
+            code("DATASOURCES", 1), f"데이터 소스를 찾을 수 없습니다: {source.slug}"
+        )
 
 
 #: 끊긴 형제 코어를 한 작업 안에서 잇는 상한 — 한 차례 5만 줄씩 400번이면 2,000만 줄이다.
@@ -1554,6 +1575,8 @@ def _crashed(
 def _sync_body(
     db: Session, user: User | None, source: DataSource, run: DataSourceRun, *, apply: bool
 ) -> SyncResult:
+    # 이 차례가 시작한 받은 자리 — 끝에서 소스 행을 다시 읽어 견준다(`_settle`).
+    start = _Start.of(source)
     object_type = db.get(ObjectType, source.type_id)
     if object_type is None:
         raise AppError(code("DATASOURCES", 21), "소스가 가리키는 타입이 없습니다.", status=409)
@@ -1584,7 +1607,7 @@ def _sync_body(
             return SyncResult(run=run, plan_rows=[], truncated=False)
 
     if ra:
-        return _sync_ra(db, user, source, object_type, defs, run, apply=apply)
+        return _sync_ra(db, user, source, object_type, defs, run, start, apply=apply)
 
     notes: list[str] = []
     # 형제 코어는 **지난 차례가 끊은 자리**에서 잇는다(`Fetched.next`).
@@ -1858,7 +1881,7 @@ def _sync_body(
         notes.extend(_waits_note(entries, defs))
         if wants_relations(source):
             # **선도 미리 세어 본다** — 계획에 객체만 나오면 사람은 선이 올 줄 모른다.
-            edge_counts, edge_errors, edges_ok = _relations_or_note(
+            edge_counts, edge_errors, edges_ok, _ = _relations_or_note(
                 db,
                 user,
                 source,
@@ -1979,7 +2002,7 @@ def _sync_body(
         now=stamp,
         bump=not resumable,
     )
-    _set_refs_waiting(source, entries)
+    # 참조 대기는 받은 자리와 함께 **끝에서** 적는다(`_settle`).
     ref_counts = _ref_counts(same_sync, resolved, entries)
     ref_late = bool(ref_counts.get("refs_error"))
     if together_tx is not None:
@@ -2007,9 +2030,10 @@ def _sync_body(
 
     # **선은 객체 뒤에** — 선은 양 끝이 있어야 선다. 같은 실행 · 같은 트랜잭션이다.
     edge_counts = {}
+    edge_marks: _EdgeMarks | None = None
     relations_failed = False
     if wants_relations(source):
-        edge_counts, edge_errors, edges_ok = _relations_or_note(
+        edge_counts, edge_errors, edges_ok, edge_marks = _relations_or_note(
             db, user, source, object_type, apply=True
         )
         errors.extend(edge_errors)
@@ -2020,14 +2044,23 @@ def _sync_body(
             # 그때는 받은 선은 넣고 시계도 옮겼다(그 까닭이 기록에 남는다).
             relations_failed = True
 
-    # **끝까지 받고 적용에 성공했을 때만 시계를 옮긴다.** 중간에 옮기면 그 사이 것을 영영
-    # 안 받고, 그 사실은 어디에도 안 뜬다. 끊은 형제 코어는 시계 대신 **끊은 자리**를 적는다.
-    if source.kind == "sp_core":
-        notes.extend(_advance(source, RESUME, fetched, resume, since_used))
-    elif fetched.as_of and not fetched.truncated:
-        source.since_mark = fetched.as_of
+    # **받은 자리는 소스 행을 잠가 다시 읽은 뒤에 적는다**(`_settle`) — 그사이 처음부터 다시
+    # 받기가 걸렸으면 그 쪽은 적지 않는다. 상대에게 묻는 것(`_floor_of`)은 잠그기 전에.
+    floor = _floor_of(source, fetched, resume) if source.kind == "sp_core" else None
+    settled = _settle(db, source, start)
+    if edge_marks is not None and settled.edges:
+        errors.extend(edge_marks.write(source))
+    if settled.objects:
+        _set_refs_waiting(source, entries)
+        # **끝까지 받고 적용에 성공했을 때만 시계를 옮긴다.** 중간에 옮기면 그 사이 것을 영영
+        # 안 받고, 그 사실은 어디에도 안 뜬다. 끊은 형제 코어는 시계 대신 **끊은 자리**를
+        # 적는다.
+        if source.kind == "sp_core":
+            notes.extend(_advance(source, RESUME, fetched, resume, since_used, floor=floor))
+        elif fetched.as_of and not fetched.truncated:
+            source.since_mark = fetched.as_of
 
-    warnings: list[str] = []
+    warnings: list[str] = settled.notes()
     if held_back:
         warnings.append(_held_back_note(gone, planned=False))
     # 참조를 `REF_WAIT_LIMIT` 번 연속 못 찾으면 **오류로 올린다** — 객체는 넣었고 시계도
@@ -2076,8 +2109,9 @@ def _relations_or_note(
     *,
     apply: bool,
     batch: set[str] | None = None,
-) -> tuple[dict[str, int], list[str], bool]:
-    """선 받기 — **상대에 닿지 못해도 객체 쪽 결과는 남긴다.**
+) -> tuple[dict[str, int], list[str], bool, _EdgeMarks | None]:
+    """선 받기 — **상대에 닿지 못해도 객체 쪽 결과는 남긴다.** `(셈, 오류 줄, 됐나, 받은
+    자리)` — 받은 자리는 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에 적는다(`_settle`).
 
     예전에는 선 창구의 연결 오류가 예외로 빠져나가, 객체를 넣은 실행의 마지막 커밋(외부
     식별자 · 사용 중지 · 객체의 시계)까지 롤백되고 기록에는 「계획 · 미완료」 만 남았다
@@ -2085,7 +2119,7 @@ def _relations_or_note(
     try:
         return _sync_relations(db, user, source, object_type, apply=apply, batch=batch)
     except AppError as caught:
-        return {}, [f"선을 받지 못했습니다 — {caught.message}"], False
+        return {}, [f"선을 받지 못했습니다 — {caught.message}"], False, None
 
 
 def _resume_of(source: DataSource, key: str, mark: str) -> dict[str, Any] | None:
@@ -2166,15 +2200,35 @@ def _earlier(floor: Any, as_of: str) -> str:
     return str(floor) if first < second else as_of
 
 
+def _floor_of(
+    source: DataSource, fetched: odata.Fetched, resume: dict[str, Any] | None
+) -> Any:
+    """끊겼을 때 끊은 자리에 적을 **처음 끊었을 때 상대의 시계**(`_advance`) — 이어 받는
+    중이면 그때 적은 것, 처음 끊겼으면 상대에 묻는다. 끊기지 않았으면 없다.
+
+    상대를 부르는 일이라 **소스 행을 잠그기 전에** 부른다(`_settle`) — 잠근 채 부르면 상대가
+    늦는 만큼 소스 수정이 기다린다."""
+    if not (fetched.truncated and fetched.next):
+        return None
+    return (resume or {}).get("floor") or fetchers.core_watermark(
+        base_url=source.base_url,
+        type_slug=source.entity_set,
+        auth=_auth(source),
+        transport=transport,
+    )
+
+
 def _advance(
     source: DataSource,
     key: str,
     fetched: odata.Fetched,
     resume: dict[str, Any] | None,
     since_used: str,
+    *,
+    floor: Any,
 ) -> list[str]:
     """형제 코어의 시계를 옮긴다 — **다 받았으면 시계를, 끊겼으면 끊은 자리를.** 남길 말을
-    돌려준다.
+    돌려준다. `floor` 는 `_floor_of` 가 미리 구한 것이다.
 
     예전에는 끊기면(5만 행) 시계도 자리도 안 남겨, 다음 차례가 같은 `since` 로 같은 5만
     행을 다시 받아 **영영 앞으로 못 갔다** — 「다음 동기화가 같은 자리에서 잇습니다」 는
@@ -2190,12 +2244,6 @@ def _advance(
     clock = "relations_since_mark" if edges else "since_mark"
     mark = str(getattr(source, clock) or "")
     if fetched.truncated and fetched.next:
-        floor = (resume or {}).get("floor") or fetchers.core_watermark(
-            base_url=source.base_url,
-            type_slug=source.entity_set,
-            auth=_auth(source),
-            transport=transport,
-        )
         _set_resume(
             source,
             key,
@@ -2210,6 +2258,128 @@ def _advance(
         setattr(source, clock, _earlier((resume or {}).get("floor"), fetched.as_of))
         _set_resume(source, key, None)
     return []
+
+
+@dataclass
+class _Start:
+    """차례를 시작할 때 읽은 소스의 **받은 자리** — 받은 시점 · 끊은 자리 · 대기. 끝에서 소스
+    행을 잠가 다시 읽고 이것과 견준다(`_settle`)."""
+
+    since_mark: str
+    relations_since_mark: str
+    relations_waiting: list[Any]
+    internal: dict[str, Any]
+    reconciled_at: datetime | None
+
+    @classmethod
+    def of(cls, source: DataSource) -> _Start:
+        return cls(
+            since_mark=source.since_mark or "",
+            relations_since_mark=source.relations_since_mark or "",
+            relations_waiting=list(source.relations_waiting or []),
+            internal=internal_options(source.options),
+            reconciled_at=source.reconciled_at,
+        )
+
+
+@dataclass
+class _Settled:
+    """끝에서 다시 읽은 소스로 정한 것 — 이 차례의 받은 자리를 적어도 되나, 쪽마다."""
+
+    objects: bool = True
+    """점 쪽 — 받은 시점 · 끊은 자리 · 참조 대기, RA 의 대조 시각."""
+    edges: bool = True
+    """선 쪽 — 선의 받은 시점 · 끊은 자리 · 기다리는 선 · 처음부터 받는 세대."""
+
+    def notes(self) -> list[str]:
+        """바뀐 받은 자리를 지켰으면 그 말 — 실행 기록에 남긴다(「ok」 만 보면 모른다)."""
+        if not self.objects:
+            return [
+                "이 동기화가 도는 사이 받은 자리가 바뀌어(받은 시점 비움 · 칸 대응에 칸 추가 "
+                "· 종류 변경 등) 이번 실행의 받은 시점 · 끊은 자리를 저장하지 않았습니다 — "
+                "받은 행은 반영했고, 다음 동기화가 바뀐 자리에서 다시 받습니다(비웠으면 "
+                "처음부터 다시 받습니다)."
+            ]
+        if not self.edges:
+            return [
+                "이 동기화가 도는 사이 선의 받은 자리가 바뀌어(받는 관계 종류가 늘어남 등) "
+                "이번 실행의 선의 받은 시점 · 끊은 자리를 저장하지 않았습니다 — 받은 선은 "
+                "반영했고, 다음 동기화가 바뀐 자리에서 다시 받습니다(비웠으면 선을 처음부터 "
+                "다시 받습니다)."
+            ]
+        return []
+
+
+def _settle(db: Session, source: DataSource, start: _Start) -> _Settled:
+    """**마지막 커밋 앞에서 소스 행을 잠가 다시 읽는다** — 이 차례가 도는 사이 걸린 「처음부터
+    다시 받기」(`restart`)를 되돌리지 않으려고(SP ADR 0123 D3).
+
+    세션은 커밋에 값을 버리지 않아(`expire_on_commit=False`) 차례를 시작할 때 읽은 소스를
+    끝까지 들고 있다. 예전에는 그 위에 새 받은 시점 · 끊은 자리를 적고 설정(`options`)을
+    통째로 갈아 끼웠다 — 형제 코어의 다시 받기가 도는 사이 관리자가 칸 대응에 칸을 더해
+    저장하면(받은 시점을 비운다, ADR 0089) 마지막 커밋이 그것을 다시 채워, 이미 받은 행에는
+    새 칸의 값이 영영 안 들어왔고 기록은 「ok」 였다. 그사이 고친 설정도 옛 값으로 돌아가고,
+    비운 끊은 자리 · 대기도 되살아났다.
+
+    받은 자리를 앞으로 옮기는 것은 이 소스의 적용뿐이다(한 곳에서만 돈다, `sync`). 다른 곳은
+    비우거나 손보기만 한다 — 처음부터 다시 받기(소스 수정 · 코어 구독의 `restart`), 종류를
+    바꾼 소스 수정(끊은 자리를 버린다), 속성 키 바꾸기(참조 대기의 칸 이름, `ontology/rename`).
+    그래서 시작할 때와 달라졌으면 그중 하나가 걸린 것이고, 그 쪽(점 · 선)의 받은 자리는 이
+    차례의 것으로 옮기지 않는다 — 다음 차례가 바뀐 자리에서 다시 받는다(같은 행을 한 번 더
+    받을 뿐이다). 점을 처음부터 받으면 선도 처음부터다(`restart`). 이 뒤에 적는 설정은 다시
+    읽은 것 위에 제 키만 고친다 — 소스 수정이 그사이 바꾼 설정을 덮지 않는다. 그래서 **받은
+    자리는 이것을 부른 뒤에만 적는다** — 앞서 적으면 그 사이의 커밋(선을 넣는 커밋)이 낡은
+    사본을 싣는다.
+
+    잠금은 `FOR NO KEY UPDATE` 다 — 실행 기록의 외래키가 잡는 잠금(`FOR KEY SHARE`, 계획만
+    보는 실행도 잡는다)과 부딪치지 않는다. 마지막 커밋까지 쥐므로 그 사이 상대를 부르지
+    않는다(`_floor_of` 는 먼저 부른다). 쌓인 쓰기(되살림 · 사용 중지와 그 기록)도 **잠그기
+    전에** 보낸다 — 잠근 뒤에 보내면 그만큼 소스 수정이 기다리고, 다시 읽기가 소스에 고쳐 둔
+    것을 버리지도 않는다."""
+    db.flush()
+    db.refresh(source, with_for_update={"key_share": True})
+    now = _Start.of(source)
+
+    def same(*keys: str) -> bool:
+        return all(now.internal.get(key) == start.internal.get(key) for key in keys)
+
+    objects = (
+        now.since_mark == start.since_mark
+        and now.reconciled_at == start.reconciled_at
+        and same(RESUME, REFS_WAITING)
+    )
+    edges = (
+        objects
+        and now.relations_since_mark == start.relations_since_mark
+        and now.relations_waiting == start.relations_waiting
+        and same(RESUME_EDGES, FULL_EDGES)
+    )
+    return _Settled(objects=objects, edges=edges)
+
+
+@dataclass
+class _EdgeMarks:
+    """선 쪽이 이 차례 끝에 소스에 적을 것 — 기다리는 선 · 처음부터 받는 세대 · 선의 받은
+    시점(또는 끊은 자리). 소스 행을 잠가 다시 읽은 뒤에(`_settle`) 적는다."""
+
+    waiting: list[dict[str, Any]]
+    full: dict[str, Any] | None
+    got: odata.Fetched
+    resume: dict[str, Any] | None
+    since: str
+    floor: Any
+
+    def write(self, source: DataSource) -> list[str]:
+        """적고 남길 말을 돌려준다."""
+        source.relations_waiting = self.waiting
+        # 세대는 끝까지 받을 때까지 들고 간다 — 끝났거나 세대가 아니면 지운다.
+        _set_resume(source, FULL_EDGES, self.full)
+        # **끝까지 받고 넣은 뒤에만** 시계를 옮긴다 — 중간에 옮기면 그 사이 선을 영영 안
+        # 받는다. 끝점을 못 찾은 줄은 기다리는 선에 남겼으니 시계를 막지 않는다. 끊겼으면
+        # 끊은 자리를.
+        return _advance(
+            source, RESUME_EDGES, self.got, self.resume, self.since, floor=self.floor
+        )
 
 
 #: 선까지 받는 소스 — 코어 창구가 객체와 선을 같은 규칙으로 열어 주는 종류.
@@ -2261,12 +2431,14 @@ def _sync_ra(
     object_type: ObjectType,
     defs: list[PropertyDef],
     run: DataSourceRun,
+    start: _Start,
     *,
     apply: bool,
 ) -> SyncResult:
     """RA 보고서(ADR 0018) — 읽기 · 바꾸기 · 계획 → 적용은 다른 소스와 같고, 다른 것은 넷:
     이름으로 붙이지 않고, 행을 소유 부서끼리 모아 넘기고, 지우는 대신 원본 상태를 적고, 커서와
-    대조 시각을 **끝까지 받고 적용에 성공했을 때만** 옮긴다."""
+    대조 시각을 **끝까지 받고 적용에 성공했을 때만** 옮긴다 — 그사이 처음부터 다시 받기가
+    걸렸으면 옮기지 않는다(`_settle`)."""
     # **RA 를 부르기 전에 끝낸다** — 이 판 전에 엉뚱한 타입으로 저장된 소스, 나중에 RA 번호
     # 칸이 지워진 타입. 실행 기록에 까닭이 남는다.
     refused = ra_reports.type_refusal(object_type, defs)
@@ -2420,10 +2592,13 @@ def _sync_ra(
     counts = {**counts, **marks}
     held_back = marks.get("gone_held_back", 0)
     now = datetime.now(UTC)
+    # 커서 · 대조 시각은 소스 행을 잠가 다시 읽은 뒤에 — 그사이 받은 시점을 비웠으면(처음부터
+    # 다시 받기) 옮기지 않는다.
+    settled = _settle(db, source, start)
     # 대조의 `as_of` 는 전량의 끝이 아니라 **본문까지 받은 읽기**의 끝이다
     # (`ra_reports.fetch`) — 전량의 끝으로 옮기면 그사이 본문이 바뀐 보고서를 다음 증분이
     # 건너뛴다.
-    if fetched.as_of and not fetched.truncated:
+    if settled.objects and fetched.as_of and not fetched.truncated:
         source.since_mark = fetched.as_of
     warnings: list[str] = []
     if held_back:
@@ -2434,8 +2609,9 @@ def _sync_ra(
             "계정의 "
             "권한과 선택한 조직을 확인하세요(수신한 보고서는 반영했습니다)."
         )
-    elif full:
+    elif full and settled.objects:
         source.reconciled_at = now
+    warnings.extend(settled.notes())
     run.status = "failed" if held_back else "ok"
     run.applied = True
     run.counts = counts
@@ -2946,8 +3122,9 @@ def _sync_relations(
     *,
     apply: bool,
     batch: set[str] | None = None,
-) -> tuple[dict[str, int], list[str], bool]:
-    """형제 설치의 **선**을 받는다 — `(셈, 오류 줄, 됐나)`.
+) -> tuple[dict[str, int], list[str], bool, _EdgeMarks | None]:
+    """형제 설치의 **선**을 받는다 — `(셈, 오류 줄, 됐나, 받은 자리)`. 받은 자리는 적용에
+    성공했을 때만 있고, 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에 적는다(`_EdgeMarks`).
 
     **객체를 넣은 뒤에 부른다** — 선은 양 끝이 있어야 선다. 끊긴 선(`deleted`)은 무덤과 같은
     규칙으로 끊는다(`bundles/tombstones.py` — 줄마다 그 객체를 고칠 수 있는지 다시 본다).
@@ -3038,7 +3215,7 @@ def _sync_relations(
                 "상대가 기간 전부(shape=sp)를 주지 않습니다 — 상대를 0.4.78 이상으로 올리거나 "
                 "소스의 「모양」 을 core 로 두세요."
             )
-            return {}, errors, False
+            return {}, errors, False, None
         sets = list(got.rows)
         rows = _set_rows(sets, periodic)
         gone: list[dict[str, Any]] = []
@@ -3120,22 +3297,27 @@ def _sync_relations(
             errors.extend(pruned.notes)
         elif apply:
             _touch_seen(db, source, started, seen)
+    marks: _EdgeMarks | None = None
     if apply and ok:
-        source.relations_waiting = [one.row for one in still] + held
         if held:
             counts["relations_waiting"] = counts.get("relations_waiting", 0) + len(held)
-        # 세대는 끝까지 받을 때까지 들고 간다 — 끝났거나 세대가 아니면 지운다.
-        _set_resume(source, FULL_EDGES, full if full is not None and not complete else None)
-        # **끝까지 받고 넣은 뒤에만** 시계를 옮긴다 — 중간에 옮기면 그 사이 선을 영영 안
-        # 받는다. 끝점을 못 찾은 줄은 위에 남겼으니 시계를 막지 않는다. 끊겼으면 끊은 자리를.
-        errors.extend(_advance(source, RESUME_EDGES, got, resume, since))
+        # 받은 자리는 **여기서 적지 않는다** — 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에
+        # 적는다(`_settle`). 그 사이 처음부터 다시 받기가 걸렸으면 적지 않는다.
+        marks = _EdgeMarks(
+            waiting=[one.row for one in still] + held,
+            full=full if full is not None and not complete else None,
+            got=got,
+            resume=resume,
+            since=since,
+            floor=_floor_of(source, got, resume),
+        )
     elif not apply and got.truncated and got.next:
         errors.append(
             f"선이 많아 이번에는 {len(got.rows):,}줄까지 받았습니다 — 적용하면 받은 만큼 넣고 "
             "다음 동기화가 끊은 자리에서 잇습니다."
         )
     # 정리를 멈춘 적용은 실패로 적는다 — 「ok」 면 사람은 끊긴 선이 남은 줄 모른다.
-    return counts, errors, ok and not (apply and held_back)
+    return counts, errors, ok and not (apply and held_back), marks
 
 
 #: 처음부터 다시 받는 **세대** — `{from: 그때의 선 시계, started: 시작한 때(DB 시계)}`. 소스의

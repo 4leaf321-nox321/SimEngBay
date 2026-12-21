@@ -594,6 +594,10 @@ def merge_into(
         kind = kinds.get(edge.relation)
         if kind is not None:
             # 이 선은 아직 지는 쪽에 걸려 있어 이긴 쪽 기준의 개수·순환 검사에 안 세어진다.
+            # 끝을 잠그지 않는다(`lock=False`, SP ADR 0123 G11) — 선을 옮겨도 상대 끝의 개수는
+            # 그대로이고, 느는 끝(이긴 쪽)은 `_lock_for_rewrite` 가 이미 FOR UPDATE 로 쥐었다.
+            # 잠그면 선마다 문장이 하나씩 늘고(선이 수만인 병합 작업) id 차례 밖의 잠금이
+            # 생긴다.
             try:
                 rel.require_cardinality(
                     db,
@@ -603,6 +607,7 @@ def merge_into(
                     valid_from=edge.valid_from,
                     valid_to=edge.valid_to,
                     skip=edge.id,
+                    lock=False,
                 )
                 rel.require_no_cycle(db, kind, src, dst)
             except AppError:
@@ -625,11 +630,14 @@ def merge_into(
             continue
         if kind is not None:
             try:
-                # **옮기는 그 선 자신은 빼고 센다**(`skip_link` — 위 관계의 `skip` 과
-                # 같다). 아직 진 쪽에 걸려 있어, 안 빼면 바뀌지 않는 원 표 끝에서 그 선
-                # 자신이 세어져 부서 쪽이 하나만인 종류의 선을 다른 선이 없는데도
+                # 위 관계와 같은 까닭으로 잠그지 않는다 — 원 표 끝의 개수는 그대로다(SP ADR
+                # 0123 G11). **옮기는 그 선 자신은 빼고 센다**(`skip_link` — 위 관계의
+                # `skip` 과 같다). 아직 진 쪽에 걸려 있어, 안 빼면 바뀌지 않는 원 표 끝에서
+                # 그 선 자신이 세어져 부서 쪽이 하나만인 종류의 선을 다른 선이 없는데도
                 # 버렸다(SP ADR 0123 N4).
-                rel.require_cardinality(db, kind, src_id, dst_id, skip_link=link.id)
+                rel.require_cardinality(
+                    db, kind, src_id, dst_id, skip_link=link.id, lock=False
+                )
             except AppError:
                 db.delete(link)
                 dropped_edges += 1

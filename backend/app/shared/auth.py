@@ -95,6 +95,41 @@ def _enforce_token_scope(request: Request, token_scopes: list[str], path: str) -
         )
 
 
+#: 토큰으로 위험한 쓰기를 부른 시스템 관리자 아닌 사람에게 — MCP 의 안내(SP ADR 0030)와 같은
+#: 뜻.
+ADMIN_ONLY_MESSAGE = (
+    "삭제 · 병합 · 복원 · 일괄 수정 · 계획의 적용 · 취소는 액세스 토큰(AI · 스크립트)으로는 "
+    "시스템 관리자만 합니다 — 화면에서 하거나 시스템 관리자에게 요청하세요."
+)
+
+
+def _enforce_token_admin_only(request: Request, db: Session, user: User, path: str) -> None:
+    """**위험한 쓰기는 토큰이면 시스템 관리자만**(SP ADR 0030 을 서버로, SP ADR 0105 §1.2) —
+    `scopes` 에 등록된 모양.
+
+    MCP 서버가 위험 도구를 막아도 같은 토큰으로 REST 를 바로 부르면 그대로 됐다 — 막는 자리가
+    부르는 쪽(MCP)에만 있으면 그 쪽을 안 거치는 길(스크립트 · 다른 AI 클라이언트)이 남는다.
+    범위 검사 다음에 본다: 범위가 없는 토큰에는 「범위가 없다」 가 먼저다(고칠 것이 그것이다).
+    정제 키트가 사람의 확인 뒤에 넣는 적용(묶음 가져오기 · 되돌리기 · 문서 올리기)은 규칙의
+    `unless` 가 연다.
+
+    **코드는 AUTH-0111** — SP 는 AUTH-0109 지만 SimEngBay 의 0109 는 서비스 계정의 화면
+    막기(아래 `current_user`)다. 해석(`simulations`) · 자동 파이프라인(`autopipe`)의 경로는
+    등록하지 않았다(`main.py` 의 `_TOKEN_ADMIN_ONLY`)."""
+    if user.is_system_admin:
+        return
+    rule = scopes.token_admin_only(request.method, path)
+    if rule is None:
+        return
+    if rule.unless is not None and rule.unless(db, rule.captured(path)):
+        return
+    raise Forbidden(
+        code("AUTH", 111),
+        ADMIN_ONLY_MESSAGE,
+        details={"path": path, "method": request.method, "admin_only": True},
+    )
+
+
 #: **임시 비밀번호인 사람의 로그인 세션이 부를 수 있는 길** — 내 정보 · 비밀번호 변경 ·
 #: 로그아웃(로그아웃은 세션을 묻지 않지만 열어 둔 길로 함께 적는다). 범위 표처럼 접두어를 뗀
 #: 경로(`scope_path`)로 견준다 — 접두어가 붙은 채 견주면 이 길까지 막혀 변경할 길이 없다.
@@ -167,6 +202,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # **자동 파이프라인의 서비스 계정은 어느 토큰이든 그 범위만**(ADR 0018, 규격 3.5).
         granted = delegation.clamped(user, granted)
         _enforce_token_scope(request, granted, scope_path(request))
+        _enforce_token_admin_only(request, db, user, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
         request.state.token_scopes = granted

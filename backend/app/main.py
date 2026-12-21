@@ -47,6 +47,7 @@ from app.modules.graph import cypherroutes as graph_cypher_routes
 from app.modules.graph import routes as graph_routes
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as jobs_services
+from app.modules.jobs import token_apply as jobs_token_apply
 from app.modules.metrics import insight_routes as metrics_insight_routes
 from app.modules.metrics import routes as metrics_routes
 from app.modules.metrics import services as metrics_services
@@ -422,6 +423,7 @@ def _register_extensions() -> None:
     # `import` 는 POST 지만 `dry_run` 이면 아무것도 안 바꾼다. 그래도 **읽기로
     # 열지 않는다** — 같은 경로가 적용도 하기 때문이다. 읽기 토큰은 `schema` 로
     # 본다.
+    _register_token_admin_only()
 
     # --- 여기에 도메인 확장을 더한다 ---------------------------------------
     #
@@ -435,6 +437,77 @@ def _register_extensions() -> None:
     #
     #   scopes.register_write_scope("/api/equipment", "equipment:write")
     #   scopes.register_read_only_post("/api/search/")
+
+
+#: **토큰이면 시스템 관리자만** 하는 위험한 쓰기(SP ADR 0030 을 서버로, SP ADR 0105 §1.2 —
+#: 막히면 403 AUTH-0111). SP 의 목록(v0.4.127 판)에서 **SimEngBay 에 있는 SP 온톨로지
+#: 경로만** 옮겼다 — 없는 경로(고를 값 이름 변경의 `/job`, 저장한 분석, 데이터 규칙, 상태
+#: 흐름, 행동)는 뺐다. 해석(`/api/simulations`) · 자동 파이프라인(`/api/autopipe`)의 경로는
+#: 넣지 않는다 — 그쪽 토큰 흐름(작업 제출 · 서비스 계정의 위임 토큰)은 그대로다. 정제 키트의
+#: 묶음 되돌리기(`/api/bundles/runs/*/undo`)도 넣지 않는다.
+_TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
+    # 객체 — 삭제(하나 · 여럿 · 참조를 비우고 작업으로) · 병합 · 복원 · 관계 해제 · 일괄 수정
+    ("DELETE", "/api/objects/*/*"),
+    ("POST", "/api/objects/*/bulk-delete"),
+    ("POST", "/api/objects/*/*/detach/job"),
+    ("POST", "/api/objects/*/*/merge"),
+    ("POST", "/api/objects/*/*/merge/job"),
+    ("POST", "/api/objects/*/*/restore"),
+    ("DELETE", "/api/objects/*/*/relations/*"),
+    ("POST", "/api/objects/*/bulk-edit"),
+    ("POST", "/api/objects/*/bulk-edit/*/undo"),
+    ("DELETE", "/api/attachments/*"),
+    # 정의 — 삭제 · 스냅샷 복원 · 종류 변경 · 고를 값 이름 변경 · 키 · slug 변경 · 옮기기
+    ("DELETE", "/api/ontology/groups/*"),
+    ("DELETE", "/api/ontology/types/*"),
+    ("DELETE", "/api/ontology/interfaces/*"),
+    ("DELETE", "/api/ontology/relation-types/*"),
+    ("DELETE", "/api/ontology/types/*/properties/*"),
+    ("DELETE", "/api/ontology/interfaces/*/properties/*"),
+    ("POST", "/api/ontology/snapshots/*/restore"),
+    ("POST", "/api/ontology/*/*/properties/*/retype"),
+    ("POST", "/api/ontology/*/*/properties/*/retype/job"),
+    ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+    ("POST", "/api/ontology/types/*/rename"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key/job"),
+    ("POST", "/api/ontology/types/*/move"),
+    ("POST", "/api/ontology/types/*/move/job"),
+    # 작업 — 여럿 한 번에 적용 · 취소, 작업 파일 정리
+    ("POST", "/api/jobs/apply"),
+    ("POST", "/api/jobs/*/cancel"),
+    ("POST", "/api/jobs/cancel"),
+    ("POST", "/api/jobs/maintenance/purge"),
+    # 검토함 — 적용 · 일괄 처리 · 묶음 복원
+    ("POST", "/api/review/apply"),
+    ("POST", "/api/review/bulk"),
+    ("POST", "/api/review/batches/*/undo"),
+    # 설정 삭제 — 지표 · 경보 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀. `*` 는 마디 하나라
+    # 지표의 모양(`/api/metrics/*`)이 그 아래 자리를 덮지 않는다.
+    ("DELETE", "/api/metrics/*"),
+    ("DELETE", "/api/metrics/*/alerts/*"),
+    ("DELETE", "/api/datasources/*"),
+    ("DELETE", "/api/objects/*/views/*"),
+    ("DELETE", "/api/slides/*"),
+    ("DELETE", "/api/slides/templates/*"),
+)
+
+
+def _register_token_admin_only() -> None:
+    for method, pattern in _TOKEN_ADMIN_ONLY:
+        if pattern == "/api/objects/*/*":
+            # 관계 제안의 철회(`DELETE /api/objects/relation-proposals/{id}`)는 같은 모양의
+            # 고정 경로다 — 지우기가 아니다(타입 slug 에는 `-` 가 못 든다).
+            scopes.register_token_admin_only(
+                method, pattern, unless=lambda _db, got: got[0] == "relation-proposals"
+            )
+        else:
+            scopes.register_token_admin_only(method, pattern)
+    # 한 건 적용 — 정제 키트가 사람의 확인 뒤에 넣는 종류(묶음 가져오기 · 되돌리기 · 문서
+    # 올리기)만 관리자가 아니어도 연다.
+    scopes.register_token_admin_only(
+        "POST", "/api/jobs/*/apply", unless=jobs_token_apply.kit_may_apply
+    )
 
 
 #: `index.html` 의 확장 메타에 박아 두고 요청마다 바꿔 끼우는 자리.

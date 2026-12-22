@@ -9,7 +9,13 @@
  * 타입이면 올해가 기본이다 — 안 달면 지난해 셀의 「N건 보기」 가 올해 것만(대개 0건) 연다.
  */
 
-import type { Drill, MetricSeries, ReadHeader, SourceFreshness } from '@/modules/metrics/api'
+import type {
+  Drill,
+  MetricCohort,
+  MetricSeries,
+  ReadHeader,
+  SourceFreshness,
+} from '@/modules/metrics/api'
 import { shownDateTime } from '@/shared/lib/datetime'
 
 export function drillHref(drill: Drill): string {
@@ -179,6 +185,25 @@ export const MEASURE_LABELS: Record<string, string> = {
   avg: '평균',
   min: '최솟값',
   max: '최댓값',
+}
+
+/**
+ * 코호트 × 경과의 잘림 — 칸이 상한을 넘어 최근 코호트 · 앞쪽 경과만 실었으면 표시한 것과 전체
+ * 칸 수, 표시하지 않은 칸의 기록 수를 함께 말한다. 몇 건만 빠졌으면 대개 판매일 같은 코호트
+ * 날짜를 잘못 입력한 기록이다(판매일을 모르는 기록의 1900-01-01) — 코호트 탭에는 범위 입력이
+ * 없으므로, 그 기록은 표 탭의 「코호트별」(코호트마다 「N건 보기」)로 찾게 한다. 잘리지 않았으면
+ * null.
+ */
+export function cohortTrimNotice(data: MetricCohort): string | null {
+  const trim = data.trimmed
+  if (!trim) return null
+  const shown = `최근 코호트 ${shownNumber(data.rows.length)}개 · 경과 ${shownNumber(data.ages.length)}칸`
+  const whole = `전체 코호트 ${shownNumber(trim.cohorts_total)}개 × 경과 ${shownNumber(trim.ages_total)}칸`
+  const left =
+    trim.dropped_count > 0
+      ? `표시하지 않은 칸에 기록 ${shownNumber(trim.dropped_count)}건이 있습니다 — 아주 오래된 코호트나 아주 긴 경과의 기록은 날짜가 잘못 입력된 것일 수 있습니다. 코호트마다의 기록은 표 탭의 「코호트별」 에서 확인할 수 있습니다.`
+      : '표시하지 않은 칸에는 기록이 없습니다.'
+  return `코호트 × 경과가 상한 ${shownNumber(trim.max_cells)}칸을 넘어 ${shown}만 표시합니다(${whole}). ${left}`
 }
 
 /**

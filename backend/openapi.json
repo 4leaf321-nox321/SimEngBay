@@ -34141,6 +34141,16 @@
             },
             "type": "array",
             "title": "Rows"
+          },
+          "trimmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CohortTrimOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -34204,6 +34214,40 @@
           "cells"
         ],
         "title": "CohortRowOut"
+      },
+      "CohortTrimOut": {
+        "properties": {
+          "max_cells": {
+            "type": "integer",
+            "title": "Max Cells"
+          },
+          "cohorts_total": {
+            "type": "integer",
+            "title": "Cohorts Total"
+          },
+          "ages_total": {
+            "type": "integer",
+            "title": "Ages Total"
+          },
+          "dropped_cells": {
+            "type": "integer",
+            "title": "Dropped Cells"
+          },
+          "dropped_count": {
+            "type": "integer",
+            "title": "Dropped Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_cells",
+          "cohorts_total",
+          "ages_total",
+          "dropped_cells",
+          "dropped_count"
+        ],
+        "title": "CohortTrimOut",
+        "description": "코호트 x 경과 칸이 상한(`max_cells`)을 넘어 **최근 코호트 · 앞쪽 경과만** 실었다 — 그때\n머리의 `truncated` 도 참이다. 실은 것은 `rows` · `ages` 이고, 셀이 있는 범위 안에서 자른다\n(빈 앞쪽 코호트 · 빈 뒤쪽 경과는 싣지 않는다). 수는 읽은 셀에서 센다."
       },
       "CommentOut": {
         "properties": {

@@ -30,6 +30,7 @@ import type {
 } from '@/modules/metrics/api'
 import {
   GRAIN_LABELS,
+  cohortTrimNotice,
   dataGapNotice,
   dataThroughParts,
   drillHref,
@@ -828,9 +829,18 @@ function CohortView({
   const pick = (cell: MetricCohort['rows'][number]['cells'][number]) =>
     ratio ? cell.ratio : cumulative ? cell.cumulative : cell.value
   const ages = data.ages.slice(0, AGES_IN_TABLE)
+  const trimmed = cohortTrimNotice(data)
   return (
     <>
       <HeaderLine header={data} />
+      {trimmed && (
+        <p
+          role="note"
+          className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+        >
+          {trimmed}
+        </p>
+      )}
       {data.rows.length > 0 && (
         <LazyPlot
           height={Math.max(240, Math.min(520, data.rows.length * 26 + 120))}

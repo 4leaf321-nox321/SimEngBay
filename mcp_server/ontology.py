@@ -19,7 +19,8 @@
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
+  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9) ·
+  코호트 행렬의 칸 상한 `trimmed`(C1).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -4273,7 +4274,11 @@ async def metric_query(
       `period_from` 으로 좁혀 다시 묻는다.
     - `shape="cohort"`: 코호트 x 경과 행렬(`rows[].cells[]`). `cumulative=true` 면 경과순
       누적 — 「판매 후 n개월째까지의 누적 인입률」. 행마다 `denominator`(분모가 코호트로
-      짝지어졌을 때 — 판매 대수).
+      짝지어졌을 때 — 판매 대수). 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽
+      경과만** 싣고 `truncated` 와 `trimmed`(`cohorts_total` x `ages_total` — 자르기 전의
+      칸, `dropped_count` — 싣지 않은 칸의 기록 수)를 준다. 앞선 코호트는 `cohort_to`(실은
+      첫 코호트) · `cohort_from` 으로 좁혀 다시 묻고, 빈 칸 없이 셀만 보려면
+      `shape="table", by=["cohort", "age"]`.
     - `shape="dim_values"`: 기준 **하나**(`dims=[이름]`)의 값과 이름 · 건수 — `filters` 에
       넣을 값(참조는 id)을 찾을 때. `search` 로 이름에 든 글자를 거른다.
     - `filters`: `{기준 이름: 값}` — 값은 `drill` 이나 `dim_values` 의 값(참조는 id).
@@ -4295,6 +4300,9 @@ async def metric_query(
       들어올 수 있다.
     - `overlap` 이 true 면 셀의 합이 기록 수보다 크다(여러 값 기준). `unbucketed` 는 시간 칸이
       비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+      코호트에 `trimmed` 가 있으면 「최근 코호트 N개 · 경과 M칸만」 이라고 밝히고,
+      `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록일 수 있다고
+      함께 말한다.
     - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
       든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
       값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).

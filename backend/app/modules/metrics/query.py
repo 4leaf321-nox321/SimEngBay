@@ -34,6 +34,7 @@ Python 에서 낸다 — 셀은 기록보다 수백 배 적고, 동적 창 함�
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from collections.abc import Callable, Iterable
@@ -250,6 +251,19 @@ def periods_between(start: date, stop: date, grain: str) -> int:
     return months // {"month": 1, "quarter": 3, "year": 12}[grain]
 
 
+def cohort_window(cohorts: int, ages: int, limit: int) -> tuple[int, int]:
+    """코호트 x 경과 행렬에 실을 (코호트 수, 경과 칸 수) — 칸이 `limit` 을 넘지 않게.
+
+    넘으면 **코호트는 최근 것부터, 경과는 0 부터** 남긴다. 경과는 √limit 와 (limit ÷ 코호트 수)
+    중 큰 쪽까지 둔다 — 판매월 코호트는 최근 n개 코호트의 경과가 n 안쪽이라 둘을 고르게 두는
+    것이 맞고, 코호트가 적으면 그만큼 경과를 길게 둔다. 남은 칸만큼 코호트를 둔다. 판매일
+    1900-01-01 하나(1,522 코호트 x 1,515 경과)도 상한 2만이면 141 x 141 이다."""
+    if cohorts * ages <= limit:
+        return cohorts, ages
+    keep_ages = max(1, min(ages, max(limit // max(cohorts, 1), math.isqrt(max(limit, 0)))))
+    return max(1, min(cohorts, limit // keep_ages)), keep_ages
+
+
 def _iso(when: date | None) -> str | None:
     return when.isoformat() if when is not None else None
 
@@ -320,13 +334,23 @@ def frame_limit() -> int:
 
 
 def read(
-    db: Session, user: User, metric: MetricDef, ask: Ask, *, limit: int | None = None
+    db: Session,
+    user: User,
+    metric: MetricDef,
+    ask: Ask,
+    *,
+    limit: int | None = None,
+    order: tuple[Any, ...] = (),
 ) -> tuple[list[Cell], bool]:
     """보이는 셀을 요청한 축으로 묶어 — (셀들, 잘렸나). 상한은 화면 읽기의 것, 분석은 `frame`
-    이 더 큰 것을 준다."""
+    이 더 큰 것을 준다. `order` 를 주면 그 차례로 읽는다 — 상한에 닿을 때 남는 셀이 그 앞쪽이다
+    (코호트 행렬은 최근 코호트 · 앞쪽 경과부터)."""
     if limit is None:
         limit = get_settings().metrics_max_read_cells
-    rows = db.execute(_statement(user, metric, ask).limit(limit + 1)).all()
+    stmt = _statement(user, metric, ask)
+    if order:
+        stmt = stmt.order_by(*order)
+    rows = db.execute(stmt.limit(limit + 1)).all()
     truncated = len(rows) > limit
     cells: list[Cell] = []
     for row in rows[:limit]:
@@ -1566,14 +1590,20 @@ def cohort(
     cumulative: bool,
 ) -> schemas.CohortOut:
     """코호트 x 경과 행렬 — `age >= 0` 만, 빈 칸은 0, 누적이면 코호트마다 경과순 누적(분자만
-    누적 ÷ 분모)."""
+    누적 ÷ 분모). 칸(코호트 x 경과)도 읽기 상한 안에서만 편다(`_cohort_frame`)."""
     if built.cohort is None:
         raise _bad(7, "이 지표에는 코호트 칸이 없어 코호트 행렬을 낼 수 없습니다.")
     ask.dims = []
     ask.by = ("cohort", "age")
+    # 행렬에 싣지 않는 셀(음수 경과 · 못 읽은 날짜)은 읽을 때 뺀다 — 읽기 상한을 쓰지 않게. 그
+    # 수는 머리의 `negative_age` · `unbucketed` 가 따로 말한다.
+    ask.age_from = 0
     check_ask(built, ask)
     grain = built.cohort.grain
-    cells, truncated = read(db, user, metric, ask)
+    # 최근 코호트 · 앞쪽 경과부터 읽는다 — 읽기 상한에 닿아도 남는 것이 행렬이 싣는 쪽이다.
+    cells, truncated = read(
+        db, user, metric, ask, order=(MetricValue.cohort.desc(), MetricValue.age)
+    )
     denominator = read_denominator(db, user, metric, built, ask)
     run = current_run(db, metric)
     before = closed_before(run, built.spec.settle_days)
@@ -1590,16 +1620,19 @@ def cohort(
     open_end = ask.cohort_to is None or ask.cohort_to > axes.PLAUSIBLE_END
     later: list[date] = drawn(matrix)[1] if open_end else []
     later_count = sum(one.count for when in later for one in matrix.pop(when).values())
-    cohorts: list[date] = []
-    if matrix:
-        start = ask.cohort_from or min(matrix)
-        stop = axes.next_period(max(matrix), grain) if open_end else ask.cohort_to
-        cohorts = dense(start, stop, grain)
-    max_age = max((age for ages in matrix.values() for age in ages), default=-1)
-    ages = list(range(max_age + 1))
+    read_whole = not truncated
+    if not read_whole and len(matrix) > 1:
+        # 읽기 상한에서 끊긴 가장 오래된 코호트는 뒤쪽 경과가 빠졌을 수 있다 — 0 으로 채워
+        # 싣지 않는다(최근 코호트부터 읽으므로 그보다 새 코호트는 온전하다).
+        del matrix[min(matrix)]
+    frame = _cohort_frame(
+        matrix, replace(ask, cohort_to=None) if open_end else ask, grain, whole=read_whole
+    )
+    if frame.trimmed is not None:
+        truncated = True
 
     rows: list[schemas.CohortRowOut] = []
-    for when in cohorts:
+    for when in frame.cohorts:
         found = matrix.get(when, {})
         # **누적은 집계마다 다르다** — 건수 · 합은 더하고, 평균은 (누적 합 / 누적 값 수),
         # 최소 · 최대는 지금까지의 최소 · 최대다. 값을 그대로 더하면 평균 지표의 누적이
@@ -1611,7 +1644,7 @@ def cohort(
         running_max: float | None = None
         out_cells: list[schemas.CohortCellOut] = []
         row_cell = Cell({}, None, when, 0, 0, 0, None, None, None)
-        for age in ages:
+        for age in frame.ages:
             cell = found.get(age) or Cell({}, None, when, age, 0, 0, None, None, None)
             value = cell.measure(measure)
             running_count += cell.count
@@ -1666,10 +1699,98 @@ def cohort(
     return schemas.CohortOut(
         **header,
         cumulative=cumulative,
-        ages=ages,
+        ages=frame.ages,
         rows=rows,
+        trimmed=frame.trimmed,
         later_count=later_count,
         later_from=axes.PLAUSIBLE_END if later else None,
+    )
+
+
+def _periods(start: date, steps: Iterable[int], grain: str) -> list[date]:
+    """`start` 에서 `steps` 기간씩 옮긴 기간들 — 날짜로 적을 수 없는 것(1 ~ 9999년 밖)은 뺀다
+    (셀이 있는 범위 안에서 옮기므로 보통은 없다)."""
+    return [day for step in steps if (day := advance(start, step, grain)) is not None]
+
+
+@dataclass
+class _CohortFrame:
+    """행렬에 싣는 코호트 · 경과 — 자르지 않았으면 `trimmed` 가 None."""
+
+    cohorts: list[date] = field(default_factory=list)
+    ages: list[int] = field(default_factory=list)
+    trimmed: schemas.CohortTrimOut | None = None
+
+
+def _cohort_frame(
+    matrix: dict[date, dict[int, Cell]], ask: Ask, grain: str, *, whole: bool = True
+) -> _CohortFrame:
+    """행렬의 코호트 · 경과 — 빈 칸은 0 으로 채워 빈틈없이 펴되 **칸 수가 읽기 상한
+    (`metrics_max_read_cells`)을 넘지 않게** 한다.
+
+    코호트는 요청한 범위(없으면 셀이 있는 첫 코호트부터 마지막 코호트까지), 경과는 0 부터 가장
+    긴 경과까지다. 예전에는 이 칸 수에 상한이 없었다 — 판매일을 모르는 기록 하나가 1900-01-01
+    로 들어 있으면 1,522 코호트 x 1,515 경과, 약 230만 칸에 칸마다 건 보기 조건까지 만들어
+    요청 하나가 수 GB 를 잡았다(2026-12-19 점검 — 2000-01-01 하나로 5분 넘게 15GB). 읽기 상한은
+    읽는 셀만 자르고, 화면 · MCP 는 범위를 안 보낸다.
+
+    넘으면 **셀이 있는 범위 안에서 최근 코호트 · 앞쪽 경과만** 남기고(`cohort_window`) 그
+    내역을 `trimmed` 로 말한다 — 셀이 없는 앞쪽 코호트 · 뒤쪽 경과는 싣지 않는다(오래된 판매일
+    하나 때문에 잘렸으면 행렬이 그것을 뺀 원래 모양으로 남는다). 기간 수는 날짜를 펴지 않고
+    센다(`periods_between`).
+
+    읽기가 상한에서 끊겼으면(`whole` 거짓) 요청한 범위의 앞쪽을 채우지 않는다 — 읽은 것보다
+    오래된 코호트는 못 읽은 것이지 0 이 아니다."""
+    if not matrix:
+        return _CohortFrame()
+    limit = get_settings().metrics_max_read_cells
+    first, newest = min(matrix), max(matrix)
+    start = ask.cohort_from if whole and ask.cohort_from is not None else first
+    # 「앞까지」 의 끝은 기간 경계라(`check_ask`) 한 기간 앞이 마지막 코호트다 — 셀이 있으면
+    # 그 끝은 첫 코호트보다 뒤라 달력 앞으로 넘치지 않는다.
+    stepped = advance(ask.cohort_to, -1, grain) if ask.cohort_to is not None else None
+    last = stepped if stepped is not None else newest
+    total_cohorts = periods_between(start, last, grain) + 1
+    total_ages = max(age for by_age in matrix.values() for age in by_age) + 1
+    if total_cohorts * total_ages <= limit:
+        return _CohortFrame(
+            _periods(start, range(total_cohorts), grain),
+            list(range(total_ages)),
+        )
+    keep_cohorts, keep_ages = cohort_window(
+        periods_between(first, newest, grain) + 1, total_ages, limit
+    )
+    window = _periods(newest, [-step for step in reversed(range(keep_cohorts))], grain)
+    begin = next(
+        (
+            index
+            for index, when in enumerate(window)
+            if any(age < keep_ages for age in matrix.get(when, {}))
+        ),
+        len(window),
+    )
+    cohorts = window[begin:]
+    reach = max(
+        (age for when in cohorts for age in matrix.get(when, {}) if age < keep_ages),
+        default=-1,
+    )
+    shown = set(cohorts)
+    dropped = [
+        cell
+        for when, by_age in matrix.items()
+        for age, cell in by_age.items()
+        if when not in shown or age > reach
+    ]
+    return _CohortFrame(
+        cohorts,
+        list(range(reach + 1)),
+        schemas.CohortTrimOut(
+            max_cells=limit,
+            cohorts_total=total_cohorts,
+            ages_total=total_ages,
+            dropped_cells=len(dropped),
+            dropped_count=sum(one.count for one in dropped),
+        ),
     )
 
 

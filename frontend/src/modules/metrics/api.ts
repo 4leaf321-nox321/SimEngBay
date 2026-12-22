@@ -448,10 +448,29 @@ export interface CohortRow {
   cells: CohortCell[]
 }
 
+/**
+ * 코호트 × 경과 칸이 상한을 넘어 **최근 코호트 · 앞쪽 경과만** 실은 내역 — 그때 `truncated` 도
+ * 참이다. 셀이 있는 범위 안에서 자르고, 수는 읽은 셀에서 센다.
+ */
+export interface CohortTrim {
+  /** 칸 상한 — 읽기 셀 상한과 같다. */
+  max_cells: number
+  /** 자르기 전의 코호트 수. */
+  cohorts_total: number
+  /** 자르기 전의 경과 칸 수(0 부터 가장 긴 경과까지). */
+  ages_total: number
+  /** 싣지 않은 칸 가운데 셀(기록)이 있던 칸 수. */
+  dropped_cells: number
+  /** 그 칸들의 기록 수 — 0 이면 빈 칸만 빠졌다. */
+  dropped_count: number
+}
+
 export interface MetricCohort extends ReadHeader {
   cumulative: boolean
   ages: number[]
   rows: CohortRow[]
+  /** 칸이 상한을 넘어 잘랐으면 그 내역. 아니면 null(옛 서버는 없음). */
+  trimmed?: CohortTrim | null
 }
 
 export interface DimValue {

@@ -457,10 +457,32 @@ class CohortRowOut(BaseModel):
     cells: list[CohortCellOut]
 
 
+class CohortTrimOut(BaseModel):
+    """코호트 x 경과 칸이 상한(`max_cells`)을 넘어 **최근 코호트 · 앞쪽 경과만** 실었다 — 그때
+    머리의 `truncated` 도 참이다. 실은 것은 `rows` · `ages` 이고, 셀이 있는 범위 안에서 자른다
+    (빈 앞쪽 코호트 · 빈 뒤쪽 경과는 싣지 않는다). 수는 읽은 셀에서 센다."""
+
+    max_cells: int
+    """칸 상한 — 읽기 셀 상한(`metrics_max_read_cells`)과 같다."""
+    cohorts_total: int
+    """자르기 전의 코호트 수 — 요청한 범위(없으면 셀이 있는 첫 코호트부터 마지막
+    코호트까지)."""
+    ages_total: int
+    """자르기 전의 경과 칸 수 — 0 부터 가장 긴 경과까지."""
+    dropped_cells: int
+    """싣지 않은 칸 가운데 셀(기록)이 있던 칸 수."""
+    dropped_count: int
+    """그 칸들의 기록 수 — 0 이면 빈 칸만 빠졌다. 몇 건뿐이면 코호트 날짜(판매일 · 생산일)를
+    잘못 넣은 기록일 수 있다(판매일을 모르는 기록의 1900-01-01 같은)."""
+
+
 class CohortOut(ReadHeader):
     cumulative: bool
     ages: list[int]
     rows: list[CohortRowOut]
+    trimmed: CohortTrimOut | None = None
+    """코호트 x 경과 칸이 상한을 넘어 최근 코호트 · 앞쪽 경과만 실었으면 그 내역 — 아니면 null.
+    앞선 코호트는 `cohort_to`(실은 첫 코호트) · `cohort_from` 으로 좁혀 다시 읽는다."""
 
 
 class DimValueOut(BaseModel):

@@ -342,6 +342,31 @@ describe('지표 상세', () => {
     )
   })
 
+  it('코호트 × 경과가 상한에서 잘렸으면 표시한 것과 전체 칸 수를 따로 경고한다', async () => {
+    await mount()
+    metricsApi.cohort.mockResolvedValue({
+      ...COHORT,
+      truncated: true,
+      trimmed: {
+        max_cells: 20000,
+        cohorts_total: 1524,
+        ages_total: 1516,
+        dropped_cells: 1,
+        dropped_count: 1,
+      },
+    })
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '코호트' }))
+    await waitFor(() =>
+      expect(screen.getByRole('note')).toHaveTextContent(
+        '코호트 × 경과가 상한 20,000칸을 넘어 최근 코호트 1개 · 경과 2칸만 표시합니다(전체 코호트 1,524개 × 경과 1,516칸). 표시하지 않은 칸에 기록 1건이 있습니다',
+      ),
+    )
+    // 실은 칸은 그대로 그린다.
+    expect(screen.getByText('2026-01')).toBeInTheDocument()
+    expect(screen.getByText('히트맵')).toBeInTheDocument()
+  })
+
   it('추이의 기간이 상한을 넘었으면 어디부터 표시했는지와 그 앞의 기록 수를 따로 경고한다', async () => {
     const point = (period: string, count: number) => ({
       period,

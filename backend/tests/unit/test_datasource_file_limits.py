@@ -189,6 +189,17 @@ def test_상한보다_한_행_더_읽은_곳에서_멈춘다(fmt: str) -> None:
     assert len(fetchers.parse_file(_rows_as(fmt, 300), fmt=fmt)) == 300
 
 
+def test_깨진_CSV_는_원천의_응답_오류로_말한다() -> None:
+    """`csv` 가 읽지 못하는 CSV(여기서는 칸 하나가 글자 수 상한을 넘음)는 DATASOURCES-0010
+    이다 — 예전에는 `csv.Error` 가 그대로 나가 미리 보기가 500 이었다(SimEngBay 가 더한
+    시험)."""
+    raw = ('key,label\nP-1,"' + "x" * (csv.field_size_limit() + 1) + '"\n').encode()
+    with pytest.raises(AppError) as caught:
+        fetchers.parse_file(raw, fmt="csv")
+    assert caught.value.code == code("DATASOURCES", 10)
+    assert "CSV 를 읽을 수 없습니다" in caught.value.message
+
+
 def test_UTF8_로_못_풀면_처음부터_CP949_로_다시_받는다() -> None:
     """한국어 엑셀의 「CSV (쉼표로 분리)」 — 흘려 풀다가 UTF-8 이 아닌 곳을 만나면(뒤쪽이어도)
     처음부터 CP949 로 다시 받는다. 파일 전체를 한 번에 풀던 때와 같은 결과다."""

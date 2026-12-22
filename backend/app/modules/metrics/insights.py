@@ -37,7 +37,7 @@ from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
 from app.modules.metrics import alerts, compute, params, query
 from app.modules.metrics import spec as spec_module
-from app.modules.metrics.models import MetricDef, MetricInsight, MetricValue
+from app.modules.metrics.models import MetricDef, MetricInsight, MetricRun, MetricValue
 from app.modules.metrics.recipes import changes, control, groups, series, sprt
 from app.modules.objects.services import properties_of
 from app.modules.ontology.models import ObjectType
@@ -757,14 +757,30 @@ def system_viewer(db: Session) -> User | None:
 
 def _last_period(db: Session, metric: MetricDef, built: spec_module.Built) -> date | None:
     """자료의 마지막 기간 — 「오래된 변화」 는 오늘이 아니라 이것에서 잰다(자료가 늦게 들어오는
-    설치에서 오늘로 재면 모든 변화가 오래돼 보인다)."""
-    run_id = metric.cells_run_id or metric.current_run_id
-    if run_id is None:
+    설치에서 오늘로 재면 모든 변화가 오래돼 보인다).
+
+    **계산 시점의 기간보다 뒤로는 안 간다**(ADR 0059 의 기록 끝과 같은 선) — 그 실행이 남긴
+    기록 끝(`query.data_through_of`)이 있으면 그것, 없으면(그 칸이 생기기 전의 실행) 건수가
+    있는 셀의 최댓값을 계산 시점까지로 잘라 잰다. 셀 표의 최댓값을 그대로 쓰던 때는 날짜 칸의
+    오타 한 건(접수일 2026 → 2062-09-14)이 「오늘」 을 2062-09 로 밀어, 그 지표의 변화점 ·
+    신호가 모두 「수십 년 전 일」 로 점수 0 이 되어 홈 「눈여겨볼 것」 의 상위에서 빠졌다
+    (2026-12-19 점검, SP ADR 0123 F7)."""
+    cells = metric.cells_run_id or metric.current_run_id
+    if cells is None:
         return None
+    run = db.get(MetricRun, metric.current_run_id) if metric.current_run_id else None
+    if built.time is not None:
+        through = query.data_through_of(run)
+        if through is not None:
+            return through
     column = MetricValue.period if built.time is not None else MetricValue.cohort
     found = db.scalar(
         select(func.max(column)).where(
-            MetricValue.metric_id == metric.id, MetricValue.run_id == run_id
+            MetricValue.metric_id == metric.id,
+            MetricValue.run_id == cells,
+            MetricValue.count > 0,
+            # 기간 시작일이 계산 시점의 날 이하면 그 날의 기간 이하다(`compute.data_through`).
+            column <= compute.computed_on(run),
         )
     )
     return found if isinstance(found, date) else None

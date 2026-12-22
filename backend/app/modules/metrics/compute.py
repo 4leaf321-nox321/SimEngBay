@@ -298,6 +298,16 @@ def _spread(grouped: Any, dims: int, grain: str, stay: stay_module.Stay) -> Any:
     )
 
 
+def computed_on(run: MetricRun | None) -> date:
+    """그 실행의 **계산 시점의 날**(UTC) — 계산이 기록 끝을 자른 선(`run_one` 의 `seen`).
+    셀에서 「지금」 · 「끝」 을 잴 때는 이 날의 기간까지만 본다 — 날짜 칸의 오타(2062-09) 한
+    건이 셀의 최댓값을 미래로 민다(`data_through`, ADR 0059). 워터마크가 없던 실행은 시작
+    시각, 실행이 없으면 오늘."""
+    if run is None:
+        return datetime.now(UTC).date()
+    return (run.watermark or run.started_at).astimezone(UTC).date()
+
+
 def data_through(
     db: Session,
     metric: MetricDef,

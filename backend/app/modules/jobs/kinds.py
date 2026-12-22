@@ -1212,6 +1212,20 @@ def ontology_move(work: Work) -> dict[str, Any]:
     )
 
 
+def ontology_codebook(work: Work) -> dict[str, Any]:
+    """선택할 값 이름 변경 · 코드표 승격 — 값이 있는 객체가 많은 타입(SP ADR 0123 G3,
+    `params.target`). 계획 → 사람 확정 → 적용. 화면과 **같은 함수**
+    (`ontology.routes.run_codebook_job`)를 부른다."""
+    user = _user(work)
+    if not user.is_system_admin:
+        raise Forbidden(
+            code("JOBS", 21), "선택할 값 이름 변경 · 코드표 승격은 시스템 관리자만 합니다."
+        )
+    from app.modules.ontology import routes as ontology_routes
+
+    return ontology_routes.run_codebook_job(work.db, user, work.params, work.progress)
+
+
 def objects_rewrite(work: Work) -> dict[str, Any]:
     """병합 · 참조 비우고 지우기 — 가리키는 기록이 많은 객체(인기 모델은 10만 건). 요청 경로와
     같은 검사 · 같은 함수(`objects.routes.run_rewrite_job`)."""
@@ -1323,6 +1337,16 @@ register(
     Kind("ontology_rename", "속성 키 변경", False, True, ontology_rename, admin_only=True)
 )
 register(Kind("ontology_move", "객체 옮기기", False, True, ontology_move, admin_only=True))
+register(
+    Kind(
+        "ontology_codebook",
+        "선택할 값 이름 변경 · 코드표 승격",
+        False,
+        True,
+        ontology_codebook,
+        admin_only=True,
+    )
+)
 register(Kind("relations_import", "관계 일괄 입력", True, True, relations_import, public=True))
 register(Kind("bundle_import", "묶음 가져오기", True, True, bundle_import))
 register(Kind("bundle_undo", "묶음 되돌리기", False, True, bundle_undo))

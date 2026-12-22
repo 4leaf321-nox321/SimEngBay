@@ -336,7 +336,10 @@ MCP_TOOL_ROUTES: dict[str, list[tuple[str, str]] | str] = {
         ("POST", "/api/ontology/*/*/properties/*/retype"),
         ("POST", "/api/ontology/*/*/properties/*/retype/job"),
     ],
-    "ontology_rename_option": [("POST", "/api/ontology/*/*/properties/*/rename-option")],
+    "ontology_rename_option": [
+        ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+        ("POST", "/api/ontology/*/*/properties/*/rename-option/job"),
+    ],
     "ontology_rename": [
         ("POST", "/api/ontology/types/*/rename"),
         ("POST", "/api/ontology/types/*/properties/*/rename-key"),

@@ -62,3 +62,55 @@ def test_객체_고치기가_거절되면_별칭을_보내지_않고_그_거절�
     seen = _serve(answer)
     got = asyncio.run(ontology.object_update(ctx, "part", "o1", aliases=["앵커"]))
     assert [one.method for one in seen] == ["PUT"] and "saved" not in got
+
+
+def test_고를_값_이름_변경과_승격은_값이_많으면_작업이_된다() -> None:
+    """값이 많은 타입의 고를 값 이름 변경 · 승격은 서버가 ONTOLOGY-0125 로 작업을 가리킨다
+    (SP ADR 0123 G3). 도구는 계획 작업을 만들어 기다리고, 적용은 사람 확인 뒤 `task_apply`."""
+    ctx = _ctx("Bearer t")
+    seen = _serve(lambda _r: httpx.Response(200, json={"applied": False, "errors": []}))
+    asyncio.run(ontology.ontology_rename_option(ctx, "part", "grade", "A", "AA"))
+    assert seen[-1].url.path == "/api/ontology/types/part/properties/grade/rename-option"
+    assert json.loads(seen[-1].content) == {"from": "A", "to": "AA", "apply": False}
+
+    def big(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(("/rename-option", "/promote")):
+            return httpx.Response(
+                409,
+                json={"error": {"code": "SEB-ONTOLOGY-0125", "message": "작업으로"}},
+            )
+        if request.url.path.endswith("/job"):
+            return httpx.Response(202, json={"id": "j3", "status": "queued"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "j3",
+                "kind": "ontology_codebook",
+                "status": "done",
+                "result": {"applied": False, "errors": [], "ok": True},
+            },
+        )
+
+    seen = _serve(big)
+    got = asyncio.run(
+        ontology.ontology_rename_option(
+            ctx, "site", "grade", "A", "AA", owner="interface", apply=True
+        )
+    )
+    job = next(one for one in seen if one.url.path.endswith("/job"))
+    assert job.url.path == "/api/ontology/interfaces/site/properties/grade/rename-option/job"
+    assert json.loads(job.content) == {"from": "A", "to": "AA", "apply": False}, (
+        "작업은 늘 계획부터다"
+    )
+    assert got["job_id"] == "j3"
+    assert "task_apply" in got["next"], "적용은 사람 확인 뒤 task_apply"
+
+    seen = _serve(big)
+    got = asyncio.run(
+        ontology.ontology_promote(ctx, "part", "grade", new_slug="g", apply=True)
+    )
+    job = next(one for one in seen if one.url.path.endswith("/job"))
+    assert job.url.path == "/api/ontology/types/part/properties/grade/promote/job"
+    assert json.loads(job.content)["apply"] is False
+    assert json.loads(job.content)["new_slug"] == "g"
+    assert got["job_id"] == "j3"

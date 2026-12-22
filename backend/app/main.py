@@ -454,10 +454,11 @@ def _register_extensions() -> None:
 
 #: **토큰이면 시스템 관리자만** 하는 위험한 쓰기(SP ADR 0030 을 서버로, SP ADR 0105 §1.2 —
 #: 막히면 403 AUTH-0111). SP 의 목록(v0.4.127 판)에서 **SimEngBay 에 있는 SP 온톨로지
-#: 경로만** 옮겼다 — 없는 경로(고를 값 이름 변경의 `/job`, 저장한 분석, 데이터 규칙, 상태
-#: 흐름, 행동)는 뺐다. 해석(`/api/simulations`) · 자동 파이프라인(`/api/autopipe`)의 경로는
-#: 넣지 않는다 — 그쪽 토큰 흐름(작업 제출 · 서비스 계정의 위임 토큰)은 그대로다. 정제 키트의
-#: 묶음 되돌리기(`/api/bundles/runs/*/undo`)도 넣지 않는다.
+#: 경로만** 옮겼다 — 없는 경로(저장한 분석, 데이터 규칙, 상태 흐름, 행동)는 뺐다. 고를 값
+#: 이름 변경의 `/job` 은 그 경로가 생기며(SP ADR 0123 G3) 넣었다. 해석(`/api/simulations`) ·
+#: 자동 파이프라인(`/api/autopipe`)의 경로는 넣지 않는다 — 그쪽 토큰 흐름(작업 제출 · 서비스
+#: 계정의 위임 토큰)은 그대로다. 정제 키트의 묶음 되돌리기(`/api/bundles/runs/*/undo`)도 넣지
+#: 않는다.
 _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     # 객체 — 삭제(하나 · 여럿 · 참조를 비우고 작업으로) · 병합 · 복원 · 관계 해제 · 일괄 수정
     ("DELETE", "/api/objects/*/*"),
@@ -481,6 +482,7 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("POST", "/api/ontology/*/*/properties/*/retype"),
     ("POST", "/api/ontology/*/*/properties/*/retype/job"),
     ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+    ("POST", "/api/ontology/*/*/properties/*/rename-option/job"),
     ("POST", "/api/ontology/types/*/rename"),
     ("POST", "/api/ontology/types/*/properties/*/rename-key"),
     ("POST", "/api/ontology/types/*/properties/*/rename-key/job"),

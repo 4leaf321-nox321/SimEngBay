@@ -357,3 +357,111 @@ def test_엑셀의_날짜와_시각_열은_datetime_으로_초안하고_이름_�
     assert found["_label_column"] is None
     assert found["_props"]["측정일시"]["data_type"] == "datetime"
     assert found["_props"]["측정일시"]["_why"] == "값 24개 중 24개가 날짜와 시각"
+
+
+# --------------------------------------------------------------------------
+# K13 — 시각만 든 엑셀 셀
+# --------------------------------------------------------------------------
+
+
+def test_시각만_보이는_엑셀_칸은_기준일을_붙이지_않고_시각으로_읽는다(tmp_path: Path) -> None:
+    """**시각 서식을 날짜로 읽었다**(SP ADR 0123 K13) — 근무표에서 「09:30」 으로 보이는 셀이
+    「1899-12-30 09:30:00」 으로, 30시간 경과([h]:mm:ss)가 「1899-12-31 06:00:00」 으로,
+    사용자 서식 hh:mm 의 「17:45」 가 「0.739583333333333」 으로 실렸다. 글 칸이면 문제 없이
+    그대로 저장됐다."""
+    rows: list[list[Cell]] = [["사번", "시작", "작업시간", "종료", "누적", "점심", "퇴근"]]
+    rows.append(
+        [
+            "E-1",
+            ("0.395833333333333", 7),
+            ("0.885416666666667", 8),
+            ("0.739583333333333", 9),
+            ("1.5", 10),
+            ("0.5", 11),
+            ("0.75", 12),
+        ]
+    )
+    rows.append(
+        [
+            "E-2",
+            ("0.396145833333333", 7),
+            ("1.25", 8),
+            ("45356.5451388889", 9),
+            ("0.0625", 10),
+            ("0.541666666666667", 11),
+            ("0.999999999", 12),
+        ]
+    )
+    table = sp_table.read_table(_book(tmp_path / "근무표.xlsx", rows))
+    first, second = (row for _number, row in table.rows)
+    assert (first["시작"], first["작업시간"], first["종료"]) == ("09:30", "21:15:00", "17:45")
+    # 초가 있으면 초까지 · 경과 시간은 날로 넘기지 않고 시간 수로 · 날짜가 든 값은 날짜와
+    # 시각으로.
+    assert (second["시작"], second["작업시간"], second["종료"]) == (
+        "09:30:27",
+        "30:00:00",
+        "2024-03-05 13:05:00",
+    )
+    assert (first["누적"], second["누적"]) == ("36:00", "01:30")
+    assert (first["점심"], second["점심"]) == ("12:00", "13:00"), '한국어 판 h"시" mm"분"'
+    assert (first["퇴근"], second["퇴근"]) == ("18:00:00", "00:00:00")
+
+    # 조사도 날짜로 세지 않고(「1899」 가 없다), 초안은 글 칸으로 두되 이름 칸으로 고르지
+    # 않는다.
+    rows = [["사번", "시작"]]
+    rows.extend([f"E-{n}", (str((8 * 60 + 15 * n) / 1440), 7)] for n in range(1, 13))
+    path = _book(tmp_path / "근무표2.xlsx", rows)
+    _result, text = sp_profile.run(path, enum_limit=3)
+    assert "1899" not in text, text
+    found = _props(path, slug="shift", enum_limit=3)
+    assert found["_label_column"] is None
+    assert found["_props"]["시작"]["data_type"] == "text"
+    assert found["_props"]["시작"]["_why"].startswith("값 12개 중 12개가 시각(HH:MM)")
+
+
+def test_100시간이_넘는_경과_시간도_시각으로_세고_이름_칸으로_고르지_않는다(
+    tmp_path: Path,
+) -> None:
+    """시각만 적힌 값의 규칙이 날짜 뒤의 시각 규칙과 같은 이름이면 뒤의 것(시가 두 자리)이
+    앞의 것을 덮어 「101:00:00」 을 시각으로 못 센다 — 이름 열이 없는 근무표에서 「누적근무」
+    가 이름 칸이 되고 「12:99」 는 시각으로 센다(SP 고침의 검토)."""
+    rows: list[list[Cell]] = [["사번", "누적근무"]]
+    rows.extend([f"E-{n:03d}", (str((100 + n) / 24), 8)] for n in range(1, 25))
+    path = _book(tmp_path / "누적.xlsx", rows)
+    table = sp_table.read_table(path)
+    assert (table.rows[0][1]["누적근무"], table.rows[-1][1]["누적근무"]) == (
+        "101:00:00",
+        "124:00:00",
+    )
+    assert sp_table.clock_of("101:00:00") and sp_table.clock_of("12345:30")
+    assert not sp_table.clock_of("12:99") and not sp_table.clock_of("9:5")
+    found = _props(path, slug="shift", enum_limit=3)
+    assert found["_label_column"] is None
+    assert found["_props"]["누적근무"]["data_type"] == "text"
+    assert found["_props"]["누적근무"]["_why"].startswith("값 24개 중 24개가 시각(HH:MM)")
+
+
+@pytest.mark.parametrize(
+    ("code", "time", "seconds"),
+    [
+        ("hh:mm", "clock", False),
+        ("h:mm:ss", "clock", True),
+        ("mm:ss", "clock", True),
+        ('h"시" mm"분"', "clock", False),
+        ("[$-412]AM/PM h:mm", "clock", False),
+        ("[h]:mm", "elapsed", False),
+        ("[h]:mm:ss", "elapsed", True),
+        ("[mm]:ss", "elapsed", True),
+        ("yyyy-mm-dd hh:mm", "", False),
+        ("mmm", "", False),
+        ('0"시간"', "", False),
+        ("#,##0_);(#,##0)", "", False),
+    ],
+)
+def test_사용자_서식에서_시각만_보이는_것을_가린다(
+    code: str, time: str, seconds: bool
+) -> None:
+    # 분(m)은 시 · 초 곁에서만 분이다 — 홀로면 달(`mmm` 은 달 이름). 연 · 일이 있으면 날짜다.
+    style = sp_table._style_of(code)
+    assert (style.time, style.seconds) == (time, seconds)
+    assert style.date is (code == "yyyy-mm-dd hh:mm")

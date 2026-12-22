@@ -183,15 +183,37 @@ def _records(
 # 엑셀을 시트마다 CSV 로 저장하게 하면 사람이 시트를 빠뜨리고, 날짜가 지역 설정 모양
 # (「25. 11. 3.」)으로 바뀌고, 앞자리 0 이 사라진다. 파일을 그대로 읽는다 — 값은 셀에
 # 저장된 것(수식은 마지막 계산 값), 날짜 서식의 셀은 `YYYY-MM-DD`(시각이 있으면
-# `YYYY-MM-DD HH:MM:SS`), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」). 합친 셀은
-# 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
+# `YYYY-MM-DD HH:MM:SS`), 시각만 보이는 서식(`h:mm` · `[h]:mm:ss`)의 셀은 `HH:MM(:SS)`(경과
+# 시간은 시간 수 — 「30:00:00」), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」). 합친
+# 셀은 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-#: 엑셀이 정해 둔 날짜 서식 번호 — 14~22 · 45~47, 한국어 · 동아시아 판의 27~36 · 50~58.
-_DATE_FORMATS = frozenset([*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)])
+#: 엑셀이 정해 둔 날짜 서식 번호 — 14~17 · 22(날짜와 시각), 한국어 · 동아시아 판의 27~31 ·
+#: 34~36 · 50~58. 시각만 보이는 번호는 `_TIME_FORMATS` 다.
+_DATE_FORMATS = frozenset([*range(14, 18), 22, *range(27, 32), *range(34, 37), *range(50, 59)])
+#: 엑셀이 정해 둔 **시각만** 보이는 서식 번호 — 18~21(h:mm · h:mm:ss, AM/PM), 한국어 판의 32 ·
+#: 33(h"시" mm"분" · ss"초"), 45(mm:ss) · 47(mmss.0)은 하루 안의 시각(`clock`), 46([h]:mm:ss)은
+#: 하루를 넘는 경과 시간(`elapsed`)이다.
+#:
+#: ⚠️ 날짜 번호에 함께 두던 때는 「09:30」 으로 보이는 셀을 기준일을 붙여
+#:    「1899-12-30 09:30:00」 으로, 30시간 경과(1.25)를 「1899-12-31 06:00:00」 으로 읽었다
+#:    (SP ADR 0123 K13).
+_TIME_FORMATS = {
+    18: "clock",
+    19: "clock",
+    20: "clock",
+    21: "clock",
+    32: "clock",
+    33: "clock",
+    45: "clock",
+    46: "elapsed",
+    47: "clock",
+}
+#: 그중 초를 보이는 번호.
+_SECONDS_FORMATS = frozenset({19, 21, 33, 45, 46, 47})
 _CELL_REF = re.compile(r"^([A-Z]+)(\d+)$")
 
 
@@ -208,20 +230,71 @@ def _date_style(code: str) -> bool:
     return "y" in bare or "d" in bare
 
 
-def _styles(archive: zipfile.ZipFile) -> list[bool]:
-    """셀 서식(`s`) 번호마다 날짜인가."""
+#: 경과 시간 서식의 대괄호 — `[h]:mm` · `[mm]:ss` · `[ss]` 는 하루(시 · 분 · 초의 한 바퀴)를
+#: 넘겨 센다.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]")
+
+
+def _time_style(code: str) -> tuple[str, bool]:
+    """사용자 서식이 **시각만** 보이나 — (`clock` · `elapsed` · 빈 글자, 초를 보이나).
+
+    연 · 일이 없고(있으면 날짜 — `_date_style`) 따옴표 · `\\` 글자 · 채움(`_x` · `*x`) ·
+    대괄호를 뺀 서식에 시(h) · 초(s)가 있으면 시각이다. 분(m)은 시 · 초 곁에서만 분이고 홀로면
+    달이라(`mmm` 은 달 이름) 시나 초가 있어야 시각으로 본다. `[h]` · `[mm]` · `[ss]` 가 있으면
+    경과 시간이다. 날짜로만 보던 때는 `hh:mm` 이 연 · 일이 없어 숫자로 읽혀 「17:45」 가
+    「0.739583333333333」 으로 실렸다(SP ADR 0123 K13)."""
+    lowered = re.sub(r'"[^"]*"|\\.|[_*].', "", code.lower())
+    elapsed = bool(_ELAPSED.search(lowered))
+    bare = re.sub(r"\[[^\]]*\]", "", lowered)
+    if "y" in bare or "d" in bare or not (elapsed or "h" in bare or "s" in bare):
+        return "", False
+    seconds = "s" in bare or bool(re.search(r"\[s+\]", lowered))
+    return ("elapsed" if elapsed else "clock"), seconds
+
+
+@dataclass(frozen=True)
+class Style:
+    """셀 서식 하나 — 날짜인가 · 시각만 보이나."""
+
+    date: bool = False
+    time: str = ""
+    """시각만 보이는 서식 — `clock`(하루 안의 시각: `h:mm` · `mm:ss`) · `elapsed`(경과 시간:
+    `[h]:mm:ss` — 24시간을 넘겨 센다). 빈 글자면 시각 서식이 아니다."""
+    seconds: bool = False
+    """시각 서식이 초를 보이나 — 보이면 초가 0 이어도 「HH:MM:SS」 로 쓴다."""
+
+
+def _style_of(code: str) -> Style:
+    """사용자 서식 → `Style`."""
+    if _date_style(code):
+        return Style(date=True)
+    time, seconds = _time_style(code)
+    return Style(time=time, seconds=seconds)
+
+
+def _styles(archive: zipfile.ZipFile) -> list[Style]:
+    """셀 서식(`s`) 번호마다 `Style`."""
     root = _xml(archive, "xl/styles.xml")
     if root is None:
         return []
     custom = {
-        int(one.get("numFmtId", "0")): _date_style(one.get("formatCode", ""))
+        int(one.get("numFmtId", "0")): _style_of(one.get("formatCode", ""))
         for one in root.iter(f"{_MAIN}numFmt")
     }
     found = root.find(f"{_MAIN}cellXfs")
-    out: list[bool] = []
+    out: list[Style] = []
     for xf in found if found is not None else []:
         number = int(xf.get("numFmtId", "0"))
-        out.append(custom.get(number, number in _DATE_FORMATS))
+        out.append(
+            custom.get(
+                number,
+                Style(
+                    date=number in _DATE_FORMATS,
+                    time=_TIME_FORMATS.get(number, ""),
+                    seconds=number in _SECONDS_FORMATS,
+                ),
+            )
+        )
     return out
 
 
@@ -248,6 +321,39 @@ def _serial(value: float, base: date) -> str:
     if moment.hour or moment.minute or moment.second:
         return moment.strftime("%Y-%m-%d %H:%M:%S")
     return moment.strftime("%Y-%m-%d")
+
+
+#: 시각만 적힌 값 — 엑셀 시각 서식의 셀을 이렇게 읽는다(`_clock`: 「09:30」 · 「21:15:00」 ·
+#: 경과 시간 「30:00:00」). CSV 의 「9:30」 도 같다. 경과 시간은 시간 수에 끝이 없다(1만
+#: 시간이면 다섯 자리). 날짜 뒤의 시각(`_MOMENT_TIME`)과 **다른 이름**이어야 한다 — 같은
+#: 이름이면 뒤의 것이 이것을 덮어 「101:00:00」 을 시각으로 못 세고 「12:99」 를 시각으로 센다.
+_CLOCK_ONLY = re.compile(r"^\d+:[0-5]\d(?::[0-5]\d)?$")
+
+
+def clock_of(text: str) -> bool:
+    """날짜 없이 시각만 적힌 값인가 — 플랫폼에는 시각만 받는 칸 종류가 없다(글로 둔다)."""
+    return bool(_CLOCK_ONLY.match(text.strip()))
+
+
+def _clock(value: float, base: date, style: Style) -> str:
+    """시각만 보이는 서식의 셀 → 「HH:MM」 — 초가 있거나 서식이 초를 보이면 「HH:MM:SS」.
+
+    하루 안의 시각(`clock`)은 0 이상 1 미만의 값이다 — 1 을 넘으면 날짜가 든 값이라 날짜
+    서식의 셀처럼 날짜와 시각으로 쓴다(셀에 저장된 것을 다 보인다). 경과 시간(`elapsed`,
+    `[h]:mm:ss`)은 날로 넘기지 않고 **시간 수**로 센다 — 30시간은 「30:00:00」. 초 아래는
+    반올림한다(엑셀도 보이는 자리에서 반올림한다). 음수는 엑셀도 시각으로 못 보인다
+    (`ValueError` — 저장값 그대로)."""
+    if value < 0:
+        raise ValueError(value)
+    if style.time == "clock" and value >= 1:
+        return _serial(value, base)
+    total = round(value * 86400)
+    if style.time == "clock":
+        total %= 86400  # 23:59:59.7 은 다음 날 00:00 — 날짜가 없는 시각이다
+    hours, rest = divmod(total, 3600)
+    minutes, seconds = divmod(rest, 60)
+    shown = f"{hours:02d}:{minutes:02d}"
+    return shown + (f":{seconds:02d}" if style.seconds or seconds else "")
 
 
 def _number(raw: str) -> str:
@@ -315,7 +421,7 @@ def _sheet_member(archive: zipfile.ZipFile, path: Path, wanted: str) -> tuple[st
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, member: str, shared: list[str], dates: list[bool], base: date
+    archive: zipfile.ZipFile, member: str, shared: list[str], styles: list[Style], base: date
 ) -> Iterator[tuple[int, list[str]]]:
     """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다)."""
     started = False
@@ -341,10 +447,16 @@ def _sheet_rows(
                 elif kind in ("str", "e", "d"):
                     text = raw
                 elif raw:
-                    style = int(cell.get("s", "0"))
-                    if style < len(dates) and dates[style]:
+                    index_style = int(cell.get("s", "0"))
+                    style = styles[index_style] if index_style < len(styles) else Style()
+                    if style.date:
                         try:
                             text = _serial(float(raw), base)
+                        except (ValueError, OverflowError):
+                            text = raw
+                    elif style.time:
+                        try:
+                            text = _clock(float(raw), base, style)
                         except (ValueError, OverflowError):
                             text = raw
                     else:
@@ -371,10 +483,10 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
     with archive:
         member, name, base = _sheet_member(archive, path, sheet)
         shared = _shared(archive)
-        dates = _styles(archive)
+        styles = _styles(archive)
         try:
             header, rows, blank = _records(
-                f"{path.name} 「{name}」", _sheet_rows(archive, member, shared, dates, base)
+                f"{path.name} 「{name}」", _sheet_rows(archive, member, shared, styles, base)
             )
         except (KeyError, ElementTree.ParseError) as failure:
             raise Stop(

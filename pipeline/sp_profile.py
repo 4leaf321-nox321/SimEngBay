@@ -408,6 +408,11 @@ def _number(value: str) -> tuple[str, str] | None:
     return (found.group(1), found.group(2) or "") if found else None
 
 
+def _clocks(values: list[str]) -> int:
+    """시각만 적힌 값(「09:30」 · 경과 시간 「30:00:00」 — 엑셀 시각 서식의 셀)의 수."""
+    return sum(1 for one in values if one and sp_table.clock_of(one))
+
+
 def _guess(
     name: str,
     values: list[str],
@@ -416,6 +421,18 @@ def _guess(
     enum_limit: int,
 ) -> dict[str, Any]:
     """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다."""
+    return _guess_and_clock(name, values, show_values=show_values, enum_limit=enum_limit)[0]
+
+
+def _guess_and_clock(
+    name: str,
+    values: list[str],
+    *,
+    show_values: bool,
+    enum_limit: int,
+) -> tuple[dict[str, Any], bool]:
+    """`_guess` 의 칸과, 그 열이 **시각만 적힌 글 열**(「09:30」 — 엑셀 시각 서식)인가. 정의
+    초안이 이름 칸 후보를 거를 때 값을 다시 훑지 않고 이것을 쓴다."""
     header, unit_in_header = name, ""
     found = UNIT_IN_HEADER.match(name)
     if found and found.group(1):
@@ -424,8 +441,9 @@ def _guess(
     out: dict[str, Any] = {"label": header, "data_type": "text"}
     if not filled:
         out["_why"] = "값이 하나도 없음 — 글로 두었다"
-        return out
+        return out, False
     count = len(filled)
+    clock = False
     dates = sum(1 for one in filled if sp_table._as_date(one))
     # 날짜와 시각(`2026-03-02 09:05:00` — 엑셀 리더가 날짜와 시각 셀을 이렇게 쓴다). 날짜
     # 판정은 시각이 붙은 값을 날짜로 세지 않으므로 따로 센다 — 안 세던 때는 측정일시 열이 글
@@ -478,10 +496,17 @@ def _guess(
         out["data_type"] = "text_long"
         out["_why"] = "평균 글자 수가 많음"
     else:
-        out["_why"] = "글"
+        clocks = _clocks(filled)
+        clock = clocks >= DATE_DRAFT_SHARE * count
+        out["_why"] = (
+            f"값 {count}개 중 {clocks}개가 시각(HH:MM) — 플랫폼에 시각만 받는 칸 종류가 없어 "
+            "글로 두었다"
+            if clock
+            else "글"
+        )
     if unit_in_header and out["data_type"] != "number":
         out["_why"] += f" — 머리글의 ({unit_in_header}) 는 단위로 쓰지 않았다(숫자가 아니다)"
-    return out
+    return out, clock
 
 
 def draft(
@@ -502,13 +527,13 @@ def draft(
         unique[0] if unique else None
     )
     by_name = {one["name"]: one for one in result["columns"]}
-    guesses: dict[str, dict[str, Any]] = {}
+    guesses: dict[str, tuple[dict[str, Any], bool]] = {}
 
-    def guessed(name: str) -> dict[str, Any]:
-        """열의 칸 초안(`_guess`) — 열마다 **한 번만** 값을 훑는다. 이름 칸 후보 거르기와 칸
-        초안이 같은 것을 쓴다(따로 훑으면 큰 표의 초안이 두 배 걸린다)."""
+    def guessed(name: str) -> tuple[dict[str, Any], bool]:
+        """열의 칸 초안(`_guess_and_clock`) — 열마다 **한 번만** 값을 훑는다. 이름 칸 후보
+        거르기와 칸 초안이 같은 것을 쓴다(따로 훑으면 큰 표의 초안이 두 배 걸린다)."""
         if name not in guesses:
-            guesses[name] = _guess(
+            guesses[name] = _guess_and_clock(
                 name, values[name], show_values=show_values, enum_limit=enum_limit
             )
         return guesses[name]
@@ -517,12 +542,14 @@ def draft(
     # 않는다. 고르던 때는 이름 열이 없는 표에서 「열팽창계수」 · 「중량」 · 「측정일시」 가
     # 이름 칸이 되어 그 칸을 잃었다(객체 이름이 「2026-03-02 09:05:00」, SP ADR 0123 K10 ·
     # K11). 긴 글은 객체 이름의 한도(200자)를 넘기 쉽다. 후보가 없으면 이름 칸을 정하지 않는다.
+    # 시각만 적힌 열(「09:30」 — 엑셀 시각 서식, K13)도 글 칸이지만 이름이 아니다.
     candidates = [
         one
         for one in header
         if one != key_column
         and by_name[one]["distinct"] > enum_limit
-        and guessed(one)["data_type"] == "text"
+        and guessed(one)[0]["data_type"] == "text"
+        and not guessed(one)[1]
     ]
     label_column = next((one for one in candidates if _hinted(one, LABEL_HINTS)), None) or (
         max(candidates, key=lambda one: by_name[one]["distinct"]) if candidates else None
@@ -552,7 +579,7 @@ def draft(
     for index, name in enumerate(header, start=1):
         if name in (key_column, label_column):
             continue
-        one = guessed(name)
+        one = guessed(name)[0]
         if name in core_refs:
             matched = core_refs[name]
             one = {

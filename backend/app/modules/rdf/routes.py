@@ -10,7 +10,6 @@ from itertools import islice
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from rdflib import RDF, RDFS, Graph, Literal, URIRef, Variable
 from rdflib.paths import Path
@@ -109,8 +108,13 @@ def data(
     )
 
 
+#: 질의 글자 수 상한 — `/query` 와 바깥 창구(`/sparql`)가 같다. rdflib 의 파싱(순수 파이썬)은
+#: 글자 수에 따라 길어진다 — VALUES 2만 줄(28만 자) 하나에 9.8초였다(SP ADR 0123 C6).
+MAX_QUERY = 20_000
+
+
 class QueryRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=20_000)
+    query: str = Field(min_length=1, max_length=MAX_QUERY)
     """SPARQL — `SELECT` 또는 `ASK` 만. 쓰기(INSERT · DELETE)와 바깥 호출(SERVICE)은 막는다."""
     types: list[str] | None = None
     """이 타입들만 그래프에 올린다. **안 주면 기록 타입(`usage="log"`)은 빠진다**(ADR
@@ -567,18 +571,26 @@ def _from_copy(
 
 def _sparql_text(request_query: str | None, body: bytes, content_type: str) -> str:
     """SPARQL 1.1 Protocol 의 세 모양 — `GET ?query=` · `POST` 폼(`query=`) · `POST`
-    `application/sparql-query`(몸통이 질의)."""
+    `application/sparql-query`(몸통이 질의). 몸통은 UTF-8 이다 — 아닌 바이트(0xff …)는
+    409(예전에는 디코드 오류가 그대로 500 이었다)."""
     if request_query:
         return request_query
     kind = content_type.split(";", 1)[0].strip().lower()
-    if kind == "application/sparql-query":
-        return body.decode("utf-8")
-    if kind == "application/x-www-form-urlencoded":
-        from urllib.parse import parse_qs
+    try:
+        if kind == "application/sparql-query":
+            return body.decode("utf-8")
+        if kind == "application/x-www-form-urlencoded":
+            from urllib.parse import parse_qs
 
-        found = parse_qs(body.decode("utf-8")).get("query")
-        if found:
-            return found[0]
+            found = parse_qs(body.decode("utf-8")).get("query")
+            if found:
+                return found[0]
+    except UnicodeDecodeError as failure:
+        raise Conflict(
+            code("RDF", 13),
+            f"몸통을 UTF-8 로 읽지 못했습니다({failure.start + 1}번째 바이트) — 질의는 "
+            "UTF-8 로 보냅니다.",
+        ) from failure
     raise Conflict(
         code("RDF", 13),
         "질의가 없습니다 — `?query=` 또는 POST(`application/sparql-query` 몸통 · 폼의 "
@@ -586,24 +598,65 @@ def _sparql_text(request_query: str | None, body: bytes, content_type: str) -> s
     )
 
 
+#: 바깥 창구 몸통의 상한(바이트) — 글자 상한(`MAX_QUERY`)을 넘는 것이 확실한 몸통은 다
+#: 받지 않고 끊는다(UTF-8 한 글자가 4바이트까지, 폼은 퍼센트 인코딩으로 그 3배). 앱에는
+#: 몸통 크기 상한이 따로 없다.
+_MAX_BODY = MAX_QUERY * 4 * 3
+
+
+def _too_long(size: str, **details: int) -> AppError:
+    """질의가 글자 상한을 넘었다 — **파싱하기 전에** 413(`/query` 의 같은 상한은 422 검증
+    오류다)."""
+    return AppError(
+        code("RDF", 16),
+        f"질의가 너무 깁니다({size}) — 한 번에 {MAX_QUERY:,}자까지 묻습니다. `VALUES` 에 값을 "
+        "많이 담았으면 나눠 묻습니다.",
+        status=413,
+        details={"max_chars": MAX_QUERY, **details},
+    )
+
+
+async def _protocol_body(request: Request) -> bytes:
+    """바깥 창구의 몸통 — **상한까지만** 받는다(다 받고 나서 재지 않는다). 밝힌 크기
+    (`Content-Length`)가 넘으면 받기 전에, 안 밝혔으면 받다가 넘는 순간 413."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > _MAX_BODY:
+        raise _too_long(f"몸통 {int(declared):,}바이트", body_bytes=int(declared))
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _MAX_BODY:
+            raise _too_long(f"몸통 {len(body):,}바이트 이상", body_bytes=len(body))
+    return bytes(body)
+
+
 # GET · POST 를 따로 단다 — 한 `api_route` 에 둘을 주면 메서드가 집합이라 operationId 가
 # 프로세스마다 `_get` · `_post` 로 흔들린다(openapi.json 최신성 검사가 CI 에서만 깨졌다).
+#
+# **동기 `def` 다 — 스레드 풀에서 돈다.** 검사(정규식 + rdflib 파싱)는 질의에 따라 수 초가
+# 걸리는데(2만 자 안에서도 `+` 를 잇댄 식 하나에 6초), `async def` 이던 때는 그것을 이벤트
+# 루프에서 돌려 그동안 그 웹 프로세스의 모든 요청이 멈췄다(SP ADR 0123 C6: 길이 상한도 없어
+# VALUES 2만 줄 하나에 9.8초). 이벤트 루프에서 하는 일은 몸통을 상한까지 받는 것
+# (`_protocol_body`)뿐이다 — 인자 차례가 의존성의 차례라 로그인(`user`)을 먼저 보고 받는다.
 @router.get("/sparql", operation_id="sparql_protocol_get")
 @router.post("/sparql", operation_id="sparql_protocol_post")
-async def sparql_protocol(
+def sparql_protocol(
     request: Request,
     query: str | None = Query(default=None, description="SPARQL(SELECT · ASK) — GET 일 때"),
     user: User = Depends(current_user),
+    raw: bytes = Depends(_protocol_body),
 ) -> Response:
     """**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은
     `application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).
 
     토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리
-    `Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 시간 · 줄 상한이 있다
-    (`RDF_QUERY_SECONDS` · `RDF_ROWS` — 잘리면 머리 `X-SP-Truncated: true`). 머리
-    `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌 설치에서는 모든 부서를 보는
-    사람만."""
-    text = _sparql_text(query, await request.body(), request.headers.get("content-type", ""))
+    `Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 상한이 있다 — 질의는
+    2만 자까지(넘으면 413), 시간은 `RDF_QUERY_SECONDS`, 줄은 `RDF_ROWS`(잘리면 머리
+    `X-SP-Truncated: true`). 머리 `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌
+    설치에서는 모든 부서를 보는 사람만."""
+    text = _sparql_text(query, raw, request.headers.get("content-type", ""))
+    if len(text) > MAX_QUERY:
+        raise _too_long(f"{len(text):,}자", chars=len(text))
     copy = store.available()
     if copy is None:
         raise AppError(
@@ -621,13 +674,8 @@ async def sparql_protocol(
     names = _names(request)
     _check(text, names)
     settings = get_settings()
-    out = await run_in_threadpool(
-        store.run,
-        copy,
-        text,
-        base=names.base,
-        prefixes=_prefixes(names),
-        limit=settings.rdf_rows,
+    out = store.run(
+        copy, text, base=names.base, prefixes=_prefixes(names), limit=settings.rdf_rows
     )
     headers = {"X-SP-Copied-At": copy.copied_at or "", "Cache-Control": "no-store"}
     if out["kind"] == "ask":

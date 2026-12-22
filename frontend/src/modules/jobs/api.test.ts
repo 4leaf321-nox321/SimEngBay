@@ -38,4 +38,19 @@ describe('jobsApi.waitFor', () => {
     const done = await jobsApi.waitFor('j1', undefined, 10, 15)
     expect(done.status).toBe('done')
   })
+
+  it('끊으면 더 묻지 않고 AbortError 로 그만둔다 — 화면이 닫힌 뒤', async () => {
+    client.get.mockResolvedValue(job('running'))
+    const { jobsApi, isAbortError } = await import('@/modules/jobs/api')
+    const controller = new AbortController()
+    const waiting = jobsApi.waitFor('j1', undefined, 20, 10_000, controller.signal)
+    await vi.waitFor(() => expect(client.get).toHaveBeenCalledTimes(1))
+    controller.abort()
+    const caught = await waiting.catch((error: unknown) => error)
+    expect(isAbortError(caught)).toBe(true)
+    // 끊은 뒤에는 한 번도 더 묻지 않는다 — 요청에도 같은 신호가 실린다.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(client.get).toHaveBeenCalledTimes(1)
+    expect(client.get).toHaveBeenCalledWith('/jobs/j1', { signal: controller.signal })
+  })
 })

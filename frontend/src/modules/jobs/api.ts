@@ -109,7 +109,32 @@ export class JobStalledError extends Error {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+/** 끊었을 때의 오류 — `fetch` 가 끊길 때 내는 것과 같은 `AbortError`. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+/** 끊어서 멈춘 것인가 — 화면이 닫혀 기다림을 그만둔 것은 오류로 보이지 않는다. */
+export function isAbortError(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'AbortError'
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortReason(signal))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    function stop() {
+      clearTimeout(timer)
+      reject(abortReason(signal as AbortSignal))
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
 
 export interface JobKind {
   name: string
@@ -174,16 +199,23 @@ export const jobsApi = {
    *
    * 던지는 것은 하나 — **내리 `giveUpMs` 동안 대기**면 `JobStalledError`(워커가 없다). 부르는
    * 쪽은 이미 오류를 보이는 자리가 있으므로 그 말이 그대로 선다.
+   *
+   * `signal` 을 주면 끊을 때 묻기를 멈추고 `AbortError` 로 던진다(`isAbortError`) — 화면이 닫힌
+   * 뒤에도 1.5초마다 묻던 것을 멈추는 자리다. 작업 자체는 취소하지 않는다(서버에서 계속 돈다).
    */
   waitFor: async (
     id: string,
     onTick?: (job: Job) => void,
     pollMs = POLL_MS,
     giveUpMs = GIVE_UP_MS,
+    signal?: AbortSignal,
   ): Promise<Job> => {
     let queuedSince: number | null = null
     for (;;) {
-      const job = await api.get<Job>(`/jobs/${id}`)
+      if (signal?.aborted) throw abortReason(signal)
+      const job = signal
+        ? await api.get<Job>(`/jobs/${id}`, { signal })
+        : await api.get<Job>(`/jobs/${id}`)
       onTick?.(job)
       if (isTerminal(job)) return job
       // 집혔다가 워커가 죽어 다시 대기로 돌아온 것도 그때부터 다시 잰다.
@@ -193,7 +225,7 @@ export const jobsApi = {
       } else {
         queuedSince = null
       }
-      await sleep(pollMs)
+      await sleep(pollMs, signal)
     }
   },
   /**

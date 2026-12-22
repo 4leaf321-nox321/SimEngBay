@@ -21,6 +21,7 @@ import { jobsApi } from '@/modules/jobs/api'
 import type { Job, JobProgress } from '@/modules/jobs/api'
 import { ontologyApi } from '@/modules/ontology/api'
 import type { RenameOut, RenameRequest } from '@/modules/ontology/api'
+import { ContinueInJobs, useJobWatch } from '@/modules/ontology/jobWatch'
 import { ApiError } from '@/shared/api/client'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
@@ -66,6 +67,7 @@ export function RenameDialog({
   const [progress, setProgress] = useState<JobProgress | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const watch = useJobWatch()
 
   /** 무엇이든 고치면 계획은 옛것이다 — 다시 보게 한다. */
   const stale = () => {
@@ -80,7 +82,7 @@ export function RenameDialog({
   }
 
   async function follow(started: Job): Promise<RenameOut> {
-    const done = await jobsApi.waitFor(started.id, (job) => setProgress(job.progress))
+    const done = await watch.wait(started.id, (job) => setProgress(job.progress))
     setProgress(null)
     if (done.status !== 'done' || !done.result) {
       throw new Error(done.error ?? '작업이 끝나지 않았습니다.')
@@ -111,6 +113,8 @@ export function RenameDialog({
       setPlan(result)
       if (result.applied) onDone(result.to)
     } catch (caught) {
+      // 「작업 화면에서 계속 보기」 · 닫힘으로 기다림을 멈췄다 — 작업은 서버에서 계속 돈다.
+      if (watch.stopped()) return
       setProgress(null)
       // 미리 본 뒤 바뀌었다 — 옛 계획으로는 다시 적용하지 않게 비우고 「계획 보기」 로 돌린다.
       if (caught instanceof ApiError && caught.code.endsWith('ONTOLOGY-0114')) stale()
@@ -126,7 +130,8 @@ export function RenameDialog({
   const ready = to.trim() !== '' && to.trim() !== current
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    // 기다리는 동안은 Esc · X · 바깥 클릭으로 닫히지 않는다(`jobWatch`).
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
@@ -225,9 +230,19 @@ export function RenameDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
-            취소
-          </Button>
+          {watch.running ? (
+            <ContinueInJobs
+              job={watch.running}
+              onLeave={() => {
+                watch.stop()
+                onClose()
+              }}
+            />
+          ) : (
+            <Button variant="outline" onClick={onClose} disabled={busy}>
+              취소
+            </Button>
+          )}
           {!canApply ? (
             <Button disabled={!ready || busy} onClick={() => void run(false)}>
               {busy && <Loader2 className="mr-1 size-3.5 animate-spin" />}

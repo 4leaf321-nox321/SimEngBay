@@ -19,7 +19,8 @@
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
+  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9),
+  `bundle_runs` 의 `undoable` 이 거짓인 까닭 셋(N10).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -3526,7 +3527,12 @@ async def bundle_runs(ctx: Context, limit: int = 20) -> Any:
     """**넣은 판들** — 되돌릴 번호를 여기서 찾는다. 최근 것부터.
 
     적용한 묶음만 있다(미리 보기는 아무것도 안 바꾼다). `undoable` 이 거짓이면 되돌릴 수
-    없다 — 이미 되돌렸거나 보관 기간(30일)이 지나 기록을 지웠다."""
+    없다 — 까닭은 셋이고 사람에게 옮길 때 섞지 않는다:
+    ① 이미 되돌렸다 — `undone_at` · `undo_note` 가 있다.
+    ② 보관 기간(기본 30일)이 지나 되돌릴 기록을 지웠다 — `at` 이 그보다 오래됐다.
+    ③ 삭제 표식(`tombstones`)의 병합만 한 판이다 — 코어 구독 · 허브 묶음이 흔히 그렇다.
+       병합은 되돌리지 않아 되돌릴 줄이 없다(`bundle_undo` 계획을 보면 병합한 객체가 까닭과
+       함께 `unchanged` 로만 선다). 「이미 되돌린 판」 · 「기록이 지워진 판」 이 아니다."""
     return await _get(ctx, "/api/bundles/runs", {"limit": limit})
 
 

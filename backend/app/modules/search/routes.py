@@ -54,7 +54,8 @@ def search(
     """
     capped = clamp_limit(limit)
     found = services.search(db, user, q, type_slug=type_slug, limit=capped, offset=offset)
-    if found.total == 0 and found.records == 0 and offset == 0:
+    if found.total == 0 and found.records == 0 and found.projected == 0 and offset == 0:
+        # 투영 타입(부서 · 계정)에서만 찾은 말은 `total` 이 0 이어도 「못 찾음」 이 아니다.
         # **못 찾은 말은 별칭 후보로 남는다** — 응답 뒤에, 실패해도 이 답과 무관하게. 타입을
         # 안 골랐으면 범위는 「통합 검색」(빈 글자)이다.
         misses.note(background, user, type_slug or "", q, "search")
@@ -96,6 +97,7 @@ def search(
             for one in found.types
         ],
         records=found.records,
+        projected=found.projected,
         items=[
             SearchHitOut(
                 id=one.id,

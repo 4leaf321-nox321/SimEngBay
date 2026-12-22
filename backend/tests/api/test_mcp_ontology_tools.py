@@ -375,7 +375,15 @@ def test_읽기가_화면과_대칭이다(bot: Bot) -> None:
 
     bot.call(server.object_update, slug, small["id"], properties={"power": 7})
     history = bot.call(server.object_history, slug, small["id"])
-    assert history[0]["kind"] == "object" and "properties.power" in history[0]["changes"]
+    first = history["items"][0]
+    assert first["kind"] == "object" and "properties.power" in first["changes"]
+    # 쪽으로 온다 — 수가 먼저 오고, 더 오래된 기록은 `next_before` 로 넘긴다.
+    assert history["total"] == 2 and history["counts"] == {"object": 2, "relation": 0}
+    page = bot.call(server.object_history, slug, small["id"], limit=1, kind="object")
+    assert len(page["items"]) == 1 and page["next_before"] == page["items"][0]["id"]
+    older = bot.call(server.object_history, slug, small["id"], before=page["next_before"])
+    assert [one["action"] for one in older["items"]] == ["object.create"]
+    assert older["next_before"] is None
 
     refs = bot.call(server.object_references, slug, small["id"])
     assert refs["property_refs"] == [] and refs["relations"] == []
@@ -1452,7 +1460,7 @@ def test_이력의_그_값으로_되돌리고_상태도_고친다(bot: Bot) -> N
     bolt = bot.call(server.object_create, kind, label="볼트", properties={"w": "3"})
     bot.call(server.object_update, kind, bolt["id"], label="볼트(수정)", properties={"w": "4"})
 
-    first = bot.call(server.object_history, kind, bolt["id"])[-1]
+    first = bot.call(server.object_history, kind, bolt["id"])["items"][-1]
     back = bot.call(server.object_restore, kind, bolt["id"], first["id"])
     assert (back["label"], back["properties"]["w"]) == ("볼트", "3")
 

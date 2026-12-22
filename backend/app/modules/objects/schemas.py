@@ -791,6 +791,21 @@ class HistoryEntryOut(BaseModel):
     판 이력에서."""
 
 
+class HistoryPageOut(BaseModel):
+    """이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`)."""
+
+    items: list[HistoryEntryOut]
+    total: int
+    """이 갈래(`kind`)의 전체 기록 수 — 쪽과 상관없이."""
+    counts: dict[str, int]
+    """갈래마다 기록 수 — `object`(값 기록 — 이 객체의 값 · 문서 · 첨부) · `relation`(관계
+    기록 — 이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)."""
+    limit: int
+    next_before: uuid.UUID | None = None
+    """더 오래된 기록이 있으면 다음 쪽의 `before`(이 쪽의 맨 끝 기록), 없으면 null — 이것이
+    없어야 이력의 끝이다."""
+
+
 class RestoreRequest(BaseModel):
     entry_id: uuid.UUID
     base_updated_at: datetime | None = None

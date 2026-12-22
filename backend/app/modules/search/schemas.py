@@ -78,10 +78,15 @@ class SearchMeaningOut(BaseModel):
 class SearchOut(BaseModel):
     q: str
     total: int
-    """줄로 볼 수 있는 수. 섞어 볼 때는 기록을 뺀 수다(`records`)."""
+    """**쪽을 넘겨 닿는** 줄의 수(`offset` + `limit` 로 넘긴다). 섞어 볼 때는 기록(`records`)과
+    부서 · 계정 같은 투영 타입(`projected`)을 뺀 수다 — 투영 타입은 첫 쪽에만 타입마다 다섯까지
+    얹힌다. 좁혔으면 그 타입의 수."""
     types: list[SearchTypeOut]
     records: int = 0
     """섞어 볼 때 줄에 안 섞은 기록의 수(ADR 0011) — 그 타입으로 좁히면 나온다."""
+    projected: int = 0
+    """섞어 볼 때 `total` 에 안 넣은 투영 타입(부서 · 계정)의 수 — 첫 쪽(`offset=0`)에 타입마다
+    다섯까지만 얹고, 그 타입으로 좁히면 쪽을 넘겨 다 나온다. 좁혔으면 0."""
     items: list[SearchHitOut]
     limit: int
     offset: int

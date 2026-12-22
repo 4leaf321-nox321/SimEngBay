@@ -156,6 +156,20 @@ describe('검색', () => {
     await waitFor(() => expect(screen.getByText(/120건 중 2건/)).toBeInTheDocument())
   })
 
+  it('「전체」 는 첫 쪽에 얹은 부서 · 계정까지 센다', async () => {
+    // 서버의 `total` 은 쪽을 넘겨 닿는 객체 줄의 수다 — 부서 · 계정은 `projected` 로 따로 온다.
+    // `total` 만 보이면 「계정」 단추 수가 「전체」 보다 커 보였다.
+    searchApi.find.mockResolvedValue({
+      ...RESULT,
+      total: 3,
+      projected: 4,
+      types: [...RESULT.types, { type_slug: 'user', type_label: '계정', icon: 'User', count: 4 }],
+    })
+    await open('/search?q=ansys')
+    expect(await screen.findByRole('button', { name: '전체 7' })).toBeInTheDocument()
+    expect(screen.getByText(/7건 중 2건/)).toBeInTheDocument()
+  })
+
   it('기록은 섞지 않고 수로 말하며, 그 타입을 고르면 본다', async () => {
     searchApi.find.mockResolvedValue({
       ...RESULT,

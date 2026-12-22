@@ -1342,7 +1342,10 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
 
 `object_history(type_slug, object_id)` — 언제·누가·어느 칸을 전→후. 값 기록의
 `snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` — 그 `snapshot` 을
-사람에게 보이고 그가 고른 시점으로만.
+사람에게 보이고 그가 고른 시점으로만. **쪽으로 온다** — `items` 는 최근 것부터 `limit`(기본
+50)건, `next_before` 가 있으면 `before=<next_before>` 로 더 오래된 쪽을 읽는다(끝까지 안 읽고
+「처음부터 그 값」 이라 하지 않는다). `counts` 가 값 기록 · 관계 기록 수다 — 관계가 수만 건인
+객체는 `kind="object"`(값 기록만) · `kind="relation"` 으로 따로 넘긴다.
 
 `object_references(type_slug, object_id)` — 이 객체를 가리키는 속성·관계. 지우거나
 합치기 전에 본다. `hidden_*` 는 이 사람이 못 보는 것이라 수만 온다(기본 설치는 누구나 전부 보므로 0 —

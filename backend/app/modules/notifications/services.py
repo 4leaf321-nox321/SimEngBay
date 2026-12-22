@@ -10,11 +10,13 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.notifications.models import Notification
+from app.shared import extensions
 
 #: 알림의 종류. 화면이 아이콘을 고르는 근거이자, **나중에 사람이 끄고 켤 단위**다.
 #: 도메인이 자기 종류를 여기 옆에 더한다 — 자유 문자열로 두면 같은 뜻의 값이
@@ -213,3 +215,48 @@ def unread_count(db: Session, user_id: uuid.UUID) -> int:
         )
         or 0
     )
+
+
+#: 한 번에 지우는 줄 수와 한 차례의 덩어리 수 — 접근 로그 · 요청 시간 기록과 같다
+#: (`audit/retention.PURGE_BATCH`). 큰 표의 긴 DELETE 하나는 그동안 종(읽지 않은 수)을 묻는
+#: 요청을 붙잡고 WAL 을 쌓는다. 남은 것은 다음 차례(한 시간 뒤)가 이어 지운다.
+PURGE_BATCH = 50_000
+PURGE_MAX_BATCHES = 20
+
+
+def purge_old(db: Session, *, now: datetime | None = None) -> int:
+    """보관 기간이 지난 알림을 지운다 — 읽은 것(`notification_read_retention_days`, 기본
+    90일)과 안 읽은 것(`notification_unread_retention_days`, 기본 180일)을 따로, 만든 때로
+    잰다. 데이터 워커가 한 시간마다 부른다(`app/data_worker.py` 의 정리). 지운 줄 수.
+
+    지우는 주기가 없어 쌓이기만 했다(SP ADR 0105 §3.1) — 지켜보기 · 작업 끝 · 경보 알림이
+    사람마다 날마다 쌓이고, 종을 열 때마다 읽는 표가 그만큼 커진다."""
+    settings = get_settings()
+    at = now or datetime.now(UTC)
+    gone = 0
+    for days, state in (
+        (settings.notification_read_retention_days, Notification.read_at.is_not(None)),
+        (settings.notification_unread_retention_days, Notification.read_at.is_(None)),
+    ):
+        if days <= 0:
+            continue
+        cut = at - timedelta(days=days)
+        for _ in range(PURGE_MAX_BATCHES):
+            chunk = (
+                select(Notification.id)
+                .where(state, Notification.created_at < cut)
+                .limit(PURGE_BATCH)
+                .scalar_subquery()
+            )
+            removed = extensions.rows_changed(
+                db.execute(
+                    delete(Notification)
+                    .where(Notification.id.in_(chunk))
+                    .execution_options(synchronize_session=False)
+                )
+            )
+            db.commit()
+            gone += removed
+            if removed < PURGE_BATCH:
+                break
+    return gone

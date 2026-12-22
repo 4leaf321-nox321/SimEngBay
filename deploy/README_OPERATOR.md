@@ -355,6 +355,14 @@ sudo mount -a && mount | grep exchange
 - **꺼 둘 수 있다** — `sudo systemctl disable --now <slug>-dataworker`. `update` 는 꺼 둔 워커를 다시 켜지 않는다
   (켜기: `sudo systemctl enable --now <slug>-dataworker`).
 - 상태 · 로그: `systemctl status <slug>-dataworker` · `journalctl -u <slug>-dataworker -n 50`.
+- **알림 · 웹훅 전송 기록도 한 시간마다 치운다**(v0.47.0 전에는 지우지 않아 쌓이기만 했다, SP ADR 0105 §3.1).
+  알림은 **읽은 것 90일 · 안 읽은 것 180일**(`NOTIFICATION_READ_RETENTION_DAYS` · `NOTIFICATION_UNREAD_RETENTION_DAYS`,
+  만든 때로 잰다), 웹훅 전송 기록(본문을 통째로 든다)은 **보낸 것 30일 · 포기한 것 90일**
+  (`WEBHOOK_DELIVERY_OK_RETENTION_DAYS` · `WEBHOOK_DELIVERY_FAILED_RETENTION_DAYS`, 보낸 때 — 없으면 만든 때로 잰다) —
+  보낼 것(pending)은 아무리 오래돼도 안 지운다. 어느 것이든 0 이면 안 지운다. 감사 기록(변경 이력)은 상관없이 안
+  지운다. 처음 올린 날의 첫 정리가 그동안 쌓인 것을 지운다 — 한 번에 다 지우지 않고 덩어리마다 커밋하며(알림 5만 ·
+  전송 기록 2만 줄씩, 한 차례에 스무 덩어리), 넘는 것은 한 시간마다 이어서. 포기한 전송이 지워지면 홈의 「보내기를
+  포기한 웹훅 전송」 수도 준다.
 - **지표 타이머**(`<slug>-metrics.timer`) — 매시간(:30) 차례가 된 지표마다 작업을 넣는다(세는 것은 이 워커).
   「매일 밤」 지표는 `.env` 의 `METRICS_NIGHT_HOUR`(기본 2시, 서버 현지 시각)에만 센다. 상태
   `systemctl list-timers <slug>-metrics.timer` · 끄기 `sudo METRICS_ENABLED=0 ./deploy.sh update`.

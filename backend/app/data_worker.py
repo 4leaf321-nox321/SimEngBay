@@ -33,6 +33,7 @@ from app.database import SessionLocal
 from app.logging_setup import setup_logging
 from app.modules.audit import retention
 from app.modules.jobs import services
+from app.modules.notifications import services as notifications
 from app.modules.server import performance
 from app.modules.webhooks import services as webhooks
 
@@ -387,6 +388,12 @@ class Worker:
             ("요청 시간 기록", performance.purge_old_timings),
             # 접근 로그는 보관 기간(기본 1년)이 지난 것만. 감사 기록은 안 지운다.
             ("접근 로그", retention.purge_old_access_logs),
+            # 알림은 읽은 것 90일 · 안 읽은 것 180일 — 사람마다 날마다 쌓인다
+            # (SP ADR 0105 §3.1).
+            ("알림", notifications.purge_old),
+            # 웹훅 전송 기록은 본문을 통째로 든다 — 보낸 것 30일 · 포기한 것 90일, 보낼
+            # 것은 그대로.
+            ("웹훅 전송 기록", webhooks.purge_old_deliveries),
         ):
             try:
                 with SessionLocal() as db:

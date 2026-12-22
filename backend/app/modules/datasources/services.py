@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -25,7 +26,8 @@ from functools import partial
 from typing import Any
 
 import httpx
-from sqlalchemy import event, func, select, tuple_, update
+from sqlalchemy import String, bindparam, event, func, literal_column, select, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -52,7 +54,12 @@ from app.modules.jobs.models import Job
 from app.modules.notifications import services as notifications
 from app.modules.objects import aliases, bulk
 from app.modules.objects import edges as edge_rule
-from app.modules.objects.models import ObjectAlias, ObjectInstance, ObjectRelation
+from app.modules.objects.models import (
+    ObjectAlias,
+    ObjectInstance,
+    ObjectRelation,
+    label_norm_sql,
+)
 from app.modules.objects.schemas import ImportRowOut
 from app.modules.objects.services import normalize_key, properties_of
 from app.modules.ontology import managed
@@ -556,13 +563,22 @@ def _clears(target: str, name: str, keep: frozenset[str]) -> bool:
 
 @dataclass
 class Known:
-    """이 소스의 외부 식별자 — `_match` 가 한 번 읽고, 적용이 고쳐 가며 쓴다."""
+    """이 소스의 외부 식별자 — **이번에 온 행과 손댄 객체의 것만**. `_match` 가 온 행의
+    비교키를 읽고, 적용(`_remember_externals`)이 새 외부 식별자를 받을 객체의 것을 그때
+    읽어(`_load_held`) 고쳐 가며 쓴다.
+
+    예전에는 `_match` 가 이 소스의 외부 식별자 **전부**를 차례마다 읽었다 — 바뀐 것이 몇 건뿐인
+    증분 차례에도, 받은 행이 0건이어도. 부품 200만 건 타입이면 이름 · 사람 별칭까지 사전만
+    수십 초 · 수백 MB 였고, 처음 받기의 따라잡기 차례마다 커지는 집합을 처음부터 다시 읽었다
+    (SP ADR 0123 D4)."""
 
     by_external: dict[str, uuid.UUID] = field(default_factory=dict)
-    """비교키 → 객체."""
+    """비교키 → 객체. **이번에 온 행의 비교키만** 읽었다 — 적용이 묻는 것도 그 키뿐이다."""
     held: dict[uuid.UUID, list[str]] = field(default_factory=dict)
-    """객체 → 그 객체가 쥔 이 소스의 비교키. **둘 이상일 수 있다** — 같은 소스에서 온 둘을
-    사람이 합치면 이긴 쪽이 둘 다 갖는다(`aliases.move`)."""
+    """객체 → 그 객체가 쥔 이 소스의 비교키 **전부**(`loaded` 에 든 객체만 믿는다). **둘 이상일
+    수 있다** — 같은 소스에서 온 둘을 사람이 합치면 이긴 쪽이 둘 다 갖는다(`aliases.move`)."""
+    loaded: set[uuid.UUID] = field(default_factory=set)
+    """`held` 를 DB 에서 다 읽은 객체 — 그 뒤로는 적용이 고친 것이 지금 모습이다."""
 
 
 def _match(
@@ -578,33 +594,37 @@ def _match(
     (`_match_new`). `by_name=False` 면 이름으로 붙이지 않는다 — RA 보고서처럼 **같은 이름이
     흔한** 것을 이름으로 붙이면 다른 보고서를 덮어쓴다(우리 식별자는 그때도 일괄 입력이 본다).
     `owner` 는 소스의 소유 부서다 — 범위가 부서인 타입에서 식별자를 찾는 범위.
+
+    **이번에 온 행의 것만 읽는다**(SP ADR 0123 D4) — 외부 식별자는 온 행의 비교키를 색인(타입 ·
+    종류 · 비교키)으로 나눠 묻고, 우리 식별자 · 이름 · 별칭은 외부 식별자로 못 찾은 행의 것만
+    묻는다. 받은 행이 없으면 아무것도 묻지 않는다. 예전에는 받은 행이 0건이어도 타입 전체를
+    읽었다.
     """
     kind = aliases.source_kind(slug)
     known = Known()
-    for norm, object_id in db.execute(
-        select(ObjectAlias.norm, ObjectAlias.object_id)
-        .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
-        .where(
-            ObjectAlias.type_id == object_type.id,
-            ObjectAlias.kind == kind,
-            ObjectInstance.deleted_at.is_(None),
-        )
-    ):
-        known.by_external[norm] = object_id
-        known.held.setdefault(object_id, []).append(norm)
-    #: 이미 이 소스의 항목과 이어진 객체 — 이름 · 별칭으로는 붙이지 않는다.
-    taken: set[uuid.UUID] = set(known.by_external.values())
+    rows = [one for one in mapped if not one.error]
+    wanted = sorted({compare_key(one.external_id) for one in rows})
+    for batch in id_batches(wanted):
+        for norm, object_id in db.execute(
+            select(ObjectAlias.norm, ObjectAlias.object_id)
+            .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
+            .where(
+                ObjectAlias.type_id == object_type.id,
+                ObjectAlias.kind == kind,
+                any_of(ObjectAlias.norm, batch),
+                ObjectInstance.deleted_at.is_(None),
+            )
+        ).tuples():
+            known.by_external[norm] = object_id
     fresh: list[Mapped] = []
-    for one in mapped:
-        if one.error:
-            continue
+    for one in rows:
         found = known.by_external.get(compare_key(one.external_id))
         if found is not None:
             one.row["id"] = str(found)
         elif by_name:
             fresh.append(one)
     if fresh:
-        _match_new(db, object_type, owner, fresh, taken=taken)
+        _match_new(db, object_type, slug, owner, fresh, taken=set(known.by_external.values()))
     _collapse_merged(mapped)
     return known
 
@@ -612,6 +632,7 @@ def _match(
 def _match_new(
     db: Session,
     object_type: ObjectType,
+    slug: str,
     owner: uuid.UUID | None,
     fresh: list[Mapped],
     *,
@@ -638,8 +659,9 @@ def _match_new(
     묶인 객체에 붙이면 바깥의 두 항목이 우리 객체 하나로 겹친다 — 옛 이름이 별칭으로 남은
     객체에 같은 이름의 새 항목이 붙으면, 그 뒤로 한 객체가 두 항목의 값을 번갈아 받는다.
 
-    이름 후보는 아직 타입 전체를 읽는다 — 이번에 온 이름만 묻는 것은 이름의 비교키 색인이
-    있어야 한다(SP ADR 0123 D4, 마이그레이션 — 따로 들인다).
+    이름으로는 **사람이 붙인 별칭만** 본다 — 다른 소스의 외부 식별자(`source:<slug>`)는 이름이
+    아니다. 예전에는 모든 별칭을 봐서, 바깥 행의 이름이 다른 소스의 식별자 글자와 같으면
+    엉뚱한 객체에 붙었다(2026-10-08).
     """
     # (행, 행의 식별자, 찾을 식별자 — 행의 것과 옛것)
     keyed: list[tuple[Mapped, str | None, list[str]]] = []
@@ -660,7 +682,21 @@ def _match_new(
             named.append((one, label, key))
     if not named:
         return
-    candidates = _objects_by_name(db, object_type)
+    candidates = _objects_by_name(db, object_type, [label for _one, label, _key in named])
+    # 이 소스의 다른 항목과 이미 이어진 후보 — 후보의 것만 묻는다(객체 id 색인). 예전에는 이
+    # 소스의 외부 식별자 전부를 읽어 두었다(SP ADR 0123 D4).
+    kind = aliases.source_kind(slug)
+    others = sorted(
+        {object_id for matched in candidates.values() for object_id in matched} - taken
+    )
+    for batch in id_batches(others):
+        taken.update(
+            db.scalars(
+                select(ObjectAlias.object_id)
+                .where(ObjectAlias.kind == kind, any_of(ObjectAlias.object_id, batch))
+                .distinct()
+            )
+        )
     for one, label, key in named:
         hits = [
             object_id
@@ -720,31 +756,69 @@ def _objects_by_key(
 
 
 def _objects_by_name(
-    db: Session, object_type: ObjectType
+    db: Session, object_type: ObjectType, labels: list[str]
 ) -> dict[str, dict[uuid.UUID, str | None]]:
-    """이름 · 사람 별칭의 비교키 → 그것에 맞는 객체 → 그 객체의 식별자.
+    """이름 · 사람 별칭의 비교키 → 그것에 맞는 객체 → 그 객체의 식별자 — **찾을 이름의 것만**
+    (SP ADR 0123 D4).
 
-    이름으로는 **사람이 붙인 별칭만** 본다 — 다른 소스의 외부 식별자(`source:<slug>`)는 이름이
-    아니다. 예전에는 모든 별칭을 봐서, 바깥 행의 이름이 다른 소스의 식별자 글자와 같으면
-    엉뚱한 객체에 붙었다(2026-10-08)."""
+    이름은 **이름의 비교키 색인**(`ix_objects_type_label_norm` — NFKC · 공백 모두 빼기 ·
+    소문자)으로 후보를 좁힌 뒤 같은 규칙(`compare_key`)으로 견준다. 사람 · API 가 넣은 이름은
+    받은 그대로 저장돼 전각 괄호 · 겹친 공백 · 호환 글자 · 붙여 넣은 NBSP 가 흔한데, 그런
+    이름도 받은 이름과 비교키가 같으면 맞는다 — 대소문자만 무시하는 색인(`lower(label)`)으로
+    좁히면 저장된 「포스코㈜」 에 받은 「포스코(주)」 가 못 맞아 같은 이름의 객체를 말없이 하나
+    더 만들었다(SP 2026-12-19 점검 D4 검토). 별칭은 저장된 비교키 색인
+    (`ix_object_aliases_lookup`)으로. 예전에는 타입의 살아 있는 이름 · 사람 별칭을 전부
+    읽었다."""
+    norms = {compare_key(label) for label in labels} - {""}
     out: dict[str, dict[uuid.UUID, str | None]] = {}
-    for object_id, label, key in db.execute(
-        select(ObjectInstance.id, ObjectInstance.label, ObjectInstance.key).where(
-            ObjectInstance.type_id == object_type.id, ObjectInstance.deleted_at.is_(None)
-        )
-    ).tuples():
-        out.setdefault(compare_key(label), {})[object_id] = key
-    for norm, object_id, key in db.execute(
-        select(ObjectAlias.norm, ObjectAlias.object_id, ObjectInstance.key)
-        .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
-        .where(
-            ObjectAlias.type_id == object_type.id,
-            ObjectAlias.kind == aliases.HUMAN,
-            ObjectInstance.deleted_at.is_(None),
-        )
-    ).tuples():
-        out.setdefault(norm, {}).setdefault(object_id, key)
+    named = literal_column(label_norm_sql("objects.label"), String)
+    for batch in id_batches(sorted({label for label in labels if compare_key(label)})):
+        for object_id, label, key in db.execute(
+            select(ObjectInstance.id, ObjectInstance.label, ObjectInstance.key).where(
+                ObjectInstance.type_id == object_type.id,
+                ObjectInstance.deleted_at.is_(None),
+                any_of(named, sorted(_label_forms(db, batch))),
+            )
+        ).tuples():
+            norm = compare_key(label)
+            if norm in norms:
+                out.setdefault(norm, {})[object_id] = key
+    for batch in id_batches(sorted(norms)):
+        for norm, object_id, key in db.execute(
+            select(ObjectAlias.norm, ObjectAlias.object_id, ObjectInstance.key)
+            .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
+            .where(
+                ObjectAlias.type_id == object_type.id,
+                ObjectAlias.kind == aliases.HUMAN,
+                any_of(ObjectAlias.norm, batch),
+                ObjectInstance.deleted_at.is_(None),
+            )
+        ).tuples():
+            out.setdefault(norm, {}).setdefault(object_id, key)
     return out
+
+
+def _label_forms(db: Session, labels: list[str]) -> set[str]:
+    """받은 이름들을 이름의 비교키 식(`label_norm_sql`)으로 찾을 모양.
+
+    **DB 가 같은 식으로 만든 모양**이 바탕이다 — 저장된 이름과 공백 · 전각만 다르면 늘 맞는다.
+    파이썬의 소문자는 DB 의 `lower` 와 다른 글자가 있어 파이썬으로만 만들면 **똑같은 이름도**
+    못 찾는다 — 점 있는 대문자 I(U+0130, 터키어)를 DB 는 `i` 로, 파이썬은 `i` 와 윗점(U+0307)
+    두 글자로 낮춘다(C.UTF-8 시험 DB 실측). 거기에 파이썬의 소문자 · casefold 모양을 더한다 —
+    비교키는 같은데 저장된 쪽이 DB 의 `lower` 로는 안 모이는 모양일 때다(받은 「Straße」 에
+    저장된 「STRASSE」 — casefold, 받은 「ΟΔΟΣ」 에 저장된 「οδος」 — 낱말 끝의 시그마를 아는
+    파이썬의 소문자). 그래서 소문자는 **공백을 빼기 전에** 만든다 — 낱말 끝은 공백으로 안다.
+    공백은 식과 같은 글자를 뺀다(NFKC 뒤의 `str.isspace` — `models.LABEL_SPACES_SQL`). 남는
+    것은 casefold 로만 모이는 몇 글자다 — 저장된 「Straße」 에 받은 「STRASSE」 처럼(이름 풀이
+    `resolve.by_name` 도 같다)."""
+    given = func.unnest(bindparam("given", labels, type_=ARRAY(String))).alias("given")
+    forms = set(
+        db.scalars(select(literal_column(label_norm_sql("given"), String)).select_from(given))
+    )
+    for label in labels:
+        folded = unicodedata.normalize("NFKC", label)
+        forms.update(("".join(folded.lower().split()), "".join(folded.casefold().split())))
+    return {form for form in forms if form}
 
 
 def _ambiguous_name(label: str, key: str | None, count: int) -> str:
@@ -823,8 +897,24 @@ def _remember_externals(
     이미 그 값을 쥔 객체면 그대로. 이 소스의 다른 값을 **하나** 쥐었으면 갈아 끼운다(바깥이
     식별자를 바꿨고, 우리 식별자 · 이름으로 다시 찾았다). **둘 이상이면 더한다** — 사람이 합친
     객체다. 갈아 끼우면 합친 짝의 식별자가 사라져 그 행이 다음에 새 객체를 만든다.
+
+    「하나 · 둘 이상」 은 **새 외부 식별자를 받을 객체의 것만** 그때 읽는다(`_load_held`, SP
+    ADR 0123 D4) — `_match` 는 이번에 온 행의 비교키만 읽어서, 우리 식별자로 다시 찾은 객체가
+    쥔 옛 값(이번 증분에 안 온 것)은 모른다. 모른 채 더하면 그 객체가 이 소스의 두 항목을 쥔
+    「합친 객체」 가 된다.
     """
     kind = aliases.source_kind(slug)
+    _load_held(
+        db,
+        kind,
+        known,
+        {
+            row_plan.object_id
+            for one, row_plan in zip(sent, row_plans, strict=True)
+            if row_plan.object_id is not None
+            and compare_key(one.external_id) not in known.by_external
+        },
+    )
     for one, row_plan in zip(sent, row_plans, strict=True):
         object_id = row_plan.object_id
         if object_id is None:
@@ -861,6 +951,25 @@ def _remember_externals(
         )
         known.by_external[norm] = object_id
         known.held.setdefault(object_id, []).append(norm)
+
+
+def _load_held(db: Session, kind: str, known: Known, object_ids: set[uuid.UUID]) -> None:
+    """그 객체들이 쥔 이 소스의 외부 식별자 **전부**를 `known.held` 에 — 아직 안 읽은 객체만
+    (객체 id 색인 `ix_object_aliases_object`). 이번 실행에서 새로 만든 객체는 빈 목록이다."""
+    wanted = sorted(object_ids - known.loaded)
+    if not wanted:
+        return
+    found: dict[uuid.UUID, list[str]] = {}
+    for batch in id_batches(wanted):
+        for object_id, norm in db.execute(
+            select(ObjectAlias.object_id, ObjectAlias.norm).where(
+                ObjectAlias.kind == kind, any_of(ObjectAlias.object_id, batch)
+            )
+        ).tuples():
+            found.setdefault(object_id, []).append(norm)
+    for object_id in wanted:
+        known.held[object_id] = found.get(object_id, [])
+    known.loaded.update(wanted)
 
 
 #: 참조 대기를 몇 번 연속(동기화 차례)으로 못 풀면 오류로 올리나(ADR 0089).

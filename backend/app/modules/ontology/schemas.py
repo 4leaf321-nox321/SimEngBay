@@ -764,6 +764,8 @@ class RenameOptionOut(BaseModel):
     objects_with_value: int
     """함께 바뀌는(바뀐) 저장값의 수."""
     errors: list[str]
+    fingerprint: str = ""
+    """이 계획의 지문 — 작업(`…/rename-option/job`)의 적용이 미리 본 것과 견준다."""
 
 
 class PromoteRequest(BaseModel):
@@ -793,6 +795,8 @@ class PromoteOut(BaseModel):
     errors: list[str]
     warnings: list[str]
     snapshot_id: uuid.UUID | None
+    fingerprint: str = ""
+    """이 계획의 지문 — 작업(`…/promote/job`)의 적용이 미리 본 것과 견준다."""
 
 
 # --- 종류 변경 -------------------------------------------------------------------

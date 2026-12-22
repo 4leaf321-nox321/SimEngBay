@@ -19,7 +19,8 @@
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9).
+  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
+  이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -674,6 +675,7 @@ _APPLY_BY_JOB = frozenset(
         "bundle_import",
         "bundle_undo",
         "ontology_retype",
+        "ontology_codebook",
         "filestore_gc",
     }
 )
@@ -1367,15 +1369,20 @@ async def ontology_rename_option(
     """고를 값(enum)의 **이름을 바꾼다 — 저장된 값까지 함께.** 이름만 바꾸면 옛 이름으로 저장된
     값이 거르기에서 빠지고, 그 사실은 아무 데도 안 뜬다. `owner="interface"` 면 구현 타입 전부.
 
-    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다."""
+    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다.
+    값이 있는 객체가 2만 건을 넘으면(또는 타입이 아주 크면) **작업이 된다**(`apply` 와 상관없이
+    계획 작업) — 돌아온 `result` 가 계획이다. 사용자 확인 뒤 `task_apply(job_id)`."""
     base = _property_owner(owner)
     if base is None:
         return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
-    return await _post(
-        ctx,
-        f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option",
-        {"from": from_value, "to": to_value, "apply": apply},
-    )
+    path = f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option"
+    body: dict[str, Any] = {"from": from_value, "to": to_value, "apply": apply}
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0125" in str(got.get("error", "")):
+        # 값이 많다 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다.
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got
 
 
 @tool()
@@ -1394,18 +1401,22 @@ async def ontology_promote(
     가리키게 바뀐다. 새 코드표면 `new_slug` · `new_label`.
 
     `apply=False`(기본)면 계획(값마다 새로 만들지 · 붙일지). 값 이전은 스냅샷이 못 되돌린다 —
-    사람의 판단을 받은 뒤에만 `apply=True`."""
-    return await _post(
-        ctx,
-        f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote",
-        {
-            "target_type_slug": target_type_slug,
-            "new_slug": new_slug,
-            "new_label": new_label,
-            "nav_group_slug": nav_group_slug,
-            "apply": apply,
-        },
-    )
+    사람의 판단을 받은 뒤에만 `apply=True`. 옮길 저장값이 2만 건을 넘으면(또는 타입이 아주
+    크면) **작업이 된다**(계획 작업) — 사용자 확인 뒤 `task_apply(job_id)`."""
+    path = f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote"
+    body: dict[str, Any] = {
+        "target_type_slug": target_type_slug,
+        "new_slug": new_slug,
+        "new_label": new_label,
+        "nav_group_slug": nav_group_slug,
+        "apply": apply,
+    }
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0125" in str(got.get("error", "")):
+        # 옮길 값이 많다 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다.
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got
 
 
 @tool()

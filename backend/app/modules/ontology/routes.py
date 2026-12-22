@@ -1937,8 +1937,44 @@ def rename_interface_option(
 
     한 타입만 바뀌고 멈추면 같은 공통 속성이 타입마다 다른 이름을 갖는다. 그래서 한
     트랜잭션이다.
-    `apply=false` 면 몇 개가 함께 바뀔지만 말한다.
+    `apply=false` 면 몇 개가 함께 바뀔지만 말한다. 값이 있는 객체가 구현 타입을 통틀어 2만 건을
+    넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.
     """
+    return _rename_interface_option(db, user, slug, key, payload)
+
+
+@router.post(
+    "/interfaces/{slug}/properties/{key}/rename-option/job",
+    response_model=JobOut,
+    status_code=202,
+)
+def rename_interface_option_job(
+    slug: str,
+    key: str,
+    payload: RenameOptionRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """공통 속성의 고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고
+    `POST /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다)."""
+    managed.require_definition_editable(_interface(db, slug))
+    _interface_property(db, slug, key)
+    return _codebook_job(db, user, "interface_option", slug, key, payload)
+
+
+def _rename_interface_option(
+    db: Session,
+    user: User,
+    slug: str,
+    key: str,
+    payload: RenameOptionRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[str], None] | None = None,
+    progress: codebook.Progress = None,
+) -> RenameOptionOut:
+    """화면 · MCP · 작업(`ontology_codebook`)이 같은 함수를 부른다 — 구현 타입 전부를 먼저
+    세고, 막는 것이 없을 때만 한 트랜잭션에 바꾼다(SP ADR 0123 G3)."""
     owner = _interface(db, slug)
     managed.require_definition_editable(owner)
     definition = _interface_property(db, slug, key)
@@ -1954,10 +1990,18 @@ def rename_interface_option(
             "옮기세요."
         )
     # 구현 타입 이름은 **한 번** 읽는다 — 타입마다 인터페이스 전부를 다시 읽으면 타입 수의
-    # 제곱이 된다(SP 3196156 그대로였다, 타입이 수천 개 쌓인 시험 DB 에서 한 번에 87초).
+    # 제곱이 된다(SP 3196156 그대로였다, 타입이 수천 개 쌓인 시험 DB 에서 한 번에 87초). 구현
+    # 타입만 `slug IN` 으로 읽는다 — 타입 전부를 싣고 거르지 않는다(SP ADR 0105 §2.3).
     names = interfaces.implementers(interfaces.load(db), slug)
-    implementers = [one for one in db.scalars(select(ObjectType)) if one.slug in names]
-    total = 0
+    implementers = list(
+        db.scalars(
+            select(ObjectType).where(ObjectType.slug.in_(names)).order_by(ObjectType.slug)
+        )
+    )
+    path = f"/api/ontology/interfaces/{slug}/properties/{key}/rename-option"
+    if inline and any(_too_big_to_plan(db, one) for one in implementers):
+        raise _plan_as_job(125, path, rename.PLAN_INLINE_OBJECTS)
+    planned: list[tuple[ObjectType, PropertyDef, codebook.RenamePlan]] = []
     for one in implementers:
         prop = db.scalar(
             select(PropertyDef).where(
@@ -1977,38 +2021,68 @@ def rename_interface_option(
                 f"{one.slug}: {owner_of} 가 관리하는 타입이라 여기서 고를 값 이름을 바꾸지 "
                 f"않습니다 — {owner_of} 에서 고친 뒤 받으세요."
             )
-        if errors or not payload.apply:
-            found = codebook.plan_rename(db, one, prop, payload.from_value, payload.to_value)
-        else:
-            found = codebook.rename_values(
-                db, user, one, prop, payload.from_value, payload.to_value
-            )
+        found = codebook.plan_rename(db, one, prop, payload.from_value, payload.to_value)
         errors.extend(f"{one.slug}: {message}" for message in found.errors)
-        total += found.objects_with_value
-    applied = bool(payload.apply and not errors)
-    if applied:
-        definition.enum_options = [
-            payload.to_value if one == payload.from_value else one for one in options
-        ]
-        _touch(owner)
-        _audit(
+        planned.append((one, prop, found))
+    total = sum(found.objects_with_value for _, _, found in planned)
+    mark = codebook.rename_fingerprint(
+        slug,
+        key,
+        codebook.RenamePlan(payload.from_value, payload.to_value, total, errors),
+        interface=True,
+    )
+
+    def out(applied: bool, objects: int) -> RenameOptionOut:
+        return RenameOptionOut(
+            applied=applied,
+            from_value=payload.from_value,
+            to_value=payload.to_value,
+            objects_with_value=objects,
+            errors=errors,
+            fingerprint=mark,
+        )
+
+    if not payload.apply or errors:
+        db.rollback()
+        return out(False, total)
+    if inline and total > codebook.INLINE_OBJECTS:
+        raise _codebook_as_job(path, "선택할 값 이름 변경")
+    if before_apply is not None:
+        # 쓰기 **전에** — 미리 본 계획과 다르면 여기서 멈춘다(작업의 지문).
+        before_apply(mark)
+    moved = 0
+    for one, prop, found in planned:
+        done = codebook.rename_values(
             db,
             user,
-            action="ontology.interface_property.update",
-            table="property_defs",
-            row_id=definition.id,
-            label=f"{slug}.{key}",
+            one,
+            prop,
+            payload.from_value,
+            payload.to_value,
+            plan=found,
+            progress=progress,
         )
-        db.commit()
-    else:
-        db.rollback()
-    return RenameOptionOut(
-        applied=applied,
-        from_value=payload.from_value,
-        to_value=payload.to_value,
-        objects_with_value=total,
-        errors=errors,
+        moved += done.objects_with_value
+    # 커밋 바로 앞에서 한 번 더 — 뒤 구현 타입을 바꾸는 동안 앞서 끝낸 타입에 옛 이름으로
+    # 들어온 값이 남지 않게. 마지막 타입은 방금 제 바퀴가 끝났다.
+    for one, prop, _ in planned[:-1]:
+        moved += codebook.rename_stored(
+            db, user, one, prop.key, payload.from_value, payload.to_value
+        )
+    definition.enum_options = [
+        payload.to_value if one == payload.from_value else one for one in options
+    ]
+    _touch(owner)
+    _audit(
+        db,
+        user,
+        action="ontology.interface_property.update",
+        table="property_defs",
+        row_id=definition.id,
+        label=f"{slug}.{key}",
     )
+    db.commit()
+    return out(True, moved)
 
 
 # --- 속성 정의 --------------------------------------------------------------
@@ -2247,19 +2321,179 @@ def rename_option(
     """고를 값의 이름을 바꾸면서 **저장된 값도 함께** 바꾼다.
 
     이름만 바꾸면 이미 저장된 값이 옛 이름으로 남아 거르기에서 빠지고, 그 사실은
-    아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다.
+    아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다(객체를 싣지 않고 센다).
+    값이 있는 객체가 2만 건을 넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.
     """
+    return _rename_option(db, user, slug, key, payload)
+
+
+@router.post(
+    "/types/{slug}/properties/{key}/rename-option/job", response_model=JobOut, status_code=202
+)
+def rename_option_job(
+    slug: str,
+    key: str,
+    payload: RenameOptionRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST
+    /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다)."""
+    managed.require_definition_editable(_type(db, slug))
+    _property(db, slug, key)
+    _refuse_bound(db, slug, key, what="고를 값 이름을 여기서 바꾸지 않습니다")
+    return _codebook_job(db, user, "option", slug, key, payload)
+
+
+def _rename_option(
+    db: Session,
+    user: User,
+    slug: str,
+    key: str,
+    payload: RenameOptionRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[str], None] | None = None,
+    progress: codebook.Progress = None,
+) -> RenameOptionOut:
+    """화면 · MCP · 작업(`ontology_codebook`)이 같은 함수를 부른다(SP ADR 0123 G3)."""
     owner = _type(db, slug)
     managed.require_definition_editable(owner)
     definition = _property(db, slug, key)
     _refuse_bound(db, slug, key, what="고를 값 이름을 여기서 바꾸지 않습니다")
-    if payload.apply:
-        plan = codebook.apply_rename(
-            db, user, owner, definition, payload.from_value, payload.to_value
-        )
-        return RenameOptionOut(applied=not plan.errors, **vars(plan))
+    path = f"/api/ontology/types/{slug}/properties/{key}/rename-option"
+    if inline and _too_big_to_plan(db, owner):
+        raise _plan_as_job(125, path, rename.PLAN_INLINE_OBJECTS)
     plan = codebook.plan_rename(db, owner, definition, payload.from_value, payload.to_value)
-    return RenameOptionOut(applied=False, **vars(plan))
+    mark = codebook.rename_fingerprint(slug, key, plan, interface=False)
+    if not payload.apply or plan.errors:
+        return RenameOptionOut(applied=False, fingerprint=mark, **vars(plan))
+    if inline and plan.objects_with_value > codebook.INLINE_OBJECTS:
+        raise _codebook_as_job(path, "선택할 값 이름 변경")
+    if before_apply is not None:
+        before_apply(mark)
+    done = codebook.apply_rename(
+        db,
+        user,
+        owner,
+        definition,
+        payload.from_value,
+        payload.to_value,
+        plan=plan,
+        progress=progress,
+    )
+    return RenameOptionOut(applied=not done.errors, fingerprint=mark, **vars(done))
+
+
+def _codebook_as_job(path: str, what: str) -> Conflict:
+    """값이 많은 고를 값 이름 변경 · 승격 — 요청 안에서 하지 않고 작업으로 가라고 말한다(키
+    변경의 ONTOLOGY-105 와 같은 모양, `job_path`)."""
+    return Conflict(
+        code("ONTOLOGY", 125),
+        f"값이 있는 객체가 {codebook.INLINE_OBJECTS:,}건을 넘습니다 — {what}을 작업으로 "
+        f"돌립니다(POST {path}/job). 계획을 본 뒤 적용합니다.",
+        details={"limit": codebook.INLINE_OBJECTS, "job_path": f"{path}/job"},
+    )
+
+
+def _codebook_job(
+    db: Session,
+    user: User,
+    target: str,
+    slug: str,
+    key: str,
+    payload: RenameOptionRequest | PromoteRequest,
+) -> JobOut:
+    """고를 값 이름 변경 · 승격의 계획 작업(`ontology_codebook`) — `target` 이 갈래다
+    (`option` · `interface_option` · `promote`)."""
+    job = job_services.enqueue(
+        db,
+        kind="ontology_codebook",
+        params={
+            "target": target,
+            "slug": slug,
+            "key": key,
+            # 계획부터 — 적용은 계획 작업의 결과(지문)를 들고 따로 넣는다(`make_apply`).
+            "request": payload.model_dump(mode="json", by_alias=True, exclude={"apply"}),
+            "needs_scope": "ontology:write",
+        },
+        user=user,
+        workspace_id=None,
+        input_file=None,
+    )
+    db.commit()
+    db.refresh(job)
+    return jobs_routes._out(db, job)
+
+
+def run_codebook_job(
+    db: Session, user: User, params: dict[str, Any], progress: codebook.Progress
+) -> dict[str, Any]:
+    """작업(`ontology_codebook`)의 몸 — 화면과 **같은 함수**. 적용이면 미리 본 계획의 지문이
+    지금 계획과 같아야 쓴다."""
+    wanted = params.get("fingerprint")
+    apply = bool(params.get("apply"))
+
+    def guard(mark: str) -> None:
+        if wanted and mark != wanted:
+            raise Conflict(
+                code("JOBS", 20),
+                "미리 본 것과 달라졌습니다 — 그 사이에 누군가 바꿨습니다. 아무것도 바꾸지 "
+                "않았으니 다시 계획을 보고 적용하세요.",
+            )
+
+    target = str(params.get("target") or "option")
+    slug = str(params.get("slug") or "")
+    key = str(params.get("key") or "")
+    request = dict(params.get("request") or {})
+    if target == "promote":
+        result: RenameOptionOut | PromoteOut = _promote(
+            db,
+            user,
+            slug,
+            key,
+            PromoteRequest(**request, apply=apply),
+            inline=False,
+            before_apply=guard,
+            progress=progress,
+        )
+    else:
+        runner = _rename_interface_option if target == "interface_option" else _rename_option
+        result = runner(
+            db,
+            user,
+            slug,
+            key,
+            RenameOptionRequest(**request, apply=apply),
+            inline=False,
+            before_apply=guard,
+            progress=progress,
+        )
+    # 작업 목록이 이 모양을 따로 모른다 — `ok`(막는 것이 없나 → 「적용」)와 `summary`(한 줄)로
+    # 읽게 한다.
+    return {
+        **result.model_dump(mode="json"),
+        "ok": not result.errors,
+        "summary": _codebook_summary(result),
+    }
+
+
+def _codebook_summary(result: RenameOptionOut | PromoteOut) -> str:
+    """작업 목록의 한 줄 — 무엇을 무엇으로 · 몇 개 · 다음에 할 일."""
+    if isinstance(result, PromoteOut):
+        objects = sum(one.objects_with_value for one in result.options)
+        what = f"코드표 {result.target_label}({result.target_slug})(으)로 승격"
+        # 승격의 수는 계획 때 센 것이다 — 적용 뒤에는 수를 말하지 않는다.
+        finished = f"{what}했습니다 — 저장된 값을 코드표의 객체로 옮겼습니다."
+    else:
+        objects = result.objects_with_value
+        what = f"선택할 값 「{result.from_value}」 → 「{result.to_value}」"
+        finished = f"{what} — 저장된 값 {objects:,}개를 함께 바꿨습니다."
+    if result.errors:
+        return f"{what} — 막는 것이 있어 적용할 수 없습니다: {result.errors[0]}"
+    if result.applied:
+        return finished
+    return f"{what} — 저장된 값 {objects:,}개가 함께 바뀝니다. 계획을 읽고 적용하세요."
 
 
 @router.post("/types/{slug}/properties/{key}/promote", response_model=PromoteOut)
@@ -2275,7 +2509,43 @@ def promote_property(
     옵션마다 객체가 생기고(또는 있는 것에 붙고), 저장된 문자열이 그 객체를 가리키게
     바뀐다. 정의가 바뀌므로 **되돌릴 자리(스냅샷)** 를 먼저 남긴다 — 값 이전은
     스냅샷이 못 되돌리지만, 정의만이라도 되돌릴 수 있어야 다음 수를 둘 수 있다.
+    옮길 저장값이 2만 건을 넘으면 ONTOLOGY-125 — `…/promote/job` 으로 작업을 만든다.
     """
+    return _promote(db, user, slug, key, payload)
+
+
+@router.post(
+    "/types/{slug}/properties/{key}/promote/job", response_model=JobOut, status_code=202
+)
+def promote_property_job(
+    slug: str,
+    key: str,
+    payload: PromoteRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """코드표 승격을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST
+    /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다)."""
+    owner = _type(db, slug)
+    managed.require_definition_editable(owner)
+    _property(db, slug, key)
+    _refuse_bound(db, slug, key, what="코드표로 승격하지 않습니다")
+    revision.require_not_revision(owner, key, what="코드표로 승격할")
+    return _codebook_job(db, user, "promote", slug, key, payload)
+
+
+def _promote(
+    db: Session,
+    user: User,
+    slug: str,
+    key: str,
+    payload: PromoteRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[str], None] | None = None,
+    progress: codebook.Progress = None,
+) -> PromoteOut:
+    """화면 · MCP · 작업(`ontology_codebook`)이 같은 함수를 부른다(SP ADR 0123 G3)."""
     owner = _type(db, slug)
     managed.require_definition_editable(owner)
     definition = _property(db, slug, key)
@@ -2287,18 +2557,36 @@ def promote_property(
         "new_slug": payload.new_slug,
         "new_label": payload.new_label,
     }
-    if not payload.apply:
-        plan = codebook.plan_promote(db, owner, definition, **args)
-        return _promote_out(plan, applied=False, snapshot_id=None)
+    path = f"/api/ontology/types/{slug}/properties/{key}/promote"
+    if inline and _too_big_to_plan(db, owner):
+        raise _plan_as_job(125, path, rename.PLAN_INLINE_OBJECTS)
+    plan = codebook.plan_promote(db, owner, definition, **args)
+    mark = codebook.promote_fingerprint(slug, key, plan)
+    if not payload.apply or plan.errors:
+        return _promote_out(plan, applied=False, snapshot_id=None, mark=mark)
+    if (
+        inline
+        and sum(one.objects_with_value for one in plan.options) > codebook.INLINE_OBJECTS
+    ):
+        raise _codebook_as_job(path, "코드표 승격")
+    if before_apply is not None:
+        before_apply(mark)
     snapshot = _snapshot(db, user, reason=f"승격 직전: {slug}.{key}")
     snapshot_id = snapshot.id
-    plan = codebook.apply_promote(
-        db, user, owner, definition, nav_group_slug=payload.nav_group_slug, **args
+    done = codebook.apply_promote(
+        db,
+        user,
+        owner,
+        definition,
+        nav_group_slug=payload.nav_group_slug,
+        plan=plan,
+        progress=progress,
+        **args,
     )
-    if plan.errors:
+    if done.errors:
         db.rollback()
-        return _promote_out(plan, applied=False, snapshot_id=None)
-    return _promote_out(plan, applied=True, snapshot_id=snapshot_id)
+        return _promote_out(done, applied=False, snapshot_id=None, mark=mark)
+    return _promote_out(done, applied=True, snapshot_id=snapshot_id, mark=mark)
 
 
 # --- 종류 변경 -------------------------------------------------------------------
@@ -2942,7 +3230,9 @@ def _move_out(
     applied: bool,
     snapshot_id: uuid.UUID | None = None,
     done: dict[str, int] | None = None,
+    mark: str | None = None,
 ) -> MoveOut:
+    """`mark` — 미리 보기의 지문(「옮긴 뒤 깨지는 뷰 · 지표」 흉내를 더하기 전에 센 것)."""
     return MoveOut(
         source=plan.source,
         target=plan.target,
@@ -2959,7 +3249,7 @@ def _move_out(
         snapshot_id=snapshot_id,
         moved=(done or {}).get("moved", 0),
         merged=(done or {}).get("merged", 0),
-        fingerprint=move.fingerprint(plan),
+        fingerprint=mark if mark is not None else move.fingerprint(plan),
     )
 
 
@@ -2989,8 +3279,14 @@ def _move_type(
         skip_job=job_id,
     )
     if not payload.apply or plan.errors:
+        # 지문은 흉내(`move.residual`)를 더하기 **전에** 센다 — 적용 직전의 계획은 흉내를 안
+        # 돌리므로, 더한 뒤에 세면 미리 본 지문과 늘 다르다(키 변경의 `_rename_preview` 와
+        # 같다, SP ADR 0105 §2.4).
+        mark = move.fingerprint(plan)
+        if not plan.errors:
+            plan.warnings.extend(move.residual(db, plan))
         db.rollback()
-        return _move_out(plan, applied=False)
+        return _move_out(plan, applied=False, mark=mark)
     if inline and plan.objects > move.INLINE_OBJECTS:
         raise Conflict(
             code("ONTOLOGY", 106),
@@ -3157,8 +3453,13 @@ def rename_type_slug(
 
 
 def _promote_out(
-    plan: codebook.PromotePlan, *, applied: bool, snapshot_id: uuid.UUID | None
+    plan: codebook.PromotePlan,
+    *,
+    applied: bool,
+    snapshot_id: uuid.UUID | None,
+    mark: str = "",
 ) -> PromoteOut:
+    """`mark` — 미리 본 계획의 지문(작업의 적용이 견준다)."""
     return PromoteOut(
         applied=applied,
         target_slug=plan.target_slug,
@@ -3168,6 +3469,7 @@ def _promote_out(
         errors=plan.errors,
         warnings=plan.warnings,
         snapshot_id=snapshot_id,
+        fingerprint=mark,
     )
 
 
@@ -3264,7 +3566,9 @@ def _property_deletion(
     def drop() -> None:
         db.execute(delete(PropertyDef).where(PropertyDef.id == row.id))
 
-    found.warnings.extend(retype.breaking(db, drop))
+    # 지우는 칸은 그 타입의 것이다 — 그 타입에서 걸음으로 닿지 않는 뷰 · 지표는 다시 짓지
+    # 않는다(`retype._around`, SP ADR 0105 §2.6).
+    found.warnings.extend(retype.breaking(db, drop, near={owner.slug}))
     field = f"properties.{row.key}"
     for feed in db.scalars(select(DataSource).where(DataSource.type_id == owner.id)):
         columns = (feed.mapping or {}).get("columns") or []

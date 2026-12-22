@@ -5788,7 +5788,7 @@
           "ontology"
         ],
         "summary": "Rename Interface Option",
-        "description": "고를 값의 이름을 **구현 타입 전부에서 한 번에** 바꾼다 — 정의와 저장된 값까지.\n\n한 타입만 바뀌고 멈추면 같은 공통 속성이 타입마다 다른 이름을 갖는다. 그래서 한\n트랜잭션이다.\n`apply=false` 면 몇 개가 함께 바뀔지만 말한다.",
+        "description": "고를 값의 이름을 **구현 타입 전부에서 한 번에** 바꾼다 — 정의와 저장된 값까지.\n\n한 타입만 바뀌고 멈추면 같은 공통 속성이 타입마다 다른 이름을 갖는다. 그래서 한\n트랜잭션이다.\n`apply=false` 면 몇 개가 함께 바뀔지만 말한다. 값이 있는 객체가 구현 타입을 통틀어 2만 건을\n넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.",
         "operationId": "rename_interface_option_api_ontology_interfaces__slug__properties__key__rename_option_post",
         "parameters": [
           {
@@ -5827,6 +5827,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RenameOptionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/interfaces/{slug}/properties/{key}/rename-option/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Option Job",
+        "description": "공통 속성의 고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고\n`POST /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "rename_interface_option_job_api_ontology_interfaces__slug__properties__key__rename_option_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameOptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
                 }
               }
             }
@@ -6075,7 +6137,7 @@
           "ontology"
         ],
         "summary": "Rename Option",
-        "description": "고를 값의 이름을 바꾸면서 **저장된 값도 함께** 바꾼다.\n\n이름만 바꾸면 이미 저장된 값이 옛 이름으로 남아 거르기에서 빠지고, 그 사실은\n아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다.",
+        "description": "고를 값의 이름을 바꾸면서 **저장된 값도 함께** 바꾼다.\n\n이름만 바꾸면 이미 저장된 값이 옛 이름으로 남아 거르기에서 빠지고, 그 사실은\n아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다(객체를 싣지 않고 센다).\n값이 있는 객체가 2만 건을 넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.",
         "operationId": "rename_option_api_ontology_types__slug__properties__key__rename_option_post",
         "parameters": [
           {
@@ -6131,13 +6193,75 @@
         }
       }
     },
+    "/api/ontology/types/{slug}/properties/{key}/rename-option/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Option Job",
+        "description": "고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST\n/api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "rename_option_job_api_ontology_types__slug__properties__key__rename_option_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameOptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ontology/types/{slug}/properties/{key}/promote": {
       "post": {
         "tags": [
           "ontology"
         ],
         "summary": "Promote Property",
-        "description": "enum 속성을 **코드표(참조 타입)** 로 승격한다.\n\n옵션마다 객체가 생기고(또는 있는 것에 붙고), 저장된 문자열이 그 객체를 가리키게\n바뀐다. 정의가 바뀌므로 **되돌릴 자리(스냅샷)** 를 먼저 남긴다 — 값 이전은\n스냅샷이 못 되돌리지만, 정의만이라도 되돌릴 수 있어야 다음 수를 둘 수 있다.",
+        "description": "enum 속성을 **코드표(참조 타입)** 로 승격한다.\n\n옵션마다 객체가 생기고(또는 있는 것에 붙고), 저장된 문자열이 그 객체를 가리키게\n바뀐다. 정의가 바뀌므로 **되돌릴 자리(스냅샷)** 를 먼저 남긴다 — 값 이전은\n스냅샷이 못 되돌리지만, 정의만이라도 되돌릴 수 있어야 다음 수를 둘 수 있다.\n옮길 저장값이 2만 건을 넘으면 ONTOLOGY-125 — `…/promote/job` 으로 작업을 만든다.",
         "operationId": "promote_property_api_ontology_types__slug__properties__key__promote_post",
         "parameters": [
           {
@@ -6176,6 +6300,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromoteOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/types/{slug}/properties/{key}/promote/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Promote Property Job",
+        "description": "코드표 승격을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST\n/api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "promote_property_job_api_ontology_types__slug__properties__key__promote_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
                 }
               }
             }
@@ -55441,6 +55627,11 @@
               }
             ],
             "title": "Snapshot Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
           }
         },
         "type": "object",
@@ -59710,6 +59901,11 @@
             },
             "type": "array",
             "title": "Errors"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
           }
         },
         "type": "object",

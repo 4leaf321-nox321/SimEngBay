@@ -48,6 +48,7 @@ from app.modules.objects import (
     lineage,
     links,
     system,
+    uniqueindex,
 )
 from app.modules.objects import keys as key_history
 from app.modules.objects import relations as rel
@@ -1050,16 +1051,13 @@ def _read_index(
         if not wanted_values:
             continue
         hits: dict[str, list[tuple[uuid.UUID, uuid.UUID | None]]] = {}
+        # 타입 · 칸 키를 글자로 박은 식 — 큰 타입의 유일 칸 색인(`uniqueindex`)을 탄다.
+        stored = uniqueindex.value_of(definition.key)
         for batch in chunks(sorted(wanted_values)):
             for object_id, workspace_id, value in db.execute(
-                select(
-                    ObjectInstance.id,
-                    ObjectInstance.owner_workspace_id,
-                    ObjectInstance.properties[definition.key].astext,
-                ).where(
-                    ObjectInstance.type_id == object_type.id,
-                    ObjectInstance.deleted_at.is_(None),
-                    ObjectInstance.properties[definition.key].astext.in_(batch),
+                select(ObjectInstance.id, ObjectInstance.owner_workspace_id, stored).where(
+                    uniqueindex.in_type(object_type.id),
+                    uniqueindex.among(definition.key, batch),
                 )
             ):
                 hits.setdefault(str(value), []).append((object_id, workspace_id))

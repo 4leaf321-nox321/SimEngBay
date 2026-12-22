@@ -33,6 +33,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.etree import ElementTree
@@ -182,8 +183,8 @@ def _records(
 # 엑셀을 시트마다 CSV 로 저장하게 하면 사람이 시트를 빠뜨리고, 날짜가 지역 설정 모양
 # (「25. 11. 3.」)으로 바뀌고, 앞자리 0 이 사라진다. 파일을 그대로 읽는다 — 값은 셀에
 # 저장된 것(수식은 마지막 계산 값), 날짜 서식의 셀은 `YYYY-MM-DD`(시각이 있으면
-# `YYYY-MM-DD HH:MM:SS`), 숫자는 저장된 값의 15자리. 합친 셀은 왼쪽 위 칸에만 값이 있다
-# (엑셀과 같다).
+# `YYYY-MM-DD HH:MM:SS`), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」). 합친 셀은
+# 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -250,13 +251,20 @@ def _serial(value: float, base: date) -> str:
 
 
 def _number(raw: str) -> str:
+    """숫자 셀의 저장값 → 글. 정수면 그대로, 아니면 15자리로 줄여 **지수 없이** 쓴다
+    (`1.11E-05` → 「0.0000111」 — 플랫폼 `conversion.as_text` 도 지수 없이 쓴다).
+
+    ⚠️ 예전에는 0.0001 보다 작은 수를 「1.11e-05」 로 써서, 키트 자신의 숫자 판정이 그 열
+       (열팽창계수 · ppm 불량률)을 숫자로 못 읽고 글 칸으로 초안했다 — 이름 열이 없는 표에서는
+       그 숫자 열이 이름 칸이 되었다(SP ADR 0123 K10)."""
     try:
         value = float(raw)
     except ValueError:
         return raw
     if value.is_integer() and abs(value) < 1e15:
         return str(int(value))
-    return format(value, ".15g")
+    shown = Decimal(format(value, ".15g"))
+    return format(shown, "f") if shown.is_finite() else raw
 
 
 def _column_index(ref: str) -> int | None:

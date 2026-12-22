@@ -375,7 +375,11 @@ DRAFT_FORMAT = "sp-draft/1"
 KEY_HINTS = ("품번", "코드", "번호", "식별", "code", "id", "no", "key", "number")
 LABEL_HINTS = ("이름", "명", "제목", "name", "title", "label")
 UNIT_IN_HEADER = re.compile(r"^(.*?)\s*[\(\[]\s*([^\)\]]{1,10})\s*[\)\]]\s*$")
-NUMBER = re.compile(r"^([-+]?\d+(?:\.\d+)?)\s*([A-Za-z%°℃㎏㎜㎝㎞]+)?$")
+#: 숫자(지수 `1.11E-05` 도 — 플랫폼 `conversion._NUMBER` 처럼) + 붙은 단위. 지수를 모르던 때는
+#: 엑셀이 CSV 로 저장한 아주 작은 수(열팽창계수 · ppm)의 열이 글 칸이 되었다(SP ADR 0123 K10).
+NUMBER = re.compile(
+    r"^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([A-Za-z%°℃㎏㎜㎝㎞]+)?$"
+)
 BOOL_VALUES = frozenset({"y", "n", "yes", "no", "true", "false", "예", "아니오", "o", "x"})
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 #: 숫자로 볼 몫 · 날짜로 볼 몫 · 주소로 볼 몫.
@@ -483,8 +487,27 @@ def draft(
         unique[0] if unique else None
     )
     by_name = {one["name"]: one for one in result["columns"]}
+    guesses: dict[str, dict[str, Any]] = {}
+
+    def guessed(name: str) -> dict[str, Any]:
+        """열의 칸 초안(`_guess`) — 열마다 **한 번만** 값을 훑는다. 이름 칸 후보 거르기와 칸
+        초안이 같은 것을 쓴다(따로 훑으면 큰 표의 초안이 두 배 걸린다)."""
+        if name not in guesses:
+            guesses[name] = _guess(
+                name, values[name], show_values=show_values, enum_limit=enum_limit
+            )
+        return guesses[name]
+
+    # 이름은 짧은 글이다 — 숫자 · 날짜 · 주소 · 긴 글 열은 종류가 많아도 고르지 않는다.
+    # 고르던 때는 이름 열이 없는 표에서 「열팽창계수」 · 「중량」 이 이름 칸이 되어 그 칸을
+    # 잃었다(SP ADR 0123 K10). 긴 글은 객체 이름의 한도(200자)를 넘기 쉽다. 후보가 없으면
+    # 이름 칸을 정하지 않는다.
     candidates = [
-        one for one in header if one != key_column and by_name[one]["distinct"] > enum_limit
+        one
+        for one in header
+        if one != key_column
+        and by_name[one]["distinct"] > enum_limit
+        and guessed(one)["data_type"] == "text"
     ]
     label_column = next((one for one in candidates if _hinted(one, LABEL_HINTS)), None) or (
         max(candidates, key=lambda one: by_name[one]["distinct"]) if candidates else None
@@ -514,7 +537,7 @@ def draft(
     for index, name in enumerate(header, start=1):
         if name in (key_column, label_column):
             continue
-        one = _guess(name, values[name], show_values=show_values, enum_limit=enum_limit)
+        one = guessed(name)
         if name in core_refs:
             matched = core_refs[name]
             one = {

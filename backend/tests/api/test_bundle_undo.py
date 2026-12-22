@@ -26,7 +26,10 @@ from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
 from app.modules.bundles import undo
 from app.modules.bundles.models import BundleRun
+from app.modules.objects import keylock
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
+from app.modules.objects.services import properties_of
+from app.modules.ontology.models import ObjectType
 from app.shared import events
 from app.shared.errors import code
 from tests.api.conftest import Signed, bundle_import, finish_job, work_until
@@ -2195,6 +2198,56 @@ def _run_while_held(db: Session, job_id: uuid.UUID, release: Callable[[], None])
         worker.join(timeout=60)
     assert not worker.is_alive(), "작업이 끝나지 않았다"
     return waited
+
+
+def test_되돌리기_적용은_되살릴_값의_타입을_잠가_그_틈에_같은_값이_끼지_못한다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """겹침을 본 뒤 쓰기까지 그 값으로 만들기가 끼면 같은 값이 둘이 된다 — 적용은 되살릴 유일
+    값의 타입을 먼저 잠근다(`keylock` — 화면 만들기 · 고치기는 값을 잠그고 넣는다, SP ADR 0123
+    E2).
+
+    다른 세션이 비어 있던 S0 로 새 툴을 넣는 중(값을 잠그고 넣었고 커밋 전)에 되돌리기를
+    적용한다. 잠그면 적용은 그것을 기다렸다가 커밋된 새 툴을 보고 T-1 을 안 되돌린다. 안
+    잠그면 커밋 전의 새 툴을 못 보고 S0 를 되살려 같은 일련번호가 둘이 됐다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _serial(client, admin, tool)
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "serial": "S0"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "serial": "S1"}])
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        object_type = other.scalar(select(ObjectType).where(ObjectType.slug == tool))
+        assert object_type is not None
+        keylock.hold_values(
+            other,
+            object_type,
+            owner_workspace_id=None,
+            key="T-2",
+            defs=properties_of(other, object_type.id),
+            values={"serial": "S0"},
+        )
+        other.add(
+            ObjectInstance(
+                type_id=object_type.id, key="T-2", label="툴2", properties={"serial": "S0"}
+            )
+        )
+        other.flush()
+        waited = _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    assert waited, "적용이 그 타입의 잠금을 기다리지 않았다"
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    [row] = done["result"]["rows"]
+    assert row["action"] == "unchanged" and "일련번호 S0" in row["message"], row
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    assert _detail(client, admin, tool, ids["T-1"])["properties"]["serial"] == "S1"
+    assert _detail(client, admin, tool, ids["T-2"])["properties"]["serial"] == "S0"
 
 
 def test_되돌리는_틈에_커밋된_화면_저장을_덮지_않는다(

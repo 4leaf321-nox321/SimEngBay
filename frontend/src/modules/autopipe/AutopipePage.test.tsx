@@ -358,7 +358,9 @@ describe('판 기록', () => {
     expect(items[0]).toHaveTextContent('판 2지금 판')
     expect(items[1]).toHaveTextContent('처음 판입니다.')
 
-    await userEvent.click(within(dialog).getByRole('button', { name: '닫기' }))
+    // 바닥글의 「닫기」 — 창 모서리의 X 도 「닫기」 로 읽힌다(SP ADR 0105 §4.4).
+    const footer = dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!
+    await userEvent.click(within(footer).getByRole('button', { name: '닫기' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

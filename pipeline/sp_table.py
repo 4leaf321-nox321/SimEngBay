@@ -108,6 +108,35 @@ class Table:
     formula_errors: dict[str, Any] = field(default_factory=dict)
     """수식 오류 칸(`formula_errors_of` — 수 · 종류 · 열마다 수와 행). 값은 빈칸으로 읽었다.
     없으면 빈 dict."""
+    percent: list[str] = field(default_factory=list)
+    """엑셀 % 서식 숫자 열(숫자 셀의 90% 이상) — 셀 값 0.015 가 「1.5%」 로 보인다."""
+    format_divisors: dict[str, int] = field(default_factory=dict)
+    """표시 형식이 셀 값을 나눠 보이는 숫자 열 → 나누는 수(서식 끝 쉼표 하나에 1000, 숫자
+    셀의 90% 이상). `#,##0,"천원"` 은 셀 값 1234567 을 「1,235천원」 으로 보인다."""
+
+
+@dataclass
+class _Shown:
+    """엑셀 시트를 읽으며 열마다 센 숫자 셀의 표시 형식 — 셀 값과 보이는 값이 다른 열을
+    알아 정의 초안이 사람에게 묻게 한다(SP ADR 0123 K2 — 이 판은 배율을 곱하지 않는다)."""
+
+    numbers: Counter[int] = field(default_factory=Counter)
+    percent: Counter[int] = field(default_factory=Counter)
+    divisors: dict[int, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
+
+    def columns(self, header: list[str]) -> tuple[list[str], dict[str, int]]:
+        """(% 서식 열, 열 → 나누는 수) — 숫자 셀의 90% 이상이 그 서식인 열만."""
+        percent: list[str] = []
+        divisors: dict[str, int] = {}
+        for index, count in sorted(self.numbers.items()):
+            if index >= len(header) or not header[index] or count == 0:
+                continue
+            if self.percent[index] >= 0.9 * count:
+                percent.append(header[index])
+            scaled = self.divisors[index].most_common(1)
+            if scaled and scaled[0][1] >= 0.9 * count:
+                divisors[header[index]] = scaled[0][0]
+        return percent, divisors
 
 
 #: 엑셀이 계산하지 못한 칸의 글 — 엑셀 셀(`t="e"`)이 들고, CSV 로 저장하면 이 글이 그대로
@@ -360,9 +389,13 @@ def _time_style(code: str) -> tuple[str, bool]:
 
 @dataclass(frozen=True)
 class Style:
-    """셀 서식 하나 — 날짜인가 · 시각만 보이나."""
+    """셀 서식 하나 — 날짜인가 · 시각만 보이나 · 백분율인가 · 셀 값을 나눠 보이는 수
+    (`divisor` — 서식 끝 쉼표 하나에 1000: `#,##0,"천원"` 은 1234567 을 「1,235천원」 으로
+    보인다)."""
 
     date: bool = False
+    percent: bool = False
+    divisor: int = 1
     time: str = ""
     """시각만 보이는 서식 — `clock`(하루 안의 시각: `h:mm` · `mm:ss`) · `elapsed`(경과 시간:
     `[h]:mm:ss` — 24시간을 넘겨 센다). 빈 글자면 시각 서식이 아니다."""
@@ -370,12 +403,27 @@ class Style:
     """시각 서식이 초를 보이나 — 보이면 초가 0 이어도 「HH:MM:SS」 로 쓴다."""
 
 
+#: 엑셀이 정해 둔 백분율 서식 번호(`0%` · `0.00%`).
+_PERCENT_FORMATS = frozenset({9, 10})
+#: 숫자 자리표(`0` · `#` · `?`) 바로 뒤의 쉼표 — 뒤에 자리표가 더 없으면 끝 쉼표다(값을
+#: 1000 으로 나눠 보인다). 자리표 사이의 쉼표(`#,##0`)는 세 자리 묶음일 뿐이다.
+_TRAILING_COMMAS = re.compile(r"[0#?](,+)[^0#?]*$")
+
+
 def _style_of(code: str) -> Style:
-    """사용자 서식 → `Style`."""
+    """사용자 서식 → `Style`. 백분율 · 끝 쉼표는 첫 칸(양수)의 따옴표 · 대괄호 · `\\` 글자 ·
+    채움을 뺀 서식에서 본다. 안 보던 때는 % · 천원 서식 칸을 셀 값 그대로 머리글 단위에
+    붙여 초안했다 — 1.5% 로 보이는 불량률이 0.015%, 1,235천원으로 보이는 매출이
+    1,234,567천원(SP ADR 0123 K2)."""
     if _date_style(code):
         return Style(date=True)
     time, seconds = _time_style(code)
-    return Style(time=time, seconds=seconds)
+    if time:
+        return Style(time=time, seconds=seconds)
+    first = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', code)[0]
+    bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", first)
+    commas = _TRAILING_COMMAS.search(bare)
+    return Style(percent="%" in bare, divisor=1000 ** len(commas.group(1)) if commas else 1)
 
 
 def _styles(archive: zipfile.ZipFile) -> list[Style]:
@@ -396,6 +444,7 @@ def _styles(archive: zipfile.ZipFile) -> list[Style]:
                 number,
                 Style(
                     date=number in _DATE_FORMATS,
+                    percent=number in _PERCENT_FORMATS,
                     time=_TIME_FORMATS.get(number, ""),
                     seconds=number in _SECONDS_FORMATS,
                 ),
@@ -533,10 +582,12 @@ def _sheet_rows(
     styles: list[Style],
     base: date,
     errors: Errors | None = None,
+    shown: _Shown | None = None,
 ) -> Iterator[tuple[int, list[str]]]:
     """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다). 수식 오류
-    칸은 빈칸으로 읽고 `errors` 에 모은다."""
+    칸은 빈칸으로 읽고 `errors` 에, 숫자 셀의 표시 형식(% · 끝 쉼표)은 `shown` 에 모은다."""
     errors = errors if errors is not None else {}
+    shown = shown if shown is not None else _Shown()
     started = False
     with archive.open(member) as stream:
         for _event, node in ElementTree.iterparse(stream):
@@ -579,6 +630,11 @@ def _sheet_rows(
                             text = raw
                     else:
                         text = _number(raw)
+                        shown.numbers[index] += 1
+                        if style.percent:
+                            shown.percent[index] += 1
+                        if style.divisor > 1:
+                            shown.divisors[index][style.divisor] += 1
                 else:
                     text = ""
                 cells[index] = text
@@ -602,15 +658,17 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         shared = _shared(archive)
         styles = _styles(archive)
         errors: Errors = {}
+        shown = _Shown()
         try:
             header, rows, blank = _records(
                 f"{path.name} 「{name}」",
-                _sheet_rows(archive, member, shared, styles, base, errors),
+                _sheet_rows(archive, member, shared, styles, base, errors, shown),
             )
         except (KeyError, ElementTree.ParseError) as failure:
             raise Stop(
                 f"{path.name}: 시트 「{name}」 를 읽을 수 없습니다 ({failure})"
             ) from failure
+    percent, divisors = shown.columns(header)
     return Table(
         name=path.name,
         encoding="xlsx",
@@ -620,6 +678,8 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         sha256=hashlib.sha256(raw).hexdigest(),
         sheet=name,
         formula_errors=formula_errors_of(header, rows, errors),
+        percent=percent,
+        format_divisors=divisors,
     )
 
 

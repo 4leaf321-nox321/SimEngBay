@@ -572,3 +572,90 @@ def test_CSV_에_남은_엑셀_오류_글도_빈칸으로_읽고_알린다(tmp_p
             "비고": {"count": 1, "rows": [11]},
         },
     }
+
+
+# --------------------------------------------------------------------------
+# K2 일부 — % · 끝 쉼표 서식(셀 값과 보이는 값이 다르다)
+# --------------------------------------------------------------------------
+
+
+def _sales(path: Path) -> Path:
+    """품질 · 재무 표 — 「불량률(%)」 은 % 서식(셀 0.011 → 1.1%), 「매출(천원)」 · 「매출2」 는
+    `#,##0,"천원"`(셀 1234567 → 1,235천원), 「원가」 는 단위 없이 `#,##0,`, 「중량(kg)」 은
+    셀 값 그대로 보이는 `0.0" kg"`."""
+    rows: list[list[Cell]] = [
+        ["품번", "부품명", "불량률(%)", "매출(천원)", "매출2", "원가", "중량(kg)"]
+    ]
+    for n in range(1, 25):
+        rows.append(
+            [
+                f"P-{n:03d}",
+                f"부품 {n}호",
+                (f"{0.01 + n / 1000:.3f}", 2),
+                (str(1234567 * n), 4),
+                (str(2345678 + n), 4),
+                (str(987654 + n), 5),
+                (f"{1 + n / 10:.1f}", 1),
+            ]
+        )
+    return _book(path, rows)
+
+
+@pytest.mark.parametrize(
+    ("code", "percent", "divisor"),
+    [
+        ('#,##0,"천원"', False, 1000),
+        ('#,##0,,"백만원"', False, 1_000_000),
+        ('#,##0,"천원";[빨강]-#,##0,"천원"', False, 1000),
+        ("0.0,", False, 1000),
+        ("[$-412]#,##0,", False, 1000),
+        ('#,##0,"(단위:1000원)"', False, 1000),
+        ("#,##0", False, 1),
+        ("#,##0.00_);(#,##0.00)", False, 1),
+        ('0.0" kg"', False, 1),
+        ("0%", True, 1),
+        ('0.0"%"', False, 1),
+    ],
+)
+def test_표시_형식의_퍼센트와_끝_쉼표를_읽는다(code: str, percent: bool, divisor: int) -> None:
+    # 예전에는 날짜 · 시각만 보아 % 와 끝 쉼표(1000 으로 나눠 보임)를 몰랐다.
+    style = sp_table._style_of(code)
+    assert (style.percent, style.divisor) == (percent, divisor)
+
+
+def test_엑셀의_퍼센트와_끝_쉼표_서식_열을_센다(tmp_path: Path) -> None:
+    table = sp_table.read_table(_sales(tmp_path / "실적.xlsx"))
+    assert table.rows[0][1]["매출(천원)"] == "1234567", "셀에 저장된 값 그대로 읽는다"
+    assert table.rows[0][1]["불량률(%)"] == "0.011"
+    assert table.percent == ["불량률(%)"]
+    assert table.format_divisors == {"매출(천원)": 1000, "매출2": 1000, "원가": 1000}
+
+
+def test_정의_초안은_퍼센트와_끝_쉼표_서식_칸을_사람에게_묻는다(tmp_path: Path) -> None:
+    """이 판은 배율(`number.scale`, SP ADR 0117)이 없어 단위 · 종류는 그대로 두고 근거에
+    까닭을 적는다(SP ADR 0123 K2 일부) — 예전에는 아무 말 없이 머리글 단위를 붙여 1.1% 가
+    0.011% 로, 1,235천원이 1,234,567천원으로 들어갈 초안이 나왔다."""
+    found = _props(_sales(tmp_path / "실적.xlsx"), enum_limit=3, show_values=True)
+    props = found["_props"]
+    defect, sales, sales2, cost, weight = (
+        props["불량률(%)"],
+        props["매출(천원)"],
+        props["매출2"],
+        props["원가"],
+        props["중량(kg)"],
+    )
+    assert defect["data_type"] == "number" and defect["unit"] == "%"
+    assert "엑셀 표시 형식이 %" in defect["_why"] and "사람에게 묻는다" in defect["_why"]
+    assert sales["unit"] == "천원" and "1,000 으로 나눠 보인다" in sales["_why"]
+    assert "사람에게 묻는다" in sales["_why"]
+    assert "unit" not in sales2 and "1,000 으로 나눠 보인다" in sales2["_why"]
+    assert "unit" not in cost and "사람에게 묻는다" in cost["_why"]
+    # 셀 값 그대로 보이는 서식은 묻지 않는다.
+    assert weight["unit"] == "kg" and "사람에게" not in weight["_why"]
+    assert not any("_number" in one for one in props.values()), "배율은 이 판에 없다"
+
+
+def test_값에_단위가_붙은_열은_서식을_묻지_않는다() -> None:
+    values = [f"{n}%" for n in range(1, 25)]
+    one = sp_profile._guess("불량률", values, show_values=False, enum_limit=3, percent=True)
+    assert one["data_type"] == "number" and "사람에게" not in one["_why"]

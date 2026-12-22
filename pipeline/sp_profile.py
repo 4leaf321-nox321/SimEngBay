@@ -416,15 +416,47 @@ def _clocks(values: list[str]) -> int:
     return sum(1 for one in values if one and sp_table.clock_of(one))
 
 
+def _shown_note(percent: bool, divisor: int) -> str:
+    """엑셀 표시 형식이 셀 값을 바꿔 보이는 숫자 칸의 근거 — **사람에게 묻는다.**
+
+    % 서식은 셀 값의 100배를, 끝 쉼표 서식(`#,##0,"천원"`)은 셀 값을 1000 으로 나눈 것을
+    보인다. 머리글의 단위는 보이는 값의 단위인데 옮기기는 셀 값을 넣는다 — 안 알리던 때는
+    1.5% 로 보이는 불량률이 0.015%, 1,235천원으로 보이는 매출이 1,234,567천원으로 들어갔다.
+    SP 는 대응의 배율(`number.scale`, SP ADR 0117)로 보이는 값을 넣지만 이 판에는 배율이
+    없어 단위 · 종류는 그대로 두고 까닭만 적는다(SP ADR 0123 K2 일부)."""
+    if percent:
+        return (
+            " · 엑셀 표시 형식이 % — 셀 값은 비율(0.015 가 「1.5%」 로 보인다)이고 옮기기는 셀"
+            " 값을 넣는다. 이 키트는 배율을 곱하지 않아 % 단위로 확정하면 100배 작게 들어간다"
+            " — 단위를 비워 비율로 둘지, 원천을 % 숫자로 고쳐 받을지 사람에게 묻는다"
+        )
+    return (
+        f" · 엑셀 표시 형식이 셀 값을 {divisor:,} 으로 나눠 보인다(서식 끝 쉼표) — 셀에는"
+        f" 보이는 값의 {divisor:,}배가 있고 옮기기는 셀 값을 넣는다. 이 키트는 배율을 곱하지"
+        f" 않아 보이는 단위(천원 …)로 확정하면 {divisor:,}배 크게 들어간다 — 단위를 셀 값의"
+        " 단위(천원이면 원)로 둘지, 원천을 고쳐 받을지 사람에게 묻는다"
+    )
+
+
 def _guess(
     name: str,
     values: list[str],
     *,
     show_values: bool,
     enum_limit: int,
+    percent: bool = False,
+    format_divisor: int = 1,
 ) -> dict[str, Any]:
-    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다."""
-    return _guess_and_clock(name, values, show_values=show_values, enum_limit=enum_limit)[0]
+    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다. `percent` · `format_divisor` 는 엑셀
+    표시 형식(셀에는 숫자만 있다 — % · 끝 쉼표는 형식에만)."""
+    return _guess_and_clock(
+        name,
+        values,
+        show_values=show_values,
+        enum_limit=enum_limit,
+        percent=percent,
+        format_divisor=format_divisor,
+    )[0]
 
 
 def _guess_and_clock(
@@ -433,6 +465,8 @@ def _guess_and_clock(
     *,
     show_values: bool,
     enum_limit: int,
+    percent: bool = False,
+    format_divisor: int = 1,
 ) -> tuple[dict[str, Any], bool]:
     """`_guess` 의 칸과, 그 열이 **시각만 적힌 글 열**(「09:30」 — 엑셀 시각 서식)인가. 정의
     초안이 이름 칸 후보를 거를 때 값을 다시 훑지 않고 이것을 쓴다."""
@@ -482,6 +516,9 @@ def _guess_and_clock(
                 why += f" · 값에 붙은 단위 {common}"
         elif unit:
             why += f" · 머리글의 단위 ({unit})"
+        if not units and (percent or format_divisor > 1):
+            # 엑셀이 셀 값을 바꿔 보이는 칸 — 값에 단위가 붙은 열은 글로 적힌 그대로라 아니다.
+            why += _shown_note(percent, format_divisor)
         out["data_type"] = "number"
         if unit:
             out["unit"] = unit
@@ -537,7 +574,12 @@ def draft(
         거르기와 칸 초안이 같은 것을 쓴다(따로 훑으면 큰 표의 초안이 두 배 걸린다)."""
         if name not in guesses:
             guesses[name] = _guess_and_clock(
-                name, values[name], show_values=show_values, enum_limit=enum_limit
+                name,
+                values[name],
+                show_values=show_values,
+                enum_limit=enum_limit,
+                percent=name in table.percent,
+                format_divisor=table.format_divisors.get(name, 1),
             )
         return guesses[name]
 

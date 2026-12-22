@@ -836,7 +836,7 @@ export function NewSimulationDialog({ open, onClose, onCreated, onImported }: Pr
                     <p className="text-xs text-amber-700 dark:text-amber-400">
                       걸 수 없는(막음) CAD 조건이 있어 이대로는 실행하지 않습니다 — 모델링이 그 자리에서
                       멈춥니다. CompCore 에서 고쳐 다시 내보내거나, 아래 「CAD 가 보낸 조건 사용」 을 끄고
-                      고정할 면을 고르세요{many ? '. 이 점만 빼려면 왼쪽에서 체크를 풉니다' : ''}.
+                      고정할 면을 선택하세요{many ? '. 이 점만 빼려면 왼쪽에서 체크를 풉니다' : ''}.
                     </p>
                   )}
                 </div>

@@ -58,6 +58,6 @@ describe('CopyMailAddresses', () => {
   it('고른 계정이 없으면 단추를 막고 고르라고 한다', () => {
     render(<CopyMailAddresses ids={[]} />)
     expect(screen.getByRole('button', { name: '메일 주소 복사' })).toBeDisabled()
-    expect(screen.getByText('표에서 계정을 고르세요')).toBeInTheDocument()
+    expect(screen.getByText('표에서 계정을 선택하세요')).toBeInTheDocument()
   })
 })

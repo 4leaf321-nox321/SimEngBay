@@ -38,7 +38,7 @@ export function CopyMailAddresses({ ids }: { ids: string[] }) {
           메일 주소 복사{mail.count > 0 && ` (${mail.count}명)`}
         </Button>
         {ids.length === 0 && (
-          <span className="text-muted-foreground text-xs">표에서 계정을 고르세요</span>
+          <span className="text-muted-foreground text-xs">표에서 계정을 선택하세요</span>
         )}
         {shown?.ok && (
           <span className="text-muted-foreground text-xs">

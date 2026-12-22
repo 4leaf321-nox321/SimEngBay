@@ -380,9 +380,7 @@ LABEL_HINTS = ("이름", "명", "제목", "name", "title", "label")
 UNIT_IN_HEADER = re.compile(r"^(.*?)\s*[\(\[]\s*([^\)\]]{1,10})\s*[\)\]]\s*$")
 #: 숫자(지수 `1.11E-05` 도 — 플랫폼 `conversion._NUMBER` 처럼) + 붙은 단위. 지수를 모르던 때는
 #: 엑셀이 CSV 로 저장한 아주 작은 수(열팽창계수 · ppm)의 열이 글 칸이 되었다(SP ADR 0123 K10).
-NUMBER = re.compile(
-    r"^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([A-Za-z%°℃㎏㎜㎝㎞]+)?$"
-)
+NUMBER = re.compile(r"^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([A-Za-z%°℃㎏㎜㎝㎞]+)?$")
 BOOL_VALUES = frozenset({"y", "n", "yes", "no", "true", "false", "예", "아니오", "o", "x"})
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 #: 숫자로 볼 몫 · 날짜로 볼 몫 · 주소로 볼 몫.

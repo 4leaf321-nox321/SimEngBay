@@ -605,7 +605,6 @@ def test_허브의_기간_선과_고정된_계보_선도_받아_넣는다(
     assert ok is True, summary
 
 
-
 def test_백필_칸을_실행_폴더에서_켠다(
     client: TestClient, admin: Signed, platform: None, tmp_path: Path
 ) -> None:

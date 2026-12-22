@@ -427,11 +427,26 @@ def _guess(
         return out
     count = len(filled)
     dates = sum(1 for one in filled if sp_table._as_date(one))
+    # 날짜와 시각(`2026-03-02 09:05:00` — 엑셀 리더가 날짜와 시각 셀을 이렇게 쓴다). 날짜
+    # 판정은 시각이 붙은 값을 날짜로 세지 않으므로 따로 센다 — 안 세던 때는 측정일시 열이 글
+    # 칸, 이름 열이 없으면 이름 칸이 되었다(SP ADR 0123 K11, 플랫폼 표 추론은 datetime).
+    moments = sum(1 for one in filled if sp_table.moment_of(one) is not None)
     numbers = [one for one in (_number(v) for v in filled) if one]
     distinct = sorted(set(filled))
     if dates >= DATE_DRAFT_SHARE * count:
         out["data_type"] = "date"
         out["_why"] = f"값 {count}개 중 {dates}개가 날짜"
+        if moments:
+            out["_why"] += (
+                f" · 시각이 붙은 값 {moments}개는 날짜 칸이 받지 않는다 — 시각이 뜻이 있으면 "
+                "datetime 으로 바꾼다"
+            )
+    elif moments and dates + moments >= DATE_DRAFT_SHARE * count:
+        # 엑셀 리더는 0시 셀을 날짜만으로 쓴다 — 날짜만 + 날짜와 시각을 함께 센다.
+        out["data_type"] = "datetime"
+        out["_why"] = f"값 {count}개 중 {moments}개가 날짜와 시각" + (
+            f" · 날짜만 적힌 {dates}개는 그날 0시로 본다" if dates else ""
+        )
     elif sum(one.startswith(("http://", "https://")) for one in filled) >= 0.9 * count:
         out["data_type"] = "url"
         out["_why"] = "값이 주소(http)"
@@ -498,10 +513,10 @@ def draft(
             )
         return guesses[name]
 
-    # 이름은 짧은 글이다 — 숫자 · 날짜 · 주소 · 긴 글 열은 종류가 많아도 고르지 않는다.
-    # 고르던 때는 이름 열이 없는 표에서 「열팽창계수」 · 「중량」 이 이름 칸이 되어 그 칸을
-    # 잃었다(SP ADR 0123 K10). 긴 글은 객체 이름의 한도(200자)를 넘기 쉽다. 후보가 없으면
-    # 이름 칸을 정하지 않는다.
+    # 이름은 짧은 글이다 — 숫자 · 날짜 · 날짜와 시각 · 주소 · 긴 글 열은 종류가 많아도 고르지
+    # 않는다. 고르던 때는 이름 열이 없는 표에서 「열팽창계수」 · 「중량」 · 「측정일시」 가
+    # 이름 칸이 되어 그 칸을 잃었다(객체 이름이 「2026-03-02 09:05:00」, SP ADR 0123 K10 ·
+    # K11). 긴 글은 객체 이름의 한도(200자)를 넘기 쉽다. 후보가 없으면 이름 칸을 정하지 않는다.
     candidates = [
         one
         for one in header

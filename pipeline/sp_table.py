@@ -887,6 +887,88 @@ def _as_date(text: str) -> str | None:
         return None
 
 
+#: 플랫폼이 **날짜만**으로 읽는 표기(`ontology/conversion._date_of`) — 「2026-03-02」 ·
+#: 「2026.3.2」 · 「2026. 3. 2.」 · 「2026년 3월 2일」 · 「20260302」, 연월(「2026-03」 ·
+#: 「202603」 · 「2026년 3월」 — 그달 1일). 키트의 날짜 판정(`_as_date`)보다 넓다 — 날짜만
+#: 적힌 값과 날짜와 시각을 가르고(`moment_of`), 관계의 유효 기간을 플랫폼처럼 읽는 데
+#: (`sp_pipeline._period_day`)만 쓴다.
+_DAY_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\2\s*(\d{1,2})\.?$")
+_DAY_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일$")
+_DAY_COMPACT = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+_MONTH_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\.?$")
+_MONTH_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월$")
+_MONTH_COMPACT = re.compile(r"^(\d{4})(\d{2})$")
+#: 여섯 자리를 연월로 읽을 해 — 연월일 여섯 자리(`240305`)를 2403년으로 읽지 않게(플랫폼과
+#: 같다).
+_MONTH_YEARS = range(1900, 2200)
+
+
+def platform_day(text: str) -> date | None:
+    """플랫폼이 날짜만으로 읽는 값 → 그날(연월은 1일). 날짜 표기가 아니거나 없는 날이면
+    None."""
+    value = text.strip()
+    for pattern, groups in (
+        (_DAY_SEP, (1, 3, 4)),
+        (_DAY_KO, (1, 2, 3)),
+        (_DAY_COMPACT, (1, 2, 3)),
+        (_MONTH_SEP, (1, 3, 0)),
+        (_MONTH_KO, (1, 2, 0)),
+        (_MONTH_COMPACT, (1, 2, 0)),
+    ):
+        found = pattern.match(value)
+        if found is None:
+            continue
+        year, month = int(found.group(groups[0])), int(found.group(groups[1]))
+        if pattern is _MONTH_COMPACT and year not in _MONTH_YEARS:
+            return None
+        try:
+            return date(year, month, int(found.group(groups[2])) if groups[2] else 1)
+        except ValueError:
+            return None
+    return None
+
+
+#: 날짜 뒤의 시각 — 플랫폼 `conversion._TIME` 과 같은 꼴(초 · 초 아래는 있어도 된다).
+_MOMENT_TIME = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$")
+
+
+def moment_of(text: str) -> datetime | None:
+    """날짜와 시각이 함께 적힌 값 → 그 시각. 날짜만 적힌 값과 시각으로 못 읽는 값은 None.
+
+    플랫폼이 날짜와 시각으로 읽는 모양과 같다 — ISO(`2026-03-02 09:05:00` ·
+    `2026-03-02T09:05`, 플랫폼 표 추론과 같은 `datetime.fromisoformat`)와 「2024.3.5 13:05」
+    처럼 날짜 표기 + 빈칸 + 시각(`conversion._moment_of`). 엑셀 리더가 날짜와 시각 셀을
+    `YYYY-MM-DD HH:MM:SS` 로 쓴다.
+
+    날짜만 적힌 값을 가르는 것은 쌍점이 아니라 날짜 표기(`platform_day`)다 — 플랫폼 표 추론도
+    날짜 표기를 먼저 보고 그다음 `fromisoformat` 을 본다. 그래서 쌍점 없는 ISO 날짜시각
+    (`20260302T090500` · `2026-03-01T00`)도 시각이다(SP ADR 0123 N11)."""
+    value = text.strip()
+    # 날짜와 시각은 늘 네 자리 해로 시작하고 숫자만으로는 안 된다(`fromisoformat` 도 숫자만이면
+    # 거절한다) — 숫자 · 글 열의 값마다 아래를 돌지 않게 먼저 거른다(큰 표의 초안).
+    if not value[:4].isdigit() or value.isdigit() or platform_day(value) is not None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        pass
+    head, _sep, tail = value.partition(" ")
+    day, clock = platform_day(head), _MOMENT_TIME.match(tail.strip())
+    if day is None or clock is None:
+        return None
+    try:
+        return datetime(
+            day.year,
+            day.month,
+            day.day,
+            int(clock.group(1)),
+            int(clock.group(2)),
+            int(clock.group(3) or 0),
+        )
+    except ValueError:  # 없는 시각(25:00)
+        return None
+
+
 # --------------------------------------------------------------------------
 # 모으기 — 같은 식별자는 한 객체로, 값이 갈리면 미해결로
 # --------------------------------------------------------------------------
@@ -1409,7 +1491,9 @@ def brief(report: str) -> str:
 # --------------------------------------------------------------------------
 
 #: 조사가 값을 세어 정한 종류 — 정의가 다르면 알린다. 글 · 긴 글 · 고를 값은 사람이 정한다.
-COUNTED_KINDS = frozenset({"number", "date", "bool", "url", "object_ref"})
+#: 날짜와 시각(측정일시)을 글 · 날짜로 적으면 기간 조건 · 축에 못 쓰거나 시각이 붙은 행이
+#: 막힌다(SP ADR 0123 K11).
+COUNTED_KINDS = frozenset({"number", "date", "datetime", "bool", "url", "object_ref"})
 KIND_WORDS = {
     "text": "글",
     "text_long": "긴 글",

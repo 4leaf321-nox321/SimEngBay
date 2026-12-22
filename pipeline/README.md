@@ -211,7 +211,7 @@ python sp_setup.py --platform simengbay --server http://<새 주소>/simengbay -
 | --- | --- |
 | `pipeline_guide` | 절차 · 형식의 정본(이 폴더의 AGENTS.md, 모델링 규약) |
 | `work_list` · `work_init` · `work_status` | 작업 폴더 — **어디까지 했고 다음이 무엇인지** |
-| `source_profile` · `source_head` | 원천 표 조사(계산) · 앞부분 보기 — 정의 초안(`01-조사/<이름>.draft.json`: 식별자 · 숫자와 단위 · 날짜 · 고를 값 · 잇는 표 후보, 칸마다 근거)도 낸다 |
+| `source_profile` · `source_head` | 원천 표 조사(계산) · 앞부분 보기 — 정의 초안(`01-조사/<이름>.draft.json`: 식별자 · 숫자와 단위 · 날짜 · 날짜와 시각 · 고를 값 · 잇는 표 후보, 칸마다 근거 — 이름 칸은 짧은 글 열에서만)도 낸다 |
 | `docx_extract` | Word 원천 → `docs/<이름>/` 에 그림 자리가 든 초안 · 그림 파일(위 「Word 를 문서 속성으로」) |
 | `document_push` · `document_apply` · `document_check` | 초안 · 그림을 파일 그대로 올려 계획 → 사람이 「좋다」 하면 적용 + 대조 · sha256 대조만(ADR 0099) |
 | `work_read` · `work_write` | 정의 · 판단표 · 대응 · 실행 폴더 행 파일(쓸 수 있는 자리가 정해져 있다) |

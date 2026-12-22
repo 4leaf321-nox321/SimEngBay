@@ -41,23 +41,27 @@ vi.mock('@/shared/auth/AuthContext', () => ({ useAuth: () => auth }))
 const charts = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   series: [] as { key: string; label?: string }[],
+  kind: '' as string,
 }))
 vi.mock('@/shared/charts', () => ({
   colorFor: () => '#2563eb',
   LazyPlot: ({ title }: { title?: string }) => <div data-testid="plot">{title}</div>,
   Chart: ({
+    kind,
     data,
     x,
     series,
     onPick,
     title,
   }: {
+    kind: string
     data: Record<string, unknown>[]
     x: string
     series: { key: string; label?: string }[]
     onPick?: (row: Record<string, unknown>) => void
     title?: string
   }) => {
+    charts.kind = kind
     charts.rows = data
     charts.series = series
     return (
@@ -142,7 +146,8 @@ describe('통계', () => {
         splitBy: null,
         metric: 'count',
         metricField: null,
-        order: 'desc',
+        // 차례를 고르지 않았으면 비워 보낸다 — 서버가 정한다(날짜 축은 시간순, ADR 0113).
+        order: '',
         grain: null,
       },
     )
@@ -370,6 +375,53 @@ describe('세부 기준', () => {
     await userEvent.click(screen.getByRole('button', { name: '히트맵' }))
     expect(onSettings).toHaveBeenCalledWith(expect.objectContaining({ chart: 'heatmap' }))
   })
+
+  it('세부 기준 값이 여덟을 넘어 서버가 히트맵을 권하면, 모양을 안 골랐을 때 히트맵으로 그리고 그 모양을 알린다', async () => {
+    // 증상 12종을 쌓은 막대로 그리면 여덟 색을 돌려 써 같은 색이 반드시 생긴다(2026-12-19 점검 M2).
+    const symptoms = Array.from({ length: 12 }, (_, i) => `증상 ${i + 1}`)
+    objectApi.summary.mockResolvedValue({
+      ...BASE,
+      split_field: 'properties.symptom',
+      split_label: '증상',
+      splits: symptoms,
+      split_total: 12,
+      chart_hint: 'heatmap',
+      buckets: BASE.buckets.map((one) => ({
+        ...one,
+        parts: symptoms.map((label) => ({ key: label, label, count: 1, value: null })),
+      })),
+    })
+    const { SummaryPanel, DEFAULT_SUMMARY } = await import('@/modules/objects/SummaryPanel')
+    const onShape = vi.fn()
+    render(
+      <MemoryRouter>
+        <SummaryPanel
+          typeSlug="part"
+          query={{}}
+          settings={{
+            ...DEFAULT_SUMMARY,
+            groupBy: 'properties.grade',
+            splitBy: 'properties.symptom',
+          }}
+          onSettings={vi.fn()}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+          onShape={onShape}
+        />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('plot')).toHaveTextContent('등급 × 증상')
+    expect(screen.getByRole('button', { name: '히트맵' })).toHaveAttribute('aria-pressed', 'true')
+    // 「뷰로 저장」 · 「홈 게시」 가 보던 그대로(히트맵) 담는다.
+    expect(onShape).toHaveBeenLastCalledWith({ chart: 'heatmap', order: 'desc' })
+  })
+
+  it('수 하나(count)는 이 패널에 없는 모양이라 막대로 그린다', async () => {
+    charts.kind = ''
+    await panel({ ...BASE, chart_hint: 'count', total: 2, buckets: [BASE.buckets[0]] })
+    expect(charts.kind).toBe('bar')
+    expect(screen.queryByTestId('plot')).not.toBeInTheDocument()
+  })
 })
 
 describe('개별 순위', () => {
@@ -400,7 +452,7 @@ describe('개별 순위', () => {
           splitBy: null,
           metric: 'count',
           metricField: null,
-          order: 'desc',
+          order: '',
           grain: null,
         },
         'xlsx',
@@ -496,9 +548,50 @@ describe('기간 단위', () => {
       { gte: '2026-01-01', lt: '2026-02-01' },
       null,
     )
-    // 차례 단추는 큰 값부터 → 작은 값부터 → 시간순으로 돈다 — 날짜가 아닌 기준에는 없는 자리다.
+    // 차례를 안 골랐으면 서버가 정한 시간순이 서 있다. 단추는 큰 값부터 → 작은 값부터 → 시간순으로
+    // 돈다 — 날짜가 아닌 기준에는 없는 자리다.
+    expect(screen.getByRole('button', { name: '순서 변경' })).toHaveTextContent('시간순')
     await userEvent.click(screen.getByRole('button', { name: '순서 변경' }))
-    expect(onSettings).toHaveBeenLastCalledWith(expect.objectContaining({ order: 'asc' }))
+    expect(onSettings).toHaveBeenLastCalledWith(expect.objectContaining({ order: 'desc' }))
+  })
+
+  it('그림 모양을 안 골랐으면 서버의 규칙대로 — 날짜 축은 꺾은선, 접힌 것은 이전 기간', async () => {
+    await panel(
+      { ...DATED, recent: true, offset: 0, chart_hint: 'line', other_groups: 6, other_count: 9 },
+      { groupBy: 'properties.made' },
+    )
+    expect(charts.kind).toBe('line')
+    expect(screen.getByRole('button', { name: '꺾은선형' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('그 밖에(이전 기간)')).toBeInTheDocument()
+    expect(screen.getByText(/기간 조건을 걸면 보입니다/)).toBeInTheDocument()
+  })
+
+  it('그럴듯한 해 뒤(9999-12-31 같은 값)는 막대 대신 「그 뒤」 로 따로 센다', async () => {
+    await panel(
+      {
+        ...DATED,
+        total: 5,
+        recent: true,
+        offset: 0,
+        later_groups: 1,
+        later_count: 2,
+        later_from: '2100-01-01',
+      },
+      { groupBy: 'properties.made' },
+    )
+    expect(screen.getByText('그 뒤(2100년부터)')).toBeInTheDocument()
+    // 아무 기간 조건이 아니라 그 뒤만 남기는 조건이어야 막대로 선다 — 그 조건을 말한다.
+    expect(
+      screen.getByText(
+        /1개 2건은 따로 셉니다 — 2100-01-01 이후만 남기는 기간 조건을 추가하면 막대로 표시됩니다/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('그 밖에(이전 기간)')).toBeNull()
+  })
+
+  it('고른 그림 모양이 규칙보다 앞선다', async () => {
+    await panel({ ...DATED, chart_hint: 'line' }, { groupBy: 'properties.made', chart: 'area' })
+    expect(charts.kind).toBe('area')
   })
 
   it('날짜가 아닌 기준에는 기간 단위 고르개가 없다', async () => {

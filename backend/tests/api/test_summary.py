@@ -6,11 +6,18 @@
 
 from __future__ import annotations
 
+import time
+import uuid
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.modules.objects import summary as summary_service
+from app.shared import audit, readguard
 from tests.api.conftest import Signed
 from tests.api.test_ontology import _make_object, _make_property, _make_type
 
@@ -683,8 +690,21 @@ def test_기간_단위마다_키와_이름이_다르다(client: TestClient, admi
     assert week["buckets"][0]["key"] == "2026-01-05"
     assert week["buckets"][0]["label"] == "2026-W02"
     assert week["buckets"][0]["range"] == {"gte": "2026-01-05", "lt": "2026-01-12"}
+    # 주 사이의 빈 주도 0 칸으로 선다(ADR 0113) — 꺾은선이 빈 주를 건너뛰어 잇지 않게.
+    assert [one["label"] for one in week["buckets"]][:4] == [
+        "2026-W02",
+        "2026-W03",
+        "2026-W04",
+        "2026-W05",
+    ]
+    assert [one["count"] for one in week["buckets"]][:4] == [1, 0, 1, 0]
     day = _summary(client, admin, kind, group_by="properties.made", grain="day", order="key")
-    assert day["buckets"][0]["label"] == "2026-01-05"
+    # 날은 65일에 걸쳐 있다 — **최근 30일**(2/9 ~ 3/10)이 남고 앞의 세 날은 「그 밖에」 로.
+    assert day["recent"] is True
+    assert day["buckets"][0]["label"] == "2026-02-09"
+    assert day["buckets"][29]["label"] == "2026-03-10"
+    assert day["buckets"][30]["key"] is None
+    assert (day["other_groups"], day["other_count"], day["next_offset"]) == (3, 3, 30)
 
 
 def test_날짜를_월로_묶고_날짜_아닌_칸으로_나눈다(
@@ -812,6 +832,115 @@ def test_문턱을_넘은_막대만_쪽으로_넘겨_받는다(client: TestClien
     assert too_many.status_code == 422
 
 
+# --- 날짜 축의 시간순은 최근부터(ADR 0113) ------------------------------------------
+#
+# 오래된 것부터 30기간을 남기면 36개월 자료의 「월별 추이」 가 2년 반 전에서 끝나고 최근
+# 여섯 달이 「그 밖에」 로 접힌다 — 수는 맞는데 그림이 틀리다. 최근 30기간을 남기고 그 안의
+# 빈 달은 0 칸.
+
+
+def _monthly(client: TestClient, admin: Signed) -> str:
+    """2024-01 ~ 2026-12 의 36개월 — 달마다 한 건, 2026-06 만 비었다. 마지막 달은 두 건."""
+    kind = _make_type(client, admin, label="월별 사건")
+    _make_property(client, admin, kind, key="made", label="만든 날", data_type="date")
+    _make_property(client, admin, kind, key="cost", label="비용", data_type="number")
+    for year in (2024, 2025, 2026):
+        for month in range(1, 13):
+            if (year, month) == (2026, 6):
+                continue
+            _make_object(
+                client,
+                admin,
+                kind,
+                label=f"사건{year}{month:02d}",
+                properties={"made": f"{year}-{month:02d}-15", "cost": 10},
+            )
+    _make_object(
+        client, admin, kind, label="사건202612b", properties={"made": "2026-12-01", "cost": 5}
+    )
+    return kind
+
+
+def test_날짜_축_시간순은_최근_30기간을_남기고_빈_달은_0_칸이다(
+    client: TestClient, admin: Signed
+) -> None:
+    kind = _monthly(client, admin)
+    # 차례를 안 주면 날짜 축은 시간순이다 — 건수 순으로 선 날짜 막대는 「추이」 에 답하지
+    # 않는다.
+    found = _summary(client, admin, kind, group_by="properties.made", grain="month")
+    assert (found["order"], found["recent"], found["chart_hint"]) == ("key", True, "line")
+    keys = [one["key"] for one in found["buckets"]]
+    assert len(keys) == 30
+    assert keys[0] == "2024-07-01" and keys[-1] == "2026-12-01"
+    assert keys == sorted(keys)
+    june = next(one for one in found["buckets"] if one["key"] == "2026-06-01")
+    assert (june["count"], june["value"], june["label"]) == (0, None, "2026-06")
+    assert june["range"] == {"gte": "2026-06-01", "lt": "2026-07-01"}
+    assert found["buckets"][-1]["count"] == 2
+    # 앞의 여섯 달(2024-01 ~ 06)이 접혔다 — 수는 그대로 맞는다.
+    assert (found["other_groups"], found["other_count"]) == (6, 6)
+    shown = sum(one["count"] for one in found["buckets"])
+    assert shown + found["other_count"] == found["total"]
+    assert found["groups"] == 35 and found["next_offset"] == 30
+
+    # 다음 쪽은 기간 수로 — 남은 여섯 달. 앞에 0 칸을 채우지 않는다.
+    older = _summary(client, admin, kind, group_by="properties.made", grain="month", offset=30)
+    assert [one["key"] for one in older["buckets"]] == [
+        f"2024-{month:02d}-01" for month in range(1, 7)
+    ]
+    assert older["next_offset"] is None
+
+    # 합계는 빈 달을 비운다(0 이 아니다 — 「비용 0」 과 「기록 없음」 은 다르다).
+    cost = _summary(
+        client,
+        admin,
+        kind,
+        group_by="properties.made",
+        grain="month",
+        metric="sum",
+        metric_field="properties.cost",
+    )
+    june_cost = next(one for one in cost["buckets"] if one["key"] == "2026-06-01")
+    assert (june_cost["count"], june_cost["value"]) == (0, None)
+    assert cost["buckets"][-1]["value"] == 15.0
+
+    # 문턱이 있으면 빈 달은 못 채운다 — 문턱을 넘은 달만, 최근부터 막대 수로.
+    busy = _summary(
+        client, admin, kind, group_by="properties.made", grain="month", min_value=1
+    )
+    busy_keys = [one["key"] for one in busy["buckets"]]
+    assert len(busy_keys) == 30 and "2026-06-01" not in busy_keys
+    assert busy_keys == sorted(busy_keys) and busy_keys[-1] == "2026-12-01"
+    assert busy["next_offset"] == 30
+
+    # 값 순을 고르면 그대로 — 최근부터 자르는 것은 시간순만.
+    by_count = _summary(
+        client, admin, kind, group_by="properties.made", grain="month", order="desc"
+    )
+    assert by_count["recent"] is False and by_count["buckets"][0]["key"] == "2026-12-01"
+    assert by_count["chart_hint"] == "line"
+
+
+def test_날짜_축_시간순의_파일은_접힌_줄을_이전_기간이라고_적는다(
+    client: TestClient, admin: Signed
+) -> None:
+    import csv
+    import io
+
+    kind = _monthly(client, admin)
+    got = client.get(
+        f"/api/objects/{kind}/summary/export",
+        params={"group_by": "properties.made", "grain": "month", "format": "csv"},
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    rows = list(csv.reader(io.StringIO(got.content.decode("utf-8-sig"))))
+    assert rows[1][0] == "2024-07" and rows[30][0] == "2026-12"
+    assert ["2026-06", "0"] in rows
+    assert rows[-2] == ["그 밖에(이전 기간) 6개", "6"]
+    assert rows[-1] == ["전체", "36"]
+
+
 def _endless(client: TestClient, admin: Signed) -> str:
     """2026-01 ~ 2026-05 의 다섯 달(달마다 한 건)과 「종료 없음」 9999-12-31 두 건."""
     kind = _make_type(client, admin, label="계약")
@@ -831,50 +960,103 @@ def _endless(client: TestClient, admin: Signed) -> str:
     return kind
 
 
-def test_종료_없음_9999년_하나로_날짜_축_통계가_멈추지_않고_그_막대는_끝이_열린_범위다(
+def test_종료_없음_9999년_하나로_날짜_축_통계가_멈추지_않고_그_뒤로_따로_센다(
     client: TestClient, admin: Signed
 ) -> None:
-    """2026-12-19 점검 F1 — 9999-12-31 하나로 단위와 상관없이 500 이었다(9999년의 마지막
-    기간의 다음 기간을 만들다 넘쳤다). 그 막대는 `lt` 없이 `gte` 하나로 거른다."""
+    """2026-12-19 점검 F1 — 9999-12-31 하나로 단위와 상관없이 500 이었다. 넘침만 막으면 창이
+    9999년에 붙어 앞 29기간이 0 칸이 되고 실제 자료는 「그 밖에(이전 기간)」 로 접혔다."""
     kind = _endless(client, admin)
     for grain in ("day", "week", "month", "quarter", "year"):
         found = _summary(client, admin, kind, group_by="properties.ends", grain=grain)
-        buckets = {one["key"]: one for one in found["buckets"]}
-        last = max(key for key in buckets if key)
-        assert last.startswith("9999-"), (grain, sorted(buckets))
-        assert buckets[last]["count"] == 2, grain
-        assert buckets[last]["range"] == {"gte": last, "lt": None}, grain
-        assert found["total"] == 7, grain
+        assert found["recent"] is True, grain
+        keys = [one["key"] for one in found["buckets"]]
+        # 창의 끝은 그럴듯한 해(2099년까지) 안의 가장 최근 값이다.
+        assert keys and keys[-1].startswith("2026-"), (grain, keys)
+        assert not any(key.startswith("9999") for key in keys), grain
+        assert (found["later_groups"], found["later_count"], found["later_from"]) == (
+            1,
+            2,
+            "2100-01-01",
+        ), grain
+        shown = sum(one["count"] for one in found["buckets"])
+        assert shown + found["other_count"] + found["later_count"] == found["total"] == 7
 
     month = _summary(client, admin, kind, group_by="properties.ends", grain="month")
-    ordinary = next(one for one in month["buckets"] if one["key"] == "2026-03-01")
-    assert ordinary["range"] == {"gte": "2026-03-01", "lt": "2026-04-01"}
-    # 그 막대의 거르기(`gte` 하나)로 목록을 열면 두 건이다.
+    assert [one["key"] for one in month["buckets"]] == [
+        f"2026-{index:02d}-01" for index in range(1, 6)
+    ]
+    assert (month["other_groups"], month["other_count"]) == (0, 0)
+    assert month["next_offset"] is None
+
+    # 그 뒤만 거르면 그것이 창이다 — 9999년의 마지막 기간은 끝이 열린 범위(`gte` 하나).
+    later = _summary(
+        client,
+        admin,
+        kind,
+        group_by="properties.ends",
+        grain="month",
+        **{"f.ends.gte": "2100-01-01"},
+    )
+    assert [one["key"] for one in later["buckets"]] == ["9999-12-01"]
+    assert later["buckets"][0]["range"] == {"gte": "9999-12-01", "lt": None}
+    assert (later["later_groups"], later["later_count"], later["total"]) == (0, 0, 2)
     listed = client.get(
         f"/api/objects/{kind}", params={"f.ends.gte": "9999-12-01"}, headers=admin.headers
-    )
-    assert listed.status_code == 200, listed.text
-    assert listed.json()["total"] == 2
+    ).json()
+    assert listed["total"] == 2
 
-    # 전수 집계도 같은 막대를 끝이 열린 범위로 싣는다.
-    census = client.get(
-        f"/api/objects/{kind}/census",
-        params={"group_by": "properties.ends", "grain": "month"},
+    # 값 순 · 문턱은 창이 아니다 — 9999 막대도 그대로 서고 범위의 끝이 열렸다.
+    by_count = _summary(
+        client, admin, kind, group_by="properties.ends", grain="day", order="desc"
+    )
+    top = by_count["buckets"][0]
+    assert (top["key"], top["count"]) == ("9999-12-31", 2)
+    assert top["range"] == {"gte": "9999-12-31", "lt": None}
+    assert by_count["later_groups"] == 0
+    busy = _summary(client, admin, kind, group_by="properties.ends", grain="year", min_value=1)
+    assert [one["key"] for one in busy["buckets"]] == ["2026-01-01", "9999-01-01"]
+    assert busy["buckets"][1]["range"] == {"gte": "9999-01-01", "lt": None}
+
+
+def test_종료_없음_9999년의_파일은_그_뒤를_한_줄로_적는다(
+    client: TestClient, admin: Signed
+) -> None:
+    import csv
+    import io
+
+    kind = _endless(client, admin)
+    got = client.get(
+        f"/api/objects/{kind}/summary/export",
+        params={"group_by": "properties.ends", "grain": "month", "format": "csv"},
         headers=admin.headers,
     )
-    assert census.status_code == 200, census.text
-    rows = {one["key"]: one for one in census.json()["rows"]}
-    assert rows["9999-12-01"]["range"] == {"gte": "9999-12-01", "lt": None}
-    assert rows["9999-12-01"]["count"] == 2
+    assert got.status_code == 200, got.text
+    rows = list(csv.reader(io.StringIO(got.content.decode("utf-8-sig"))))
+    assert rows[1][0] == "2026-01" and rows[5][0] == "2026-05"
+    assert rows[-2] == ["그 뒤(2100년부터) 1개", "2"]
+    assert rows[-1] == ["전체", "7"]
+
+
+def test_날짜_축_통계의_큰_offset_은_빈_쪽이다(client: TestClient, admin: Signed) -> None:
+    """2026-12-19 점검 F1 — `offset=30000` 이면 0년 이하의 날짜를 만들다 일반 사용자도 500
+    이었다."""
+    kind = _monthly(client, admin)
+    for grain, offset in (("month", 30_000), ("year", 3000), ("day", 800_000)):
+        found = _summary(
+            client, admin, kind, group_by="properties.made", grain=grain, offset=offset
+        )
+        assert found["buckets"] == [] and found["next_offset"] is None, grain
+        assert found["total"] == 36
 
 
 def test_통계의_터무니없는_offset_은_500_이_아니라_422(
     client: TestClient, admin: Signed
 ) -> None:
     """2026-12-19 점검 F1 의 반박 검토 — `offset` 에 상한이 없어 `9223372036854775808` 이 DB
-    의 쪽 넘기기에서 「bigint out of range」 로 500 이었다(통계 파일도). 세부 기준의
-    쪽(`split_offset`)도 같은 상한이다. 상한 안의 큰 값은 예전처럼 빈 쪽이다."""
-    kind = _endless(client, admin)
+    의 쪽 넘기기에서 「bigint out of range」 로 500 이었다(시간순 창 · 값 순 모두, 통계
+    파일도). 세부 기준의 쪽(`split_offset`)도 같은 상한이다. 상한 안의 큰 값은 예전처럼 빈
+    쪽이다."""
+    kind = _monthly(client, admin)
     huge = str(2**63)
     for params in (
         {"grain": "month", "offset": huge},
@@ -883,13 +1065,13 @@ def test_통계의_터무니없는_offset_은_500_이_아니라_422(
     ):
         got = client.get(
             f"/api/objects/{kind}/summary",
-            params={"group_by": "properties.ends", **params},
+            params={"group_by": "properties.made", **params},
             headers=admin.headers,
         )
         assert got.status_code == 422, (params, got.status_code, got.text[:300])
     exported = client.get(
         f"/api/objects/{kind}/summary/export",
-        params={"group_by": "properties.ends", "grain": "month", "offset": huge},
+        params={"group_by": "properties.made", "grain": "month", "offset": huge},
         headers=admin.headers,
     )
     assert exported.status_code == 422, (exported.status_code, exported.text[:300])
@@ -899,9 +1081,234 @@ def test_통계의_터무니없는_offset_은_500_이_아니라_422(
             client,
             admin,
             kind,
-            group_by="properties.ends",
+            group_by="properties.made",
             grain="day",
             order=order,
             offset=summary_service.MAX_OFFSET,
         )
-        assert edge["buckets"] == [], order
+        assert edge["buckets"] == [] and edge["next_offset"] is None, order
+
+
+def test_그림_모양을_안_고른_뷰는_규칙으로_담는다(client: TestClient, admin: Signed) -> None:
+    kind = _monthly(client, admin)
+
+    def save(name: str, summary: dict[str, Any]) -> dict[str, Any]:
+        got = client.post(
+            f"/api/objects/{kind}/views",
+            json={
+                "name": name,
+                "query": {"q": "", "conditions": [], "status": None},
+                "summary": summary,
+            },
+            headers=admin.headers,
+        )
+        assert got.status_code == 201, got.text
+        return dict(got.json()["summary"])
+
+    dated = save("월별", {"group_by": "properties.made", "grain": "month"})
+    assert (dated["chart"], dated["order"]) == ("line", "key")
+    plain = save("상태별", {"group_by": "status"})
+    assert (plain["chart"], plain["order"]) == ("bar", "desc")
+    # 빈 값도 「규칙대로」 — 화면이 모양을 고르지 않고 저장할 때다.
+    blank = save("월별 빈 값", {"group_by": "properties.made", "chart": "", "order": ""})
+    assert (blank["chart"], blank["order"]) == ("line", "key")
+    # 고른 것은 그대로.
+    chosen = save(
+        "월별 막대", {"group_by": "properties.made", "chart": "bar", "order": "desc"}
+    )
+    assert (chosen["chart"], chosen["order"]) == ("bar", "desc")
+
+
+def test_그림_모양의_규칙(client: TestClient, admin: Signed) -> None:
+    part = _parts(client, admin)
+    assert _summary(client, admin, part, group_by="properties.grade")["chart_hint"] == "bar"
+    one = _summary(client, admin, part, group_by="status")
+    assert len(one["buckets"]) == 1 and one["chart_hint"] == "count"
+
+
+def _symptoms(client: TestClient, admin: Signed, count: int) -> str:
+    """모델(고를 값) 둘에 증상(글) `count` 가지 — 시장 서비스 기록처럼."""
+    kind = _make_type(client, admin, label="시장 서비스")
+    _make_property(
+        client,
+        admin,
+        kind,
+        key="model",
+        label="모델",
+        data_type="enum",
+        enum_options=["M1", "M2"],
+    )
+    _make_property(client, admin, kind, key="symptom", label="증상", data_type="text")
+    for index in range(count):
+        _make_object(
+            client,
+            admin,
+            kind,
+            label=f"접수{index}",
+            properties={"model": f"M{index % 2 + 1}", "symptom": f"증상{index}"},
+        )
+    return kind
+
+
+def test_세부_기준_값이_여덟을_넘는_뷰는_규칙대로_히트맵으로_담는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """그림 모양을 안 준 뷰는 통계의 `chart_hint` 와 **같은 규칙**으로 담는다 — 날짜 기준만
+    보고 막대로 채우던 때는 세부 기준이 증상 12종인 뷰가 쌓은 막대(여덟 색을 돌려 씀)로 담겨
+    홈 · 장표에서 같은 색 증상이 생겼다(2026-12-19 점검 M2)."""
+    kind = _symptoms(client, admin, 12)
+    split = {"group_by": "properties.model", "split_by": "properties.symptom"}
+    assert _summary(client, admin, kind, **split)["chart_hint"] == "heatmap"
+
+    def save(name: str, summary: dict[str, Any], **query: Any) -> dict[str, Any]:
+        got = client.post(
+            f"/api/objects/{kind}/views",
+            json={
+                "name": name,
+                "query": {"q": "", "conditions": [], "status": None, **query},
+                "summary": summary,
+            },
+            headers=admin.headers,
+        )
+        assert got.status_code == 201, got.text
+        return dict(got.json())
+
+    many = save("모델별 증상", split)
+    assert (many["summary"]["chart"], many["summary"]["order"]) == ("heatmap", "desc")
+    # 고른 것은 그대로.
+    assert save("모델별 증상 막대", {**split, "chart": "bar"})["summary"]["chart"] == "bar"
+    # 세부 기준이 없으면 막대 — 수 하나(`count`)는 기준이 있는 뷰의 모양이 아니다.
+    assert save("모델별", {"group_by": "properties.model"})["summary"]["chart"] == "bar"
+    # **뷰의 조건으로 센다** — 모델 하나로 좁히면 막대가 하나뿐이라 히트맵이 아니다.
+    only_m1 = save(
+        "M1 증상", split, conditions=[{"field": "model", "op": "eq", "value": "M1"}]
+    )
+    assert only_m1["summary"]["chart"] == "bar"
+    assert save("접수1 무리", split, q="접수1")["summary"]["chart"] == "bar"
+
+    # 고칠 때도 같다 — 그 뷰에 담긴 조건으로 센다.
+    def patch(view: dict[str, Any]) -> str:
+        got = client.patch(
+            f"/api/objects/{kind}/views/{view['id']}",
+            json={"summary": split},
+            headers=admin.headers,
+        )
+        assert got.status_code == 200, got.text
+        return str(got.json()["summary"]["chart"])
+
+    assert patch(save("목록 뷰", {})) == "heatmap"
+    assert patch(only_m1) == "bar"
+
+
+SPLIT = {"group_by": "properties.model", "split_by": "properties.symptom"}
+
+
+def _save_view(
+    client: TestClient, headers: dict[str, str], kind: str, name: str, summary: dict[str, Any]
+) -> dict[str, Any]:
+    got = client.post(
+        f"/api/objects/{kind}/views",
+        json={
+            "name": name,
+            "query": {"q": "", "conditions": [], "status": None},
+            "summary": summary,
+        },
+        headers=headers,
+    )
+    assert got.status_code == 201, got.text
+    return dict(got.json())
+
+
+def _writer_token(client: TestClient, who: Signed) -> dict[str, str]:
+    """객체를 쓰는 API 토큰 머리 — MCP 의 AI 가 `view_save` 로 뷰를 저장하는 길."""
+    made = client.post(
+        "/api/auth/tokens",
+        json={"name": f"ai_{uuid.uuid4().hex[:6]}", "scopes": ["read", "objects:write"]},
+        headers=who.headers,
+    )
+    assert made.status_code in (200, 201), made.text
+    return {"Authorization": f"Bearer {made.json()['token']}"}
+
+
+def test_뷰_저장의_그림_모양_셈은_통계의_자리를_쥐고_다_찼으면_막대로_담는다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """모양을 안 준 저장(API · AI)의 셈은 통계 한 번이다 — 자리 없이 돌던 때는 AI 가 기록
+    2,000만 건 타입에 몰아 저장하면 무거운 읽기가 개수 상한 없이 쌓였다(ADR 0048 · 0080 이
+    막은 모양, 2026-12-19 점검 M2 검토). 통계와 같은 자리(화면 · 토큰이 따로)를 쥐고, 다
+    찼으면 막대로 담는다 — 저장은 막지 않는다."""
+    from app.database import engine
+
+    kind = _symptoms(client, admin, 12)
+    machine = _writer_token(client, admin)
+    monkeypatch.setattr(get_settings(), "list_slots", 1)
+    monkeypatch.setattr(get_settings(), "list_slots_token", 1)
+    monkeypatch.setattr(readguard, "SLOT_WAIT", 0.3)
+    listing = _save_view(client, machine, kind, "목록 뷰", {})
+
+    def chart(view: dict[str, Any]) -> str:
+        return str(view["summary"]["chart"])
+
+    holder = engine.connect()
+    try:
+        trans = holder.begin()
+        holder.execute(text("SELECT pg_advisory_xact_lock(hashtext('read_token:0'))"))
+        assert chart(_save_view(client, machine, kind, "AI 가 몰릴 때", SPLIT)) == "bar"
+        patched = client.patch(
+            f"/api/objects/{kind}/views/{listing['id']}",
+            json={"summary": SPLIT},
+            headers=machine,
+        )
+        assert patched.status_code == 200, patched.text
+        assert chart(patched.json()) == "bar"
+        # 화면은 자리가 따로다 — AI 가 다 쥐어도 사람의 저장은 규칙대로 센다.
+        assert chart(_save_view(client, admin.headers, kind, "화면", SPLIT)) == "heatmap"
+        holder.execute(text("SELECT pg_advisory_xact_lock(hashtext('read_screen:0'))"))
+        assert chart(_save_view(client, admin.headers, kind, "화면이 몰릴 때", SPLIT)) == "bar"
+        trans.rollback()
+    finally:
+        holder.close()
+    assert chart(_save_view(client, machine, kind, "자리가 비면", SPLIT)) == "heatmap"
+
+
+def test_뷰_저장의_그림_모양_셈은_짧은_상한을_넘으면_막대로_담고_저장에_남기지_않는다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """셈의 질의마다 짧은 상한(`HINT_QUERY_SECONDS`) — 통계의 상한(60초)까지 기다리던 때는
+    큰 타입의 저장 하나가 질의 서넛만큼 몇 분이 될 수 있었다. 넘으면 막대로 담고 저장은
+    이어진다. 셈은 읽기뿐이라 되돌려, 쥔 자리와 짧은 상한이 저장의 나머지(뷰 넣기 · 감사
+    기록)에 남지 않는다."""
+    from app.modules.objects import routes as objects_routes
+
+    kind = _symptoms(client, admin, 12)
+    monkeypatch.setattr(objects_routes, "HINT_QUERY_SECONDS", 0.3)
+    real = summary_service.summarize
+
+    def slow(db: Session, *args: Any, **kwargs: Any) -> Any:
+        db.execute(text("SELECT pg_sleep(3)"))
+        return real(db, *args, **kwargs)
+
+    monkeypatch.setattr(summary_service, "summarize", slow)
+    started = time.monotonic()
+    slow_view = _save_view(client, admin.headers, kind, "느린 셈", SPLIT)
+    assert slow_view["summary"]["chart"] == "bar"
+    assert time.monotonic() - started < 2.5
+    monkeypatch.setattr(summary_service, "summarize", real)
+
+    seen: dict[str, Any] = {}
+    record = audit.record
+
+    def checked(db: Session, **kwargs: Any) -> Any:
+        seen["slots"] = db.scalar(
+            text(
+                "SELECT count(*) FROM pg_locks "
+                "WHERE locktype = 'advisory' AND pid = pg_backend_pid()"
+            )
+        )
+        db.execute(text("SELECT pg_sleep(0.6)"))  # 짧은 상한이 남았으면 여기서 끊긴다
+        return record(db, **kwargs)
+
+    monkeypatch.setattr(audit, "record", checked)
+    fast = _save_view(client, admin.headers, kind, "빠른 셈", SPLIT)
+    assert fast["summary"]["chart"] == "heatmap"
+    assert seen["slots"] == 0

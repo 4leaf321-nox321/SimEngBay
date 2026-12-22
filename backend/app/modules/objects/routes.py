@@ -22,7 +22,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import Response
-from sqlalchemy import and_, false, or_, select, true
+from sqlalchemy import and_, false, or_, select, text, true
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
 
@@ -903,9 +904,12 @@ def summary(
         default=None, description="세부 기준 — 같은 규칙. 주면 계열이 여럿이 된다"
     ),
     metric: str = Query(default="count", description="count·sum·avg·min·max"),
-    order: str = Query(
-        default="desc",
-        description="desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)",
+    order: str | None = Query(
+        default=None,
+        description=(
+            "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, "
+            "최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc"
+        ),
     ),
     metric_field: str | None = Query(default=None, description="합·평균을 낼 숫자 칸"),
     grain: str | None = Query(
@@ -923,7 +927,10 @@ def summary(
         default=0,
         ge=0,
         le=summary_service.MAX_OFFSET,
-        description="몇 번째 막대부터(0 부터)",
+        description=(
+            "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. "
+            "다음 쪽은 응답의 `next_offset`"
+        ),
     ),
     split_limit: int = Query(
         default=summary_service.MAX_SPLITS,
@@ -1064,6 +1071,12 @@ def summary(
         ],
         other_groups=found.other_groups,
         other_count=found.other_count,
+        later_groups=found.later_groups,
+        later_count=found.later_count,
+        later_from=found.later_from,
+        recent=found.recent,
+        next_offset=found.next_offset,
+        chart_hint=found.chart_hint,
         offset=found.offset,
         groups=found.groups,
         below_groups=found.below_groups,
@@ -1410,7 +1423,7 @@ def summary_export(
     group_by: str = Query(default="status"),
     split_by: str | None = Query(default=None),
     metric: str = Query(default="count"),
-    order: str = Query(default="desc"),
+    order: str | None = Query(default=None),
     metric_field: str | None = Query(default=None),
     grain: str | None = Query(default=None),
     min_value: float | None = Query(default=None, description=summary_service.MIN_VALUE),
@@ -1913,7 +1926,13 @@ def _view(db: Session, user: User, object_type: ObjectType, view_id: uuid.UUID) 
 
 
 def _checked_summary(
-    db: Session, object_type: ObjectType, asked: SavedViewSummary | None
+    db: Session,
+    object_type: ObjectType,
+    asked: SavedViewSummary | None,
+    *,
+    user: User,
+    query: SavedViewQuery,
+    slots: readguard.Slots,
 ) -> dict[str, Any]:
     """**저장할 때 검사한다.** 안 하면 열었을 때 422 가 나는 뷰가 남고, 그때는 무엇이
     잘못됐는지 화면이 말해 줄 자리가 없다(그림이 안 뜰 뿐이다)."""
@@ -1924,6 +1943,21 @@ def _checked_summary(
     grain = asked.grain or None
     summary_service.check_grain(grain)
     summary_service.check_group(defs, asked.group_by, resolver, grain)
+    # 안 준 것과 빈 값은 「규칙대로」(ADR 0113) — 통계 응답의 `chart_hint` 와 같은
+    # 규칙이다. 날짜 기준을 막대 · 건수 순으로 담으면 홈에 올린 「월별 추이」 가 건수 순
+    # 막대로 선다. 화면이 모양을 고르지 않고 저장하면 빈 값이다.
+    unset = {
+        name
+        for name in ("chart", "order")
+        if name not in asked.model_fields_set or not getattr(asked, name)
+    }
+    dated = False
+    if unset:
+        dated = summary_service.dated_axis(db, object_type, asked.group_by)
+        if "chart" in unset:
+            asked.chart = "line" if dated else "bar"
+        if "order" in unset:
+            asked.order = "key" if dated else "desc"
     if asked.order not in summary_service.ORDERS:
         raise Conflict(
             code("OBJECTS", 52),
@@ -1932,6 +1966,8 @@ def _checked_summary(
     if asked.split_by:
         summary_service.check_group(defs, asked.split_by, resolver, grain)
     summary_service.check_metric(defs, asked.metric, asked.metric_field)
+    if "chart" in unset and asked.split_by and not dated:
+        asked.chart = _hinted_chart(db, user, object_type, asked, query, slots)
     if asked.chart not in summary_service.CHART_KINDS:
         raise Conflict(
             code("OBJECTS", 48),
@@ -1939,6 +1975,92 @@ def _checked_summary(
             f"하나여야 합니다: {asked.chart}",
         )
     return asked.model_dump()
+
+
+#: 뷰 저장의 그림 모양 셈(`_hinted_chart`) — 질의 하나의 시간 상한(초). 그림 모양은 덤이라
+#: 목록 · 통계의 상한(`read_query_seconds`, 60초)까지 기다리지 않고, 넘으면 막대로 담는다.
+HINT_QUERY_SECONDS = 5.0
+
+
+def _hinted_chart(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    asked: SavedViewSummary,
+    query: SavedViewQuery,
+    slots: readguard.Slots,
+) -> str:
+    """세부 기준이 있는 뷰의 「규칙대로」 모양 — 그 뷰의 조건 · 기준으로 한 번 세어
+    통계 응답의 `chart_hint` 를 그대로 쓴다: 세부 기준 값이 여덟(돌려 쓰는 색의 수)을
+    넘고 막대가 둘 이상이면 `heatmap`, 아니면 `bar`(수 하나 `count` 는 기준이 있는 뷰의
+    모양이 아니다 — 통계 패널도 막대로 그린다). 날짜 기준만 보고 막대로 채우던 때는 세부
+    기준이 증상 12종인 뷰가 쌓은 막대로 담겨 홈 · 장표에서 같은 색 증상이 생겼다
+    (SP 2026-12-19 점검 M2).
+
+    화면은 보던 모양을 보내므로 여기를 지나는 것은 모양을 안 준 API · AI 의 저장이다.
+    셀 수 없으면(시간 상한, 빈자리 없음) 막대로 담는다 — 그림 모양 때문에 저장을 막지
+    않는다.
+
+    **저장을 무거운 읽기로 만들지 않는다.** 셈은 통계 한 번(무거운 질의 서넛)이라 큰
+    타입이면 질의마다 통계의 상한(60초)까지 돌 수 있고, AI 가 몰아 저장하면 그대로
+    쌓인다. 그래서 통계와 **같은 자리**(`readguard` — 화면 · 토큰이 따로)를 쥐고(다
+    찼으면 몇 초 기다렸다가 막대), 질의마다 `HINT_QUERY_SECONDS` 까지만 돈다. 셈은
+    읽기뿐이라 끝나면 세이브포인트를 **되돌린다** — 쥔 자리(트랜잭션 잠금)와 짧은
+    상한(`SET LOCAL`)이 저장의 나머지에 남지 않고, 끊긴 질의 뒤에도 저장이 이어진다."""
+    scope = scopes.as_scope(db, object_type)
+    ceiling = get_settings().read_query_seconds
+    seconds = min(HINT_QUERY_SECONDS, ceiling) if ceiling > 0 else HINT_QUERY_SECONDS
+
+    def counted() -> str:
+        # 목록 · 통계와 **같은 거르기**(`_filtered`) 위에 뷰의 조건을 얹는다 — 화면이
+        # 그 뷰를 열 때 세는 것과 같은 범위다.
+        stmt = _filtered(
+            db,
+            user,
+            scope,
+            SimpleNamespace(query_params=QueryParams()),  # type: ignore[arg-type]
+            q=query.q or None,
+            status=query.status or None,
+            year=None,
+        )
+        if query.conditions:
+            stmt = conditions.apply(
+                stmt,
+                scope.defs,
+                [conditions.of(one) for one in query.conditions],
+                paths.Resolver(db, scope, viewer=user),
+            )
+        # `_filtered` 가 건 읽기 상한(`querycap`) 위에 셈만의 짧은 상한.
+        db.execute(
+            text("SELECT set_config('statement_timeout', :limit, true)"),
+            {"limit": f"{max(10, int(seconds * 1000))}ms"},
+        )
+        return summary_service.summarize(
+            db,
+            scope,
+            stmt,
+            group_by=asked.group_by,
+            split_by=asked.split_by,
+            metric=asked.metric,
+            metric_field=None if asked.metric == "count" else asked.metric_field,
+            grain=asked.grain or None,
+            viewer=user,
+        ).chart_hint
+
+    try:
+        with db.begin_nested() as nested:
+            readguard.take(db, slots, "뷰 저장의 그림 모양 셈")
+            hint = counted()
+            # 읽기뿐이다 — 되돌려 쥔 자리와 짧은 상한을 함께 푼다(놓아 두면 둘 다 저장의
+            # 트랜잭션이 끝날 때까지 남는다).
+            nested.rollback()
+    except AppError:
+        return "bar"
+    except DBAPIError as caught:
+        if querycap.cancelled(caught) or querycap.temp_exceeded(caught):
+            return "bar"
+        raise
+    return "heatmap" if hint == "heatmap" else "bar"
 
 
 def _set_home(db: Session, user: User, row: SavedView, *, on_home: bool) -> None:
@@ -2125,6 +2247,7 @@ def list_views(
 def create_view(
     type_slug: str,
     payload: SavedViewWriteRequest,
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> SavedViewOut:
@@ -2149,7 +2272,14 @@ def create_view(
         owner_user_id=user.id,
         workspace_id=workspace_id,
         query=payload.query.model_dump(),
-        summary=_checked_summary(db, object_type, payload.summary),
+        summary=_checked_summary(
+            db,
+            object_type,
+            payload.summary,
+            user=user,
+            query=payload.query,
+            slots=readguard.read_slots(request),
+        ),
     )
     db.add(row)
     db.flush()
@@ -2174,6 +2304,7 @@ def update_view(
     type_slug: str,
     view_id: uuid.UUID,
     payload: SavedViewPatchRequest,
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> SavedViewOut:
@@ -2192,7 +2323,14 @@ def update_view(
         )
         row.query = payload.query.model_dump()
     if payload.summary is not None:
-        row.summary = _checked_summary(db, object_type, payload.summary)
+        row.summary = _checked_summary(
+            db,
+            object_type,
+            payload.summary,
+            user=user,
+            query=SavedViewQuery.model_validate(row.query or {}),
+            slots=readguard.read_slots(request),
+        )
     if payload.on_home is not None:
         _set_home(db, user, row, on_home=payload.on_home)
     if payload.home_position is not None:

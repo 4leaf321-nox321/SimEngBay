@@ -2,8 +2,8 @@
 
 「종료 없음」 · 「무기한」 을 9999-12-31 로 적는 일이 흔하다. 그 값 하나로 9999년의 마지막
 기간의 다음 기간을 셀 때 date(10000, …) 를 만들다 ValueError(주 · 날은 OverflowError)가 나,
-목록 통계 · 전수 집계 · 지표 읽기 · 분석이 500 이었다. `period_from=0001-01-01` 도 0년
-이하로 내려가 같았다. 이제 옮기는 계산은 달력 밖이면 None 을 돌려주고(지표 계산의
+목록 통계 · 전수 집계 · 지표 읽기 · 분석이 500 이었다. 큰 `offset` · `period_from=0001-01-01`
+도 0년 이하로 내려가 같았다. 이제 옮기는 계산은 달력 밖이면 None 을 돌려주고(지표 계산의
 `incremental.next_period` 와 같은 규칙), 부르는 쪽이 「끝 열림」 · 「그 앞은 없다」 로 다룬다.
 """
 
@@ -14,7 +14,7 @@ from datetime import date
 import pytest
 
 from app.modules.metrics import query, stay
-from app.modules.objects import axes
+from app.modules.objects import axes, summary
 
 LAST = {
     "day": date(9999, 12, 31),
@@ -123,6 +123,40 @@ def test_머무는_기간의_건_보기는_달력의_처음에서_멈춘다() ->
     assert stay.earliest(date(1, 1, 1), 12, "month") == date.min
     assert stay.earliest(date(1, 1, 3), 5, "day") == date.min
     assert stay.earliest(date(2026, 3, 1), 3, "month") == date(2026, 1, 1)
+
+
+# --- 목록 통계의 시간순 창 -------------------------------------------------------------
+
+
+def test_큰_offset_은_빈_쪽이다() -> None:
+    raw = [summary._Row("2026-01-01", 5)]
+    # 예전에는 0년 이하의 날짜를 만들다 ValueError 'year -474' 로 500 이었다.
+    assert summary._recent(raw, "month", limit=30, offset=30_000, groups=1) == ([], None)
+    assert summary._recent(raw, "day", limit=30, offset=800_000, groups=1) == ([], None)
+
+
+def test_창의_첫_기간이_달력의_처음보다_앞이면_처음부터() -> None:
+    raw = [summary._Row("0002-01-01", 2), summary._Row("0001-01-01", 1)]
+    shape, after = summary._recent(raw, "year", limit=30, offset=0, groups=2)
+    assert [row.k for row in shape] == ["0001-01-01", "0002-01-01"]
+    assert after is None
+
+
+def test_9999년_기간만_있는_창은_달력_끝에서_멈춘다() -> None:
+    raw = [summary._Row("9999-12-01", 1), summary._Row("9999-10-01", 2)]
+    shape, after = summary._recent(raw, "month", limit=30, offset=0, groups=2)
+    assert [(row.k, row.n) for row in shape] == [
+        ("9999-10-01", 2),
+        ("9999-11-01", 0),
+        ("9999-12-01", 1),
+    ]
+    assert after is None
+
+
+def test_그_뒤_기간인가() -> None:
+    assert summary._later("2100-01-01")
+    assert summary._later("9999-12-01")
+    assert not summary._later("2099-12-01")
 
 
 def test_예측할_기간이_달력_밖이면_500_이_아니라_422() -> None:

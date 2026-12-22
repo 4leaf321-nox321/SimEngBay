@@ -266,13 +266,77 @@ for old, new in (
         }
     return got""",
     ),
-    # 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null(SP ADR 0123 F1). 목록 통계의 시간순 창 ·
-    # 「그 뒤」 막대(`later_groups`)는 이 판에 없어 싣지 않는다.
+    # 목록 통계의 시간 축(SP ADR 0113 §1) — 차례를 안 주면 날짜 축은 시간순(`key`), 시간순은 최근
+    # 30기간 · 빈 기간 0 칸, `offset` 은 기간 수(다음 쪽은 `next_offset`), 그림 모양 `chart_hint`.
+    # 히트맵 규칙(SP ADR 0123 M2)과 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null, 2100년부터의
+    # 기간은 「그 뒤」(`later_groups`)로 따로 센다(SP ADR 0123 F1).
+    (
+        """    split_by: str | None = None,
+    metric: str = "count",
+    metric_field: str | None = None,
+    order: str = "desc",
+    grain: str | None = None,""",
+        """    split_by: str | None = None,
+    metric: str = "count",
+    metric_field: str | None = None,
+    order: str | None = None,
+    grain: str | None = None,""",
+    ),
+    (
+        """      날짜 축을 **시간순**으로 볼 때).
+    - `as_of`: 기준일""",
+        """      날짜 축을 **시간순**으로 볼 때). 안 주면 날짜 축은 `key`, 나머지는 `desc`.
+    - `as_of`: 기준일""",
+    ),
+    (
+        """      추이」 는 `grain="month", order="key"`. 날짜 칸의 `buckets[].key` 는 그 기간의
+      **시작일**이고""",
+        """      추이」 는 `grain="month"`(차례는 저절로 시간순). **날짜 축 시간순은 최근 30기간**이
+      남고(`recent`) 그 안의 빈 기간은 `count` 0 칸이다 — 더 앞은 기간 조건으로 좁히거나
+      `next_offset` 으로(기간 수로 넘어간다). 날짜 칸의 `buckets[].key` 는 그 기간의
+      **시작일**이고""",
+    ),
     (
         """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
 """,
         """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
-      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다.
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다. 그럴듯한 해 뒤(2100년부터 —
+      「종료 없음」 9999-12-31 · 먼 미래 오타)의 기간은 창의 끝을 정하지 않고 `later_groups` ·
+      `later_count`(시작일 `later_from`)로 따로 센다 — 보려면 `gte` 를 `later_from` 으로.
+""",
+    ),
+    (
+        """      `offset + len(buckets) < groups` 면 다음 쪽이 있다. 문턱에 못 미친 막대는""",
+        """      다음 쪽은 응답의 `next_offset`(null 이면 끝). 문턱에 못 미친 막대는""",
+    ),
+    (
+        """    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」.
+    - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진""",
+        """    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」 — `recent` 이고 첫
+      쪽이면 「이전 기간 N개 M건」. `later_groups` 가 0 이 아니면 「그 뒤(2100년부터) N개
+      M건」(「종료 없음」 9999-12-31 같은 값일 수 있다).
+    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선, 세부 기준 값이
+      여덟을 넘고 막대가 둘 이상이면 히트맵)를 따른다.
+    - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진""",
+    ),
+    (
+        """        ("metric", metric),
+        ("order", order),
+    ]
+    if split_by:""",
+        """        ("metric", metric),
+    ]
+    if order:
+        params.append(("order", order))
+    if split_by:""",
+    ),
+    (
+        """      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰.
+""",
+        """      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰. `chart` · `order` 를 안
+      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 세부 기준 값이 여덟을 넘고
+      막대가 둘 이상이면 히트맵, 나머지는 막대 · 큰 값부터(`objects_summary` 의 `chart_hint`
+      와 같다).
 """,
     ),
     # 지표 추이 · 코호트의 끝(`later_count`, F1 · N9)과 기간 상한을 넘은 추이(`trimmed`, F2) ·
@@ -487,8 +551,10 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9) ·
-  코호트 행렬의 칸 상한 `trimmed`(C1).
+  통계 막대의 끝 열린 `range.lt` · 통계의 「그 뒤」 `later_groups` · 지표의 `later_count` · 추이의
+  `trimmed`(F1 · F2 · N9) · 코호트 행렬의 칸 상한 `trimmed`(C1), 목록 통계의 시간 축 — 차례를 안
+  주면 날짜 축은 시간순 · 최근 30기간 · `next_offset` · `chart_hint`(SP ADR 0113 §1)와 뷰 저장의
+  히트맵 규칙(SP ADR 0123 M2).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -631,6 +697,26 @@ GUIDE_FIXES = (
     (
         '- **자주검증 회의 표(`jajuverify`)는 온톨로지가 아니다**(ADR 0044 — 먼저 독립된 표). `objects_*` 로 안\n  보인다 — 읽고 쓰는 길 전부가 `get_guide(topic="jajuverify")` 에 있다.\n',
         "",
+    ),
+    # SP 판 뒤의 고침 — 목록 통계의 시간 축(SP ADR 0113 §1)과 「그 뒤」(`later_groups`, SP ADR 0123 F1).
+    (
+        '- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month", order="key"`** —\n'
+        '  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, `order="key"` 가\n'
+        "  시간순으로 세운다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.\n",
+        '- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month"`** —\n'
+        "  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, 차례를 안 주면 날짜\n"
+        "  축은 시간순(`key`)이다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.\n"
+        "- **날짜 축 시간순은 최근 30기간**(`recent`)이다 — 그 안의 빈 기간은 `count` 0 칸으로 서고, 더 앞\n"
+        "  기간은 「그 밖에(이전 기간)」 로 접힌다. 더 앞이 필요하면 **기간 조건**(`gte` · `lt`)으로 좁히거나\n"
+        "  응답의 `next_offset` 으로 다음 쪽을 받는다(`offset + len(buckets)` 로 셈하지 않는다 — 빈 기간도\n"
+        "  칸이다). 그림으로 옮기면 `chart_hint`(날짜 축은 꺾은선)를 따른다.\n"
+        "- 2100년부터의 기간(「종료 없음」 9999-12-31 · 먼 미래 오타)은 창의 끝을 정하지 않고 `later_groups` ·\n"
+        "  `later_count` 로 따로 센다 — 「그 뒤(2100년부터) N개 M건」 으로 옮기고, 보려면 `gte` 를 `later_from`\n"
+        "  으로 건다.\n",
+    ),
+    (
+        'grain="month", order="key")`, `group_by="properties.ra_workspace"`.',
+        'grain="month")`, `group_by="properties.ra_workspace"`.',
     ),
     # SP 판 뒤의 고침 — 먼 날짜(SP ADR 0123 F1 · F2 · N9) · 코호트 칸 상한(코호트의 `trimmed`, C1).
     (

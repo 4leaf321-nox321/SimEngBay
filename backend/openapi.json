@@ -10112,12 +10112,18 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)",
-              "default": "desc",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, 최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc",
               "title": "Order"
             },
-            "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)"
+            "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, 최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc"
           },
           {
             "name": "metric_field",
@@ -10213,11 +10219,11 @@
               "type": "integer",
               "maximum": 1000000000,
               "minimum": 0,
-              "description": "몇 번째 막대부터(0 부터)",
+              "description": "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. 다음 쪽은 응답의 `next_offset`",
               "default": 0,
               "title": "Offset"
             },
-            "description": "몇 번째 막대부터(0 부터)"
+            "description": "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. 다음 쪽은 응답의 `next_offset`"
           },
           {
             "name": "split_limit",
@@ -11024,8 +11030,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "default": "desc",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Order"
             }
           },
@@ -68432,6 +68444,48 @@
           "other_count": {
             "type": "integer",
             "title": "Other Count"
+          },
+          "later_groups": {
+            "type": "integer",
+            "title": "Later Groups",
+            "default": 0
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
+          "recent": {
+            "type": "boolean",
+            "title": "Recent",
+            "default": false
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "chart_hint": {
+            "type": "string",
+            "title": "Chart Hint",
+            "default": "bar"
           },
           "offset": {
             "type": "integer",

@@ -664,6 +664,107 @@ def recover_stale(db: Session) -> int:
     return len(stale)
 
 
+# --- 오래 도는 작업 — 박동은 살아 있는데 끝나지 않는다 ---------------------------------
+
+
+@dataclass(frozen=True)
+class Overrun:
+    """예상 최대 소요를 넘긴 도는 작업 하나."""
+
+    job_id: uuid.UUID
+    kind: str
+    label: str
+    worker_id: str | None
+    started_at: datetime
+    seconds: float
+    """시작에서 지금까지(초)."""
+    limit: float
+    """그 종류의 예상 최대 소요에 설치 배율을 곱한 것(초)."""
+    stage: str
+
+
+def overruns(db: Session, *, now: datetime | None = None) -> list[Overrun]:
+    """그 종류의 예상 최대 소요(`kinds.max_seconds_of` 에 `job_overrun_factor` 를 곱한 것)보다
+    오래 도는 작업 — 오래 돈 차례로.
+
+    `recover_stale` 은 박동이 멎은 것만 거둔다 — 살아 있는 워커가 쥔 작업은 일부러 안
+    빼앗는다(말없이 오래 걸리는 단계를 두 번 돌리던 고장, 그 함수의 설명). 그래서 잠금을
+    기다리며 멈춘 질의 · 끝나지 않는 외부 읽기는 박동만 뛴 채 화면에서 영영 「진행 중」 이었고,
+    그 작업 뒤에 줄 선 일도 함께 섰다(SP ADR 0105 §3.2). 시작 시각은 이번 시도의 것이다
+    (`claim` 이 고친다) — 되살려 다시 돈 작업은 다시 잰다. 도는 작업은 워커 수만큼이라 칸만
+    읽어 파이썬에서 거른다(결과 · 인자는 안 읽는다)."""
+    factor = get_settings().job_overrun_factor
+    if factor <= 0:
+        return []
+    at = now or datetime.now(UTC)
+    out: list[Overrun] = []
+    for job_id, kind, worker_id, started_at, progress in db.execute(
+        select(Job.id, Job.kind, Job.worker_id, Job.started_at, Job.progress).where(
+            Job.status == "running", Job.started_at.is_not(None)
+        )
+    ):
+        spec = kinds.get(kind)
+        if spec is None:
+            continue
+        limit = kinds.max_seconds_of(spec) * factor
+        seconds = (at - started_at).total_seconds()
+        if seconds <= limit:
+            continue
+        stage = (progress or {}).get("stage") if isinstance(progress, dict) else None
+        out.append(
+            Overrun(
+                job_id=job_id,
+                kind=kind,
+                label=spec.label,
+                worker_id=worker_id,
+                started_at=started_at,
+                seconds=seconds,
+                limit=limit,
+                stage=str(stage or ""),
+            )
+        )
+    out.sort(key=lambda one: -one.seconds)
+    return out
+
+
+def _hours(seconds: float) -> str:
+    hours = seconds / 3600
+    return f"{hours:.0f}시간" if hours >= 10 else f"{hours:.1f}시간"
+
+
+def notify_overruns(db: Session, *, now: datetime | None = None) -> int:
+    """예상 최대 소요를 넘긴 작업마다 시스템 관리자에게 **한 번** 알린다 — 새로 알린 수. 데이터
+    워커의 살림살이가 부른다(`app/data_worker.py`). 커밋까지 한다. 보는 것은 데이터 작업
+    (`jobs`)뿐이다 — 해석 작업(`simulations`)은 솔버 시간 제한이 따로 끊는다.
+
+    작업을 죽이지 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있고, 멈춘 것인지는 진행
+    (단계 · 수)을 보고 사람이 판단한다. 「같은 알림」 은 링크(작업 id)로 가른다 — 워커를 다시
+    띄워도, 두 서버의 워커가 함께 봐도 작업마다 한 번이다(`every=None`)."""
+    found = overruns(db, now=now)
+    noticed = 0
+    for one in found:
+        if notifications.notify_system_admins_once(
+            db,
+            kind=notifications.JOB_OVERRUN,
+            title=f"작업 「{one.label}」 이(가) 예상보다 오래 실행 중입니다",
+            body=(
+                f"{_hours(one.seconds)}째 실행 중입니다(이 종류의 예상 최대 "
+                f"{_hours(one.limit)}, 워커 {one.worker_id or '-'}, 단계 "
+                f"「{one.stage or '-'}」). 워커의 박동은 살아 있어 자동으로 거두지 않습니다 — "
+                "작업 화면에서 진행이 멈춰 있으면 작업을 취소하거나 워커를 다시 시작하세요"
+                "(journalctl -u <slug>-dataworker). 큰 설치에서 정상적으로 오래 걸리는 것이면 "
+                "JOB_OVERRUN_FACTOR 로 문턱을 늘립니다."
+            ),
+            link=f"/jobs?job={one.job_id}",
+            now=now,
+            every=None,
+        ):
+            noticed += 1
+    if noticed:
+        db.commit()
+    return noticed
+
+
 LOST = "lost"
 """이 워커가 **더는 쥐고 있지 않은** 작업 — 결과를 버린다(`Outcome.status` 로만 쓰고 표에는
 안 적는다). 박동이 멎어 되살려진 뒤 다른 워커가 다시 집었거나, 그 사이 끝난 것이다."""
@@ -1245,6 +1346,9 @@ def stats(db: Session) -> list[extensions.StatItem]:
     return [
         extensions.StatItem(label="작업", count=int(jobs)),
         extensions.StatItem(label="작업 워커(살아 있는)", count=alive_workers(db)),
+        # 박동은 살아 있는데 그 종류의 예상 최대 소요를 넘긴 것 — 알림은 작업마다 한 번이라,
+        # 지금도 그런지는 여기서 본다(`overruns`).
+        extensions.StatItem(label="예상보다 오래 실행 중인 작업", count=len(overruns(db))),
         extensions.StatItem(
             label=f"작업 파일 (DB {int(in_db) // mb}MB · 저장소 {int(on_disk) // mb}MB)",
             count=int(files_count),

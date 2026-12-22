@@ -71374,6 +71374,11 @@
           "blocks_delete": {
             "type": "boolean",
             "title": "Blocks Delete"
+          },
+          "how": {
+            "type": "string",
+            "title": "How",
+            "default": ""
           }
         },
         "type": "object",

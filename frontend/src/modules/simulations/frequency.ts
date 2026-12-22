@@ -233,7 +233,7 @@ export function parseDraft(draft: Draft): { requirement?: FrequencyRequirementIn
     const mode = numberOf(draft.mode)
     if (target == null || target <= 0) return { problem: '목표 주파수를 0 보다 큰 수로 넣으세요.' }
     if (tolerance == null || tolerance < 0 || tolerance > 100) return { problem: '허용 범위는 0–100 % 입니다.' }
-    if (mode == null || !Number.isInteger(mode) || mode < 1) return { problem: '대상 모드를 고르세요.' }
+    if (mode == null || !Number.isInteger(mode) || mode < 1) return { problem: '대상 모드를 선택하세요.' }
     return {
       requirement: { kind: 'target', label: draft.label.trim(), mode, target_hz: target, tolerance_pct: tolerance },
     }

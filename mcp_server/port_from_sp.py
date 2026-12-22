@@ -371,7 +371,7 @@ for old, new in (
         return await _wait_job(ctx, job, JOB_WAIT_MAX)
     return got""",
     ),
-    # 병합만 한 판(SP ADR 0123 E3) — 무덤의 병합을 되돌릴 기록에 표시 줄로 남기자 그런 판도
+    # 병합만 한 판(SP ADR 0123 E3 · N10) — 무덤의 병합을 되돌릴 기록에 표시 줄로 남기자 그런 판도
     # 목록에 남는데, 되돌릴 줄이 없어 `undoable` 이 거짓이다. 그것을 「이미 되돌린 판」 ·
     # 「기록이 지워진 판」 으로 옮기지 않게 까닭 셋을 밝힌다.
     (
@@ -552,7 +552,7 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
   이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3).
+  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -727,7 +727,7 @@ GUIDE_FIXES = (
         "  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의\n"
         "  `earlier_excluded` 로 온다.\n",
     ),
-    # SP 판 뒤의 고침(위의 도구 바꿔 쓰기와 짝) — 병합만 한 판의 `undoable`(SP ADR 0123 E3).
+    # SP 판 뒤의 고침(위의 도구 바꿔 쓰기와 짝) — 병합만 한 판의 `undoable`(SP ADR 0123 E3 · N10).
     (
         "- `bundle_runs(limit=)` — 넣은 판들(적용한 것만). `undoable` 이 거짓이면 이미 되돌렸거나\n"
         "  보관 기간(30일)이 지난 것이다.\n",

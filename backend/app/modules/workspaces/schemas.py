@@ -88,6 +88,9 @@ class WorkspaceReferenceOut(BaseModel):
     count: int
     blocks_delete: bool
     """지우려면 먼저 정리해야 하는가. RESTRICT 도 여기 들어간다 — DB 가 거부한다."""
+    how: str = ""
+    """이 줄을 정리하는 길 — 자료 이동으로 비지 않는 줄만(하위 부서 · 관계 · 참조 칸). 비면
+    자료 이동으로 넘긴다(막지 않는 줄이면 넘겨야 삭제와 함께 사라지지 않는다)."""
 
 
 class WorkspaceContentOut(BaseModel):

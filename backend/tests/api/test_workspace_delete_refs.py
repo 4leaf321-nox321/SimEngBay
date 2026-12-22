@@ -184,6 +184,35 @@ def test_데이터_소스가_있는_부서는_삭제_확인에_뜨고_서버도_
     assert removed.status_code == 204, removed.text
 
 
+def test_자료_이동으로_비지_않는_줄은_정리하는_길을_함께_준다(
+    client: TestClient, admin: Signed, qa_space: dict[str, Any]
+) -> None:
+    """확인 창은 늘 「자료 이동으로 넘기면 이 목록이 비고, 그때 지울 수 있습니다」 라고 했는데
+    하위 부서 · 관계 · 참조 칸(`test_system_types.py`)은 자료 이동이 옮기지 않는다 — 안내대로
+    자료 이동을 마쳐도 삭제는 다시 409 였다(SP ADR 0123 N10). 그런 줄은 정리하는 길(`how`)을
+    함께 주고, 자료 이동으로 비는 줄(데이터 소스)은 비워 둔다."""
+    space: Workspace = qa_space["space"]
+    child = client.post(
+        "/api/workspaces",
+        json={
+            "slug": f"ws-{uuid.uuid4().hex[:8]}",
+            "name": "QA 임시 하위",
+            "parent_slug": space.slug,
+        },
+        headers=admin.headers,
+    )
+    assert child.status_code == 201, child.text
+    try:
+        rows = _references(client, admin, space.slug)
+        assert _lines(rows)["workspaces"] == ("하위 부서", 1, True)
+        assert "하위 부서를 다른 상위 부서로 옮기거나" in rows["workspaces"]["how"], rows
+        assert rows["data_sources"]["how"] == "", rows["data_sources"]
+        assert rows["workspace_members"]["how"] == "", rows["workspace_members"]
+    finally:
+        gone = client.delete(f"/api/workspaces/{child.json()['slug']}", headers=admin.headers)
+        assert gone.status_code == 204, gone.text
+
+
 def test_부서를_가리키는_외래키는_모두_삭제_확인에_선다(
     client: TestClient, db: Session
 ) -> None:

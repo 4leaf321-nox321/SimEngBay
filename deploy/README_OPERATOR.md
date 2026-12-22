@@ -255,6 +255,14 @@ max(4 GB, 1/5) — 을 남기고 나머지를 묶음 상한으로 쓴다. 상한
 - 지금 상한 · 쓰는 양: `sudo ./deploy.sh status` 의 「워커 묶음」 줄, `systemctl status <slug>-workers.slice`.
 - 사람이 정하려면(기억한다): `sudo WORKER_CPU_PERCENT=1200 WORKER_MEMORY_MAX=40G ./deploy.sh update`.
   비우려면 `/etc/platform-instances/<slug>.conf` 의 그 줄을 비우고 update.
+- **웹(앱 유닛 `<slug>`)도 메모리 상한을 든다**(v0.47.0, SP ADR 0105 §3.3) — `MemoryMax=50%`(서버 물리 메모리의
+  절반) · `OOMPolicy=continue` · `OOMScoreAdjust=200`. 해석 워커(묶음) · 데이터 작업 워커(제 `MemoryMax`)는 이미
+  막혀 있었고 웹만 없었다 — 웹 하나가 폭주하면 서버 전체의 OOM killer 가 같은 서버의 **PostgreSQL** 을 고를 수
+  있었다. 이제 넘치면 uvicorn 작업 프로세스 하나만 죽고 uvicorn 이 다시 띄운다(나머지 요청은 계속 받는다). 평소 웹이
+  쓰는 양보다 한참 위라 정상 동작은 닿지 않는다. 바꾸려면 유닛 파일이 아니라 드롭인으로(update 가 유닛 파일을 다시
+  쓴다): `sudo systemctl edit <slug>` → `[Service]` 아래 `MemoryMax=8G`(끄기 `MemoryMax=infinity`) →
+  `sudo systemctl restart <slug>`. 확인 `systemctl show <slug> -p MemoryMax -p OOMPolicy`, 걸린 흔적
+  `journalctl -u <slug> | grep -i oom`. cgroup v2(우분투 22.04 이상)에서 먹는다.
 
 **취소한 작업의 솔버가 남아 돌던 것**(v0.15.0 까지) — 작업을 멈추면 단계 실행기만 멈추고 그것이 띄운
 CalculiX · gmsh 가 고아로 남아 계속 돌았다(메모리를 먹는다). 이제 그룹째 멈춘다. 옛 판에서 남은 것은
@@ -355,6 +363,23 @@ sudo mount -a && mount | grep exchange
 - **꺼 둘 수 있다** — `sudo systemctl disable --now <slug>-dataworker`. `update` 는 꺼 둔 워커를 다시 켜지 않는다
   (켜기: `sudo systemctl enable --now <slug>-dataworker`).
 - 상태 · 로그: `systemctl status <slug>-dataworker` · `journalctl -u <slug>-dataworker -n 50`.
+- **알림 · 웹훅 전송 기록도 한 시간마다 치운다**(v0.47.0 전에는 지우지 않아 쌓이기만 했다, SP ADR 0105 §3.1).
+  알림은 **읽은 것 90일 · 안 읽은 것 180일**(`NOTIFICATION_READ_RETENTION_DAYS` · `NOTIFICATION_UNREAD_RETENTION_DAYS`,
+  만든 때로 잰다), 웹훅 전송 기록(본문을 통째로 든다)은 **보낸 것 30일 · 포기한 것 90일**
+  (`WEBHOOK_DELIVERY_OK_RETENTION_DAYS` · `WEBHOOK_DELIVERY_FAILED_RETENTION_DAYS`, 보낸 때 — 없으면 만든 때로 잰다) —
+  보낼 것(pending)은 아무리 오래돼도 안 지운다. 어느 것이든 0 이면 안 지운다. 감사 기록(변경 이력)은 상관없이 안
+  지운다. 처음 올린 날의 첫 정리가 그동안 쌓인 것을 지운다 — 한 번에 다 지우지 않고 덩어리마다 커밋하며(알림 5만 ·
+  전송 기록 2만 줄씩, 한 차례에 스무 덩어리), 넘는 것은 한 시간마다 이어서. 포기한 전송이 지워지면 홈의 「보내기를
+  포기한 웹훅 전송」 수도 준다.
+- **예상보다 오래 실행 중인 데이터 작업은 시스템 관리자에게 알린다**(v0.47.0, SP ADR 0105 §3.2). 박동은 살아 있는데
+  끝나지 않는 작업(잠금을 기다리며 멈춘 질의 · 끝나지 않는 외부 읽기)은 「멎은 작업 복구」 가 거두지 않는다 — 살아 있는
+  워커의 것은 일부러 안 빼앗는다. 그래서 종류마다 예상 최대 소요(지도 · 밤 그래프 계산 12시간 · 일괄 입력 · 묶음 같은
+  파일 · 두 단계 6시간 · 타이머 3시간 · 웹훅 보내기 30분 · 데이터 소스 동기화 · 지표 다시 계산 6시간 · 뜻 찾기 계산
+  12시간 · 별칭 후보 셈 1시간)를 두고, 넘긴 작업은 **작업마다 한 번** 알린다(「작업 「…」 이(가) 예상보다 오래 실행
+  중입니다」 — 알림을 누르면 그 작업). **작업을 죽이지는 않는다** — 진행(단계 · 수)이 멈춰 있으면 사람이 취소하거나
+  `sudo systemctl restart <slug>-dataworker`. 지금 몇 개인지는 서버 화면 「쌓인 것」 의 「예상보다 오래 실행 중인 작업」.
+  큰 설치에서 정상적으로 오래 걸리면 `.env` 의 `JOB_OVERRUN_FACTOR`(기본 1 — 모든 문턱에 곱한다, 0 이면 안 알림)를
+  올린다. **해석 작업(해석 워커)은 상관없다** — 솔버 시간 제한이 따로 끊는다.
 - **지표 타이머**(`<slug>-metrics.timer`) — 매시간(:30) 차례가 된 지표마다 작업을 넣는다(세는 것은 이 워커).
   「매일 밤」 지표는 `.env` 의 `METRICS_NIGHT_HOUR`(기본 2시, 서버 현지 시각)에만 센다. 상태
   `systemctl list-timers <slug>-metrics.timer` · 끄기 `sudo METRICS_ENABLED=0 ./deploy.sh update`.
@@ -468,8 +493,26 @@ sudo -u <계정> ALLOW_MASS_DELETE=1 ~/apps/<slug>/backup.sh -e <.env> -f <첨�
 
 매일 받게 하려면 systemd 타이머로 건다 — `deploy.sh` 가 백업 폴더를 알면(`DATA_DIR`, 또는
 `sudo BACKUP_HOST_DIR=<폴더> ./deploy.sh update`) `<slug>-backup.timer` 를 스스로 건다(매일 03:00,
-이중화의 대기 서버는 03:30 — 그날 것이 이미 있으면 건너뛴다). 손으로 걸려면 `backup.sh` 머리말에
-유닛 예시가 있다. **앱 프로세스에 넣지 않는다** — 앱이 죽은 날 백업도 조용히 죽는다.
+이중화의 대기 서버는 03:30 — 그날 것이 이미 있으면 건너뛴다). 같은 백업 폴더에는 한 번에 한 곳만
+받는다(v0.47.0, SP ADR 0123 M5) — 다른 곳이 받는 중이면(백업 폴더의 `.backup.lock`) 끝나기를 기다렸다가, 그쪽이
+받았으면 건너뛰고 실패했으면 이어서 받는다(기다리는 상한 `LOCK_WAIT_SECONDS`, 기본 6시간 — 넘으면 실패 없이
+건너뛴다). 백업 폴더의 저장소가 잠금을 받지 않으면(lockd 가 막힌 NFSv3 등) 「경고: 백업 폴더를 잠그지
+못했습니다 …」 를 남기고 잠그지 않고 받는다. **단독 서버는 달라지는 것이 없다** — 백업 폴더에 `.backup.lock`
+파일 하나가 생길 뿐이다. 손으로 걸려면 `backup.sh` 머리말에 유닛 예시가 있다. **앱 프로세스에 넣지 않는다** —
+앱이 죽은 날 백업도 조용히 죽는다.
+
+- **손으로 받을 때는 운영 계정으로 받는다** — 위 예처럼 `sudo -u <계정> …/backup.sh`. root 로 처음 받으면
+  `.backup.lock` 이 root 것이 되어, 운영 계정으로 도는 타이머 · 갱신 전 백업이 그 파일을 열지 못하고 「경고: 백업
+  폴더를 잠그지 못했습니다(…)」 를 남긴 채 잠그지 않고 받는다(받기는 된다). 이미 그렇게 됐으면
+  `sudo chown <계정>: <백업 폴더>/.backup.lock`.
+- **받다 만 덤프**(`db/db-<시각>.dump.part`)는 이름의 시각이 `STALE_PART_HOURS`(기본 12시간) 지난 것만 지운다(로그
+  「받다 만 오래된 덤프 삭제: …」) — 그보다 젊은 것은 다른 서버가 쓰는 중일 수 있다. 자기 덤프가 실패하면 그 `.part` 는
+  스스로 치운다. 예전에는 받다 만 덤프를 모두 지워, 이중화에서 늦게 끝난 서버가 날마다 실패했다.
+- 이중화에서 **대기 서버의 백업 유닛이 오래 activating 이면** 주 서버가 끝나기를 기다리는 중이다(최대
+  `LOCK_WAIT_SECONDS`) — 로그(`journalctl -u <slug>-backup`)의 「같은 백업 폴더에 다른 곳이 받는 중입니다 — 끝나기를
+  기다립니다(최대 21600초).」 가 그 표시다. 잠금이 서버 사이로 전해지지 않는 저장소(NFSv3 `nolock` · 일부 SMB)면 두
+  서버가 함께 받을 수 있다(서로의 받다 만 덤프는 지우지 않아 실패는 없다) — 그날은 덤프가 두 벌이고, `KEEP_DAILY` 는
+  벌 수로 세므로 남는 날수가 준다.
 
 그리고 `.env` 에 적어 둔다:
 

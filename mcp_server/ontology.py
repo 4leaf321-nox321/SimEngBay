@@ -21,7 +21,7 @@
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
   이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3).
+  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.

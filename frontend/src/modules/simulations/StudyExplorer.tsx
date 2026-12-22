@@ -307,7 +307,7 @@ export function StudyExplorer({ study }: { study: Study }) {
       }
       case 'splom': {
         const chosen = picked.map(byKey).filter((one): one is Column => !!one && one.numeric)
-        if (chosen.length < 2) return <Note>열을 둘 이상 고르세요.</Note>
+        if (chosen.length < 2) return <Note>열을 둘 이상 선택하세요.</Note>
         return (
           <LazyPlot
             height={Math.max(420, chosen.length * 150)}

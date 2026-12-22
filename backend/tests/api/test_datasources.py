@@ -802,6 +802,43 @@ def test_파일을_URL_로_받는다(client: TestClient, admin: Signed, plm: Fak
     assert done["applied"] is True and done["counts"]["create"] == 3
 
 
+def test_파일_미리_보기는_앞_몇_행만_받는다(client: TestClient, admin: Signed) -> None:
+    """칸 대응을 맞추려고 누르는 「미리 보기」 가 웹 프로세스에서 파일 전체를 받아 풀지 않는다
+    (SP ADR 0123 D7) — 예전에는 앞 5행을 보이려고 20만 줄을 다 받아 행으로 만들었다."""
+    given = 0
+
+    def body() -> Iterator[bytes]:
+        nonlocal given
+        yield b"VendorNo,Name,Short,CountryCd,Rating\n"
+        for number in range(200_000):
+            given += 1
+            yield f"V-{number:06d},공급사 {number},,KR,{number % 100}\n".encode()
+
+    vendor = _vendor_type(client, admin)
+    source = _source(
+        client,
+        admin,
+        vendor,
+        kind="file",
+        base_url="",
+        entity_set="http://plm.local/big.csv",
+    )
+    services.transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=body())
+    )
+    try:
+        preview = client.post(
+            f"/api/datasources/{source['slug']}/preview", headers=admin.headers
+        )
+    finally:
+        services.transport = None
+    assert preview.status_code == 200, preview.text
+    shown = preview.json()
+    assert [row["VendorNo"] for row in shown["rows"]] == [f"V-{n:06d}" for n in range(5)]
+    assert shown["mapped"][0]["row"]["country"] == "한국"
+    assert given < 10_000, given
+
+
 # --- 조용히 멎는 것 ------------------------------------------------------------
 
 

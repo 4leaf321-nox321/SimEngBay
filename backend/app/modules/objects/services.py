@@ -782,17 +782,21 @@ def workspace_reference(
         extensions.WorkspaceReference(
             table="objects", label="객체", count=count, blocks_delete=True
         ),
+        # 관계 선과 참조 칸은 자료 이동이 옮기지 않는다(`workspace_content` — 값이라 고쳐야
+        # 한다) — 삭제 창이 「자료 이동으로 넘기면 빠진다」 고 하지 않게 길을 적는다.
         extensions.WorkspaceReference(
             table="object_links",
             label="이 부서와 이은 객체(관계)",
             count=int(linked),
             blocks_delete=True,
+            how="객체 화면에서 이 부서와의 관계를 해제하거나 다른 부서로 연결합니다.",
         ),
         extensions.WorkspaceReference(
             table="objects.properties",
             label="이 부서를 가리키는 객체(속성)",
             count=int(referring),
             blocks_delete=True,
+            how="객체 화면에서 이 부서를 가리키는 값을 다른 부서로 수정합니다.",
         ),
         extensions.WorkspaceReference(
             table="saved_views", label="저장된 뷰", count=int(views), blocks_delete=True

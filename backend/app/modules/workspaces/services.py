@@ -415,6 +415,8 @@ def _own_references(
             count=children,
             # RESTRICT — DB 가 거부한다. 먼저 옮기지 않으면 삭제가 500 으로 실패한다.
             blocks_delete=True,
+            # 자료 이동은 하위 부서를 옮기지 않는다 — 트리에서 옮긴다.
+            how="하위 부서를 다른 상위 부서로 옮기거나(끌어 놓기 · 수정) 먼저 삭제합니다.",
         ),
     ]
 
@@ -438,6 +440,7 @@ def references(db: Session, *, slug: str) -> list[WorkspaceReferenceOut]:
             label=one.label,
             count=one.count,
             blocks_delete=one.blocks_delete,
+            how=one.how,
         )
         for one in found
     ]

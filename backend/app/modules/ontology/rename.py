@@ -30,7 +30,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -142,12 +142,18 @@ class Walker:
     def __init__(self, db: Session, rename: Rename) -> None:
         self.rename = rename
         self.ends = interfaces.load_ends(db)
-        self.types = {one.id: one.slug for one in db.scalars(select(ObjectType))}
-        self.props: dict[str, dict[str, PropertyDef]] = {}
-        for row in db.scalars(select(PropertyDef).where(PropertyDef.owner_kind == "type")):
-            owner = self.types.get(row.owner_id)
-            if owner is not None:
-                self.props.setdefault(owner, {})[row.key] = row
+        self.types = dict(db.execute(select(ObjectType.id, ObjectType.slug)).tuples().all())
+        # 걸음에 쓰는 것은 참조 칸의 대상뿐이다 — 정의 행을 통째로 읽지 않는다(타입 2천 개면
+        # 속성 수천 개, SP ADR 0105 §2.6).
+        self.refs: dict[str, dict[str, str]] = {}
+        for owner_id, key, target in db.execute(
+            select(PropertyDef.owner_id, PropertyDef.key, PropertyDef.ref_type_slug).where(
+                PropertyDef.owner_kind == "type", PropertyDef.ref_type_slug.is_not(None)
+            )
+        ):
+            owner = self.types.get(owner_id)
+            if owner is not None and target:
+                self.refs.setdefault(owner, {})[key] = target
         self.relations = {one.slug: one for one in db.scalars(select(RelationType))}
 
     def _single(self, slugs: Iterable[str] | None) -> str | None:
@@ -156,8 +162,8 @@ class Walker:
 
     def _next(self, owner: str, kind: str, name: str) -> str | None:
         if kind == "ref":
-            prop = self.props.get(owner, {}).get(name)
-            return self._single([prop.ref_type_slug]) if prop and prop.ref_type_slug else None
+            target = self.refs.get(owner, {}).get(name)
+            return self._single([target]) if target else None
         if kind == "in" and ":" in name:
             return name.partition(":")[0]
         relation = self.relations.get(name)
@@ -812,10 +818,14 @@ def apply_edits(db: Session, plan: Plan) -> None:
     db.flush()
 
 
-def residual(db: Session, plan: Plan, *, large_ref: bool) -> list[str]:
+def residual(
+    db: Session, plan: Plan, *, large_ref: bool, near: Collection[str] | None = None
+) -> list[str]:
     """바꾼 뒤에도 **깨지는** 뷰 · 지표 — 걸음의 상대가 여럿이라 못 바꾼 주소 등. 세이브포인트
     안에서 정의 · 주소를 바꿔 보고 되돌린다(`retype.breaking`). 큰 참조 칸은 키를 바꾸는 순간
-    참조 색인을 통째로 다시 세우는 트리거가 돌아 흉내가 비싸다 — 건너뛰고 그렇다고 말한다."""
+    참조 색인을 통째로 다시 세우는 트리거가 돌아 흉내가 비싸다 — 건너뛰고 그렇다고 말한다.
+
+    `near` — 다시 지을 뷰 · 지표의 뿌리(안 주면 계획의 타입, SP ADR 0105 §2.6)."""
     from app.modules.ontology import retype
 
     if large_ref:
@@ -826,7 +836,11 @@ def residual(db: Session, plan: Plan, *, large_ref: bool) -> list[str]:
         ]
     return [
         f"바꾼 뒤에도 깨집니다(주소를 자동으로 못 바꿈) — {one}"
-        for one in retype.breaking(db, lambda: apply_edits(db, plan))
+        # 바꾸는 키 · slug 는 그 타입의 것이다 — 그 타입에서 걸음으로 닿지 않는 뷰 · 지표는
+        # 다시 짓지 않는다(`retype._around`).
+        for one in retype.breaking(
+            db, lambda: apply_edits(db, plan), near=near if near is not None else {plan.slug}
+        )
     ]
 
 

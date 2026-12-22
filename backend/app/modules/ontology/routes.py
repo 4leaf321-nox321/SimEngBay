@@ -1954,9 +1954,14 @@ def rename_interface_option(
             "옮기세요."
         )
     # 구현 타입 이름은 **한 번** 읽는다 — 타입마다 인터페이스 전부를 다시 읽으면 타입 수의
-    # 제곱이 된다(SP 3196156 그대로였다, 타입이 수천 개 쌓인 시험 DB 에서 한 번에 87초).
+    # 제곱이 된다(SP 3196156 그대로였다, 타입이 수천 개 쌓인 시험 DB 에서 한 번에 87초). 구현
+    # 타입만 `slug IN` 으로 읽는다 — 타입 전부를 싣고 거르지 않는다(SP ADR 0105 §2.3).
     names = interfaces.implementers(interfaces.load(db), slug)
-    implementers = [one for one in db.scalars(select(ObjectType)) if one.slug in names]
+    implementers = list(
+        db.scalars(
+            select(ObjectType).where(ObjectType.slug.in_(names)).order_by(ObjectType.slug)
+        )
+    )
     total = 0
     for one in implementers:
         prop = db.scalar(
@@ -3264,7 +3269,9 @@ def _property_deletion(
     def drop() -> None:
         db.execute(delete(PropertyDef).where(PropertyDef.id == row.id))
 
-    found.warnings.extend(retype.breaking(db, drop))
+    # 지우는 칸은 그 타입의 것이다 — 그 타입에서 걸음으로 닿지 않는 뷰 · 지표는 다시 짓지
+    # 않는다(`retype._around`, SP ADR 0105 §2.6).
+    found.warnings.extend(retype.breaking(db, drop, near={owner.slug}))
     field = f"properties.{row.key}"
     for feed in db.scalars(select(DataSource).where(DataSource.type_id == owner.id)):
         columns = (feed.mapping or {}).get("columns") or []

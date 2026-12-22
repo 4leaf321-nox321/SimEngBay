@@ -80,7 +80,11 @@ class RefKind:
 
 def kinds(db: Session) -> dict[str, RefKind]:
     """이 설치의 참조 칸 전부 — 양 끝이 **객체 타입**(원 표 아님)인 것만. 대상이 인터페이스면
-    그 구현 타입들이 끝이다."""
+    그 구현 타입들이 끝이다. 줄줄이 부르는 검사에서는 한 번만 읽는다(`interfaces.held`)."""
+    return interfaces.remembered(db, "refedges.kinds", lambda: _kinds(db))
+
+
+def _kinds(db: Session) -> dict[str, RefKind]:
     types = {row.slug: row for row in db.scalars(select(ObjectType))}
     by_id = {row.id: row for row in types.values()}
     ends = interfaces.load_ends(db)

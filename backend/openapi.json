@@ -14232,7 +14232,7 @@
           "objects"
         ],
         "summary": "Object History",
-        "description": "이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서\n왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.",
+        "description": "이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서\n왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.\n\n**최근 것부터 쪽 상한까지**(화면 200 · API 토큰 2,000) — 더 오래된 기록이 있으면 머리\n`X-SP-Truncated: true` 와 다음 쪽의 `X-SP-Next-Before` 가 붙는다(`X-SP-Total` 은 전체\n기록 수). 쪽으로 읽는 길은 `GET .../history/page` 다. 전에는 상한 없이 전부를 읽어, 관계\n기록이 수만 건인 객체는 이력을 열 때마다 수십 MB 응답이 나갔다(SP ADR 0123 L3).",
         "operationId": "object_history_api_objects__type_slug___object_id__history_get",
         "parameters": [
           {
@@ -14266,6 +14266,109 @@
                     "$ref": "#/components/schemas/HistoryEntryOut"
                   },
                   "title": "Response Object History Api Objects  Type Slug   Object Id  History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/objects/{type_slug}/{object_id}/history/page": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Object History Page",
+        "description": "이 객체의 이력을 **쪽으로** — 최근 것이 앞, `next_before` 가 있으면 더 오래된 기록이\n있다. `total` 은 그 갈래의 전체 기록 수, `counts` 는 값 기록(`object`) · 관계 기록\n(`relation`) 수 — 관계 기록이 많은 객체는 `kind=object` 로 값 기록만 넘긴다. 그 시점의\n값(`snapshot`)은 지금 값에서 그 쪽까지만 거꾸로 되짚는다. 볼 수 있는 사람은 누구나.",
+        "operationId": "object_history_page_api_objects__type_slug___object_id__history_page_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Type Slug"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "쪽 크기 — 기본 50, 화면(로그인 세션) 200 · API 토큰 2,000 까지",
+              "title": "Limit"
+            },
+            "description": "쪽 크기 — 기본 50, 화면(로그인 세션) 200 · API 토큰 2,000 까지"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터.",
+              "title": "Before"
+            },
+            "description": "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터."
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(all|object|relation)$",
+              "description": "`object` 는 값 기록(이 객체의 값 · 문서 · 첨부)만, `relation` 은 관계 기록(이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)만",
+              "default": "all",
+              "title": "Kind"
+            },
+            "description": "`object` 는 값 기록(이 객체의 값 · 문서 · 첨부)만, `relation` 은 관계 기록(이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)만"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryPageOut"
                 }
               }
             }
@@ -44939,6 +45042,53 @@
           "snapshot"
         ],
         "title": "HistoryEntryOut"
+      },
+      "HistoryPageOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntryOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "counts",
+          "limit"
+        ],
+        "title": "HistoryPageOut",
+        "description": "이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`)."
       },
       "HistoryRunOut": {
         "properties": {

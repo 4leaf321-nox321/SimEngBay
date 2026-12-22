@@ -21,7 +21,8 @@
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
   이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
+  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10), `object_history` 를 쪽으로 —
+  반환이 봉투 `{items, total, counts, limit, next_before}`(L3).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -2294,14 +2295,35 @@ async def object_get(
 
 
 @tool()
-async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
+async def object_history(
+    ctx: Context,
+    type_slug: str,
+    object_id: str,
+    limit: int = 50,
+    before: str | None = None,
+    kind: str = "all",
+) -> Any:
     """객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    **쪽으로 온다**: `{items, total, counts, limit, next_before}`. `items` 는 최근 것부터
+    `limit`(기본 50, 2,000 까지)건이고, `next_before` 가 있으면 더 오래된 기록이 있다 —
+    `before=<next_before>` 로 다시 부른다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고
+    답하지 않는다. `counts` 는 값 기록(`object`) · 관계 기록(`relation`) 수다 — 많이 이어진
+    객체(공통 부품 · 공급사)는 관계 기록이 수만 건이라, 「작년엔 무슨 값이었나」 는
+    `kind="object"`(값 기록만)로, 「언제 무엇과 이어졌나」 는 `kind="relation"` 으로 넘긴다.
 
     값 기록에는 `snapshot`(그 시점의 값 전체)이 붙는다. 되돌리기는 `object_restore(entry_id)` —
     **어느 시점으로 갈지는 사람이 정한다**(저장과 같은 검증을 거친다). 묶음 가져오기로 남은
     기록에는 `run`(그 묶음 판 · 관리 이름 · 원천의 실행 `origin` · 이 객체의 출처를 원천에서
     보는 `trace_url`)이 붙는다 — 「어디서 왔나」 는 이것으로 답한다."""
-    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
+    params: list[tuple[str, Any]] = [("limit", limit)]
+    if before:
+        params.append(("before", before))
+    if kind and kind != "all":
+        params.append(("kind", kind))
+    return await _get(
+        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history/page", params=params
+    )
 
 
 @tool()

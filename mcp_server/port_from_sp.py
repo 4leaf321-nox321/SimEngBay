@@ -385,6 +385,47 @@ for old, new in (
        병합은 되돌리지 않아 되돌릴 줄이 없다(`bundle_undo` 계획을 보면 병합한 객체가 까닭과
        함께 `unchanged` 로만 선다). 「이미 되돌린 판」 · 「기록이 지워진 판」 이 아니다.\"\"\"""",
     ),
+    # 객체 이력을 쪽으로(SP ADR 0123 L3) — 백엔드가 `GET .../history/page` 를 받았다. 옛 경로는
+    # 쪽 상한(토큰 2,000)까지만 주므로, 도구는 쪽 경로를 부르고 **반환이 목록에서 봉투로**
+    # 바뀐다(`{items, total, counts, limit, next_before}`). SP 의 같은 도구 글에서 근거(`evidence`,
+    # SP ADR 0110 — 이 플랫폼에 없음) 문장은 이 판의 글에 없어 싣지 않는다.
+    (
+        """async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
+    \"\"\"객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    값 기록에는""",
+        """async def object_history(
+    ctx: Context,
+    type_slug: str,
+    object_id: str,
+    limit: int = 50,
+    before: str | None = None,
+    kind: str = "all",
+) -> Any:
+    \"\"\"객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    **쪽으로 온다**: `{items, total, counts, limit, next_before}`. `items` 는 최근 것부터
+    `limit`(기본 50, 2,000 까지)건이고, `next_before` 가 있으면 더 오래된 기록이 있다 —
+    `before=<next_before>` 로 다시 부른다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고
+    답하지 않는다. `counts` 는 값 기록(`object`) · 관계 기록(`relation`) 수다 — 많이 이어진
+    객체(공통 부품 · 공급사)는 관계 기록이 수만 건이라, 「작년엔 무슨 값이었나」 는
+    `kind="object"`(값 기록만)로, 「언제 무엇과 이어졌나」 는 `kind="relation"` 으로 넘긴다.
+
+    값 기록에는""",
+    ),
+    (
+        """    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
+""",
+        """    params: list[tuple[str, Any]] = [("limit", limit)]
+    if before:
+        params.append(("before", before))
+    if kind and kind != "all":
+        params.append(("kind", kind))
+    return await _get(
+        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history/page", params=params
+    )
+""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
@@ -552,7 +593,8 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
   이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
+  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10), `object_history` 를 쪽으로 —
+  반환이 봉투 `{items, total, counts, limit, next_before}`(L3).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -736,6 +778,16 @@ GUIDE_FIXES = (
         "  표식(`tombstones`)의 병합만 한 판이다(코어 구독 · 허브 묶음 — 병합은 되돌리지 않아 되돌릴\n"
         "  줄이 없다). 셋째를 「이미 되돌린 판」 · 「기록이 지워진 판」 으로 옮기지 않는다.\n",
     ),
+    # SP 판 뒤의 고침(위의 도구 바꿔 쓰기와 짝) — 객체 이력을 쪽으로(SP ADR 0123 L3).
+    (
+        "`snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` — 그 `snapshot` 을\n"
+        "사람에게 보이고 그가 고른 시점으로만.\n",
+        "`snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` — 그 `snapshot` 을\n"
+        "사람에게 보이고 그가 고른 시점으로만. **쪽으로 온다** — `items` 는 최근 것부터 `limit`(기본\n"
+        "50)건, `next_before` 가 있으면 `before=<next_before>` 로 더 오래된 쪽을 읽는다(끝까지 안 읽고\n"
+        "「처음부터 그 값」 이라 하지 않는다). `counts` 가 값 기록 · 관계 기록 수다 — 관계가 수만 건인\n"
+        '객체는 `kind="object"`(값 기록만) · `kind="relation"` 으로 따로 넘긴다.\n',
+    ),
 )
 for old, new in GUIDE_FIXES:
     assert guide.count(old) == 1, old[:60]
@@ -908,6 +960,29 @@ for old, new in (
     (
         'origin({"host": "10.0.0.5:8042"}) == "http://10.0.0.5:8040"',
         'origin({"host": "10.0.0.5:8072"}) == "http://10.0.0.5:8070"',
+    ),
+    # SP 판 뒤의 고침(ADR 0123 L3) — `object_history` 가 쪽 봉투로 온다.
+    (
+        """    history = bot.call(server.object_history, slug, small["id"])
+    assert history[0]["kind"] == "object" and "properties.power" in history[0]["changes"]
+""",
+        """    history = bot.call(server.object_history, slug, small["id"])
+    first = history["items"][0]
+    assert first["kind"] == "object" and "properties.power" in first["changes"]
+    # 쪽으로 온다 — 수가 먼저 오고, 더 오래된 기록은 `next_before` 로 넘긴다.
+    assert history["total"] == 2 and history["counts"] == {"object": 2, "relation": 0}
+    page = bot.call(server.object_history, slug, small["id"], limit=1, kind="object")
+    assert len(page["items"]) == 1 and page["next_before"] == page["items"][0]["id"]
+    older = bot.call(server.object_history, slug, small["id"], before=page["next_before"])
+    assert [one["action"] for one in older["items"]] == ["object.create"]
+    assert older["next_before"] is None
+""",
+    ),
+    (
+        """    first = bot.call(server.object_history, kind, bolt["id"])[-1]
+""",
+        """    first = bot.call(server.object_history, kind, bolt["id"])["items"][-1]
+""",
     ),
 ):
     assert backend.count(old) == 1, old[:60]

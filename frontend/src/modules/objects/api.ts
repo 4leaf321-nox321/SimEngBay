@@ -454,6 +454,21 @@ export interface HistoryEntry {
   } | null
 }
 
+/** 이력의 갈래 — 전부 · 값 기록(이 객체의 기록) · 관계 기록(이 객체가 한쪽 끝인 관계 · 제안). */
+export type HistoryKind = 'all' | 'object' | 'relation'
+
+/** 이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`). */
+export interface HistoryPage {
+  items: HistoryEntry[]
+  /** 이 갈래의 전체 기록 수 — 쪽과 상관없이. */
+  total: number
+  /** 갈래마다 기록 수 — `object`(값 기록) · `relation`(관계 기록). */
+  counts: Record<string, number>
+  limit: number
+  /** 더 오래된 기록이 있으면 다음 쪽의 `before` — 없으면 이력의 끝. */
+  next_before: string | null
+}
+
 /** 조건 하나 — `f.<칸>.<연산>=<값>`. 칸 안에서는 `in` 으로 OR, 칸끼리는 AND. */
 export interface Condition {
   field: string
@@ -1479,9 +1494,22 @@ export const objectApi = {
     api.post<ObjectRow>(`/objects/${typeSlug}`, body),
   update: (typeSlug: string, id: string, body: Record<string, unknown>) =>
     api.patch<ObjectRow>(`/objects/${typeSlug}/${id}`, body),
-  /** 이 객체의 이력 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. */
-  history: (typeSlug: string, id: string) =>
-    api.get<HistoryEntry[]>(`/objects/${typeSlug}/${id}/history`),
+  /**
+   * 이 객체의 이력 한 쪽 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. `before` 는 앞 쪽의
+   * `next_before`, `kind` 로 값 기록 · 관계 기록만 받는다(관계가 수만 건인 객체).
+   */
+  history: (
+    typeSlug: string,
+    id: string,
+    opts: { before?: string | null; kind?: HistoryKind; limit?: number } = {},
+  ) => {
+    const params = new URLSearchParams()
+    if (opts.limit) params.set('limit', String(opts.limit))
+    if (opts.before) params.set('before', opts.before)
+    if (opts.kind && opts.kind !== 'all') params.set('kind', opts.kind)
+    const text = params.toString()
+    return api.get<HistoryPage>(`/objects/${typeSlug}/${id}/history/page${text ? `?${text}` : ''}`)
+  },
   /**
    * 그 시점 값으로 고친다 — 저장과 같은 검증을 거쳐서. `baseUpdatedAt` 은 견준 화면을 그린 객체의
    * `updated_at` — 그 사이 누가 수정했으면 409(OBJECTS-0162, `isStaleEdit`).

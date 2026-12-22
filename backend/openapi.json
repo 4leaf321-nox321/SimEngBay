@@ -49563,6 +49563,14 @@
           "relations_dropped": {
             "type": "integer",
             "title": "Relations Dropped"
+          },
+          "unfilled": {
+            "items": {
+              "$ref": "#/components/schemas/MergeUnfilledOut"
+            },
+            "type": "array",
+            "title": "Unfilled",
+            "default": []
           }
         },
         "type": "object",
@@ -49573,6 +49581,30 @@
           "relations_dropped"
         ],
         "title": "MergeResultOut"
+      },
+      "MergeUnfilledOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "reason"
+        ],
+        "title": "MergeUnfilledOut",
+        "description": "병합이 채우지 않은 이긴 쪽의 빈 칸 하나 — 값은 싣지 않는다(읽는 사람이 진 쪽(남의 부서\n것일 수 있다)을 못 볼 수 있다). 진 쪽의 값은 지운 진 쪽에 남는다(SP ADR 0123 G9)."
       },
       "MetricIn": {
         "properties": {

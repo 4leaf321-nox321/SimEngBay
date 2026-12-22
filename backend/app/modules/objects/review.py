@@ -1035,6 +1035,9 @@ def apply_duplicate(db: Session, user: User, item: Item, value: str, in_job: boo
         raise Conflict(code("REVIEW", 6), "타입이 없습니다.")
     managed.require_objects_editable(object_type, what="병합하지")
     merged = 0
+    # 부서를 넘는 병합에서 채우지 않은 칸(`lifecycle._unfilled`, SP ADR 0123 G9) — 결과의 말에
+    # 함께 싣는다.
+    unfilled: list[dict[str, str]] = []
     for loser in [one for one in members.values() if one.id != winner.id]:
         try:
             # 병합 화면과 같은 문턱 — 지는 쪽도 고칠 수 있어야 한다(`merge_into` 는 이긴 쪽을
@@ -1044,16 +1047,30 @@ def apply_duplicate(db: Session, user: User, item: Item, value: str, in_job: boo
             )
             # **병합은 스스로 커밋한다** — 앞의 것이 들어간 뒤 뒤의 것이 막히면 들어간 수를
             # 말한다.
-            lifecycle.merge_into(db, user, loser, object_type, winner, inline=not in_job)
+            done = lifecycle.merge_into(
+                db, user, loser, object_type, winner, inline=not in_job
+            )
         except AppError as refused:
             if not merged:
                 raise
             db.rollback()
+            note = _unfilled_note(unfilled)
             return Applied(
-                rows=merged, message=f"{merged}개만 병합 — 나머지는 막힘: {refused.message}"
+                rows=merged,
+                message=f"{merged}개만 병합 — 나머지는 막힘: {refused.message}"
+                + (f" {note}" if note else ""),
             )
         merged += 1
-    return Applied(rows=merged)
+        unfilled += list(done.get("unfilled") or [])
+    return Applied(rows=merged, message=_unfilled_note(unfilled))
+
+
+def _unfilled_note(unfilled: list[dict[str, str]]) -> str:
+    """병합이 채우지 않은 칸을 한 줄로 — 「채우지 않은 칸: 시리얼(이긴 쪽의 부서에 …)」."""
+    if not unfilled:
+        return ""
+    shown = " · ".join(f"{one['label']}({one['reason']})" for one in unfilled)
+    return f"채우지 않은 칸: {shown}"
 
 
 def undo_ignore_only(

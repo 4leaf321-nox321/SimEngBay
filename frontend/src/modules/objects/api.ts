@@ -394,6 +394,18 @@ export interface MergeResult {
   property_refs: number
   relations_moved: number
   relations_dropped: number
+  /**
+   * 채우지 않은 칸 — 부서를 넘는 병합에서 진 쪽의 유일 값이 이긴 쪽 부서의 다른 객체와 같아 이긴
+   * 쪽 빈 칸에 채우지 않은 것. 값은 오지 않는다(진 쪽에 남는다, SP ADR 0123 G9).
+   */
+  unfilled?: MergeUnfilled[]
+}
+
+/** 병합이 채우지 않은 칸 하나. */
+export interface MergeUnfilled {
+  key: string
+  label: string
+  reason: string
 }
 
 /** 그 시점의 값 전체 — 지금 값에서 기록을 거꾸로 대어 재구성한 것. */

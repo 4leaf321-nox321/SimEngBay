@@ -1279,6 +1279,54 @@ def test_병합_후보는_원래_병합으로_가고_복원은_없다고_말한�
     assert other and other_twin
 
 
+def test_부서를_넘는_병합_후보는_채우지_않은_칸을_결과의_말에_싣는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """검토함의 병합도 같은 병합(`lifecycle.merge_into`)이다 — 이긴 쪽 부서에 같은 유일 값이
+    있으면 그 칸을 채우지 않고, 적용 결과의 말이 그 칸을 알린다(SP ADR 0123 G9)."""
+    kind = _make_type(
+        client, admin, label="장비", key_policy="optional", key_scope="workspace"
+    )
+    _make_property(
+        client, admin, kind, key="serial", label="시리얼", data_type="text", unique=True
+    )
+    far = Workspace(slug=f"team-{uuid.uuid4().hex[:8]}", name="다른 팀")
+    db.add(far)
+    db.commit()
+    keep = _make_object(client, admin, kind, label="펌프")
+    _make_object(client, admin, kind, label="예비 펌프", properties={"serial": "S-1"})
+    _make_object(
+        client,
+        admin,
+        kind,
+        label="펌프",
+        properties={"serial": "S-1"},
+        workspace_slug=far.slug,
+    )
+
+    (item,) = _items(client, admin, kind="duplicate", type=kind)["items"]
+    plan = _plan(
+        client,
+        admin,
+        decisions=[
+            {
+                "kind": "duplicate",
+                "item_id": item["id"],
+                "action": "choose",
+                "value": keep["id"],
+            }
+        ],
+    )
+    done = _apply(client, admin, plan)
+    assert done.status_code == 200, done.text
+    (outcome,) = done.json()["outcomes"]
+    assert outcome["status"] == "done" and outcome["rows"] == 1
+    assert outcome["message"] == f"채우지 않은 칸: 시리얼({lifecycle.UNFILLED_TAKEN})"
+    db.expire_all()
+    winner = db.get(ObjectInstance, uuid.UUID(keep["id"]))
+    assert winner is not None and "serial" not in (winner.properties or {})
+
+
 # --- 권한 ----------------------------------------------------------------------------
 
 

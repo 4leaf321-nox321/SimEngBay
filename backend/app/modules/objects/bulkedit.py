@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
-from app.modules.objects import humanedits
+from app.modules.objects import humanedits, keylock
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance
 from app.modules.objects.services import (
     audit_state,
@@ -394,6 +394,17 @@ def apply_to(
         else:
             key = field_name.split(".", 1)[-1]
             row.properties = patched_properties(defs, row.properties, {key: value})
+
+
+def writes_unique(object_type: ObjectType, defs: list[PropertyDef], field_name: str) -> bool:
+    """이 칸을 고치면 식별자 · 유일 값의 겹침을 볼 일이 생기나 — 유일 칸이거나, 범위가 부서인
+    타입의 부서 옮기기(옮겨 갈 부서에서 식별자 · 유일 값을 다시 본다, SP ADR 0105 2.1)."""
+    if field_name == "workspace":
+        return object_type.key_scope == "workspace" and keylock.guarded(object_type, defs)
+    if field_name in FIXED_FIELDS:
+        return False
+    key = field_name.split(".", 1)[-1]
+    return any(one.key == key and one.unique for one in defs)
 
 
 def ids_of(raw: list[uuid.UUID]) -> list[uuid.UUID]:

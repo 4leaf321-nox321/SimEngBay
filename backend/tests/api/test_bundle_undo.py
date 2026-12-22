@@ -30,8 +30,9 @@ from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelatio
 from app.shared import events
 from app.shared.errors import code
 from tests.api.conftest import Signed, bundle_import, finish_job, work_until
+from tests.api.test_object_key_race import _blocked_or_done
 from tests.api.test_ontology import _link, _make_object, _make_relation, _make_type
-from tests.api.test_relation_race import _blocked_or_done, _held_add
+from tests.api.test_relation_race import _held_add
 
 
 def _uniq(base: str) -> str:

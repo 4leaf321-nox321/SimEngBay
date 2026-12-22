@@ -26,7 +26,7 @@ from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
 from app.modules.metrics.models import MetricDef
-from app.modules.objects import bulk, purge, refedges, typecounts
+from app.modules.objects import bulk, keylock, purge, refedges, typecounts
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import proposals as objects_proposals
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
@@ -3269,6 +3269,11 @@ def _move_type(
     path = f"/api/ontology/types/{slug}/move"
     if inline and _too_big_to_plan(db, source):
         raise _plan_as_job(106, path, rename.PLAN_INLINE_OBJECTS)
+    if payload.apply:
+        # **계획을 세우기 전에** 두 타입을 혼자 쓰기로 잡는다(`objects.keylock`, SP ADR 0105
+        # 2.1) — 계획이 본 「겹치는 식별자 · 유일 값 없음」 과 옮기기 사이에 대상에 같은 값이
+        # 들어오거나 원 타입의 식별자가 바뀌지 않게.
+        keylock.hold_types(db, [source, target])
     plan = move.plan(
         db,
         source,

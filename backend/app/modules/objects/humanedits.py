@@ -107,19 +107,13 @@ def restore(row: ObjectInstance, marks: Any) -> list[str]:
 
     표시를 지우는 것은 사람이 그렇게 정했을 때만이다 — 「덮어라」 고 정한 판을 되돌리면 그
     결정도 무른 것이라, 값만 돌아오고 표시가 없으면 다음 적재가 그 값을 다시 덮는다."""
-    fresh = returning(row, marks)
-    if fresh:
-        row.human_edits = {**of(row), **fresh}
-    return sorted(fresh)
-
-
-def returning(row: ObjectInstance, marks: Any) -> dict[str, str]:
-    """`restore` 가 다시 붙일 표시 — 지금 없는 칸만. 아무것도 안 바꾼다(되돌리기 계획이 적용과
-    같은 줄을 쓰게)."""
     if not isinstance(marks, dict) or not marks:
-        return {}
+        return []
     current = of(row)
-    return {str(name): str(when) for name, when in marks.items() if name not in current}
+    fresh = {str(name): str(when) for name, when in marks.items() if name not in current}
+    if fresh:
+        row.human_edits = {**current, **fresh}
+    return sorted(fresh)
 
 
 def label_of(name: str, defs: list[PropertyDef] | None = None) -> str:

@@ -9,6 +9,11 @@
 트랜잭션 안에서 바깥에 보내면 롤백된 변경이 이미 나가 있다. 그래서 세션에 **모아 두었다가**
 `after_commit` 에 한 번에 내보내고, `after_rollback` 이면 버린다.
 
+**세이브포인트는 커밋이 아니다.** SQLAlchemy 는 세이브포인트를 놓을 때(RELEASE)도
+`after_commit` 을, 거둘 때도 `after_rollback` 을 부른다. 놓을 때 내보내던 때는 바깥이 끝내
+롤백된 변경이 이미 나갔다 — 미리 본 것과 달라져 취소된 묶음 되돌리기가 「삭제했습니다」 를
+알렸다. 놓으면 바깥이 커밋될 때까지 들고 있고, 거두면 그 안에서 적은 것만 버린다.
+
 ## 레지스트리
 
 `shared` 는 도메인을 모른다. 듣는 쪽(웹훅 모듈)이 `register_listener` 로 등록하고
@@ -29,11 +34,14 @@ from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 logger = logging.getLogger(__name__)
 
 _KEY = "change_events"
+
+#: 열린 세이브포인트마다 그것이 시작할 때 적혀 있던 건수 — 거두면 거기까지만 남긴다.
+_MARKS = "change_events_marks"
 
 #: 이 세션의 커밋을 **바깥에 알리지 않고 모아 두는** 자리. `hold` 가 연다.
 _HOLD = "change_events_held"
@@ -150,8 +158,22 @@ def drop_held(db: Session) -> None:
     db.info.pop(_KEY, None)
 
 
+@event.listens_for(Session, "after_transaction_create")
+def _mark(session: Session, transaction: SessionTransaction) -> None:
+    if transaction.nested:
+        session.info.setdefault(_MARKS, []).append(len(session.info.get(_KEY, ())))
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _unmark(session: Session, transaction: SessionTransaction) -> None:
+    if transaction.nested:
+        session.info[_MARKS].pop()
+
+
 @event.listens_for(Session, "after_commit")
 def _flush(session: Session) -> None:
+    if session.in_nested_transaction():
+        return  # 세이브포인트를 놓았을 뿐이다 — 바깥이 커밋될 때 내보낸다
     staged: list[ChangeEvent] = session.info.pop(_KEY, [])
     if _HOLD in session.info:
         session.info[_HOLD].extend(staged)
@@ -180,4 +202,8 @@ def _call(listener: Listener, staged: list[ChangeEvent]) -> None:
 
 @event.listens_for(Session, "after_rollback")
 def _discard(session: Session) -> None:
+    if session.in_nested_transaction():
+        # 세이브포인트만 거둔다 — 그 전에 적은 것은 바깥의 것이다.
+        del session.info.get(_KEY, [])[session.info[_MARKS][-1] :]
+        return
     session.info.pop(_KEY, None)

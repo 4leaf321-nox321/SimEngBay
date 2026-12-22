@@ -371,6 +371,20 @@ for old, new in (
         return await _wait_job(ctx, job, JOB_WAIT_MAX)
     return got""",
     ),
+    # 병합만 한 판(SP ADR 0123 E3) — 무덤의 병합을 되돌릴 기록에 표시 줄로 남기자 그런 판도
+    # 목록에 남는데, 되돌릴 줄이 없어 `undoable` 이 거짓이다. 그것을 「이미 되돌린 판」 ·
+    # 「기록이 지워진 판」 으로 옮기지 않게 까닭 셋을 밝힌다.
+    (
+        """    적용한 묶음만 있다(미리 보기는 아무것도 안 바꾼다). `undoable` 이 거짓이면 되돌릴 수
+    없다 — 이미 되돌렸거나 보관 기간(30일)이 지나 기록을 지웠다.\"\"\"""",
+        """    적용한 묶음만 있다(미리 보기는 아무것도 안 바꾼다). `undoable` 이 거짓이면 되돌릴 수
+    없다 — 까닭은 셋이고 사람에게 옮길 때 섞지 않는다:
+    ① 이미 되돌렸다 — `undone_at` · `undo_note` 가 있다.
+    ② 보관 기간(기본 30일)이 지나 되돌릴 기록을 지웠다 — `at` 이 그보다 오래됐다.
+    ③ 삭제 표식(`tombstones`)의 병합만 한 판이다 — 코어 구독 · 허브 묶음이 흔히 그렇다.
+       병합은 되돌리지 않아 되돌릴 줄이 없다(`bundle_undo` 계획을 보면 병합한 객체가 까닭과
+       함께 `unchanged` 로만 선다). 「이미 되돌린 판」 · 「기록이 지워진 판」 이 아니다.\"\"\"""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
@@ -537,7 +551,8 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
   통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
-  이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3).
+  이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
+  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -711,6 +726,15 @@ GUIDE_FIXES = (
         "  1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은 값일 수 있다고 함께 말한다. 앞 기간은\n"
         "  `period_to`(=`shown_from`) · `period_from` 으로 좁혀 다시 묻는다. 분석은 같은 내용이 `caveats` 의\n"
         "  `earlier_excluded` 로 온다.\n",
+    ),
+    # SP 판 뒤의 고침(위의 도구 바꿔 쓰기와 짝) — 병합만 한 판의 `undoable`(SP ADR 0123 E3).
+    (
+        "- `bundle_runs(limit=)` — 넣은 판들(적용한 것만). `undoable` 이 거짓이면 이미 되돌렸거나\n"
+        "  보관 기간(30일)이 지난 것이다.\n",
+        "- `bundle_runs(limit=)` — 넣은 판들(적용한 것만). `undoable` 이 거짓인 까닭은 셋이다 — 이미\n"
+        "  되돌렸다(`undone_at` 이 있다), 보관 기간(기본 30일)이 지나 되돌릴 기록을 지웠다, 삭제\n"
+        "  표식(`tombstones`)의 병합만 한 판이다(코어 구독 · 허브 묶음 — 병합은 되돌리지 않아 되돌릴\n"
+        "  줄이 없다). 셋째를 「이미 되돌린 판」 · 「기록이 지워진 판」 으로 옮기지 않는다.\n",
     ),
 )
 for old, new in GUIDE_FIXES:

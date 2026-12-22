@@ -66,6 +66,13 @@ GRAPH_AUTO_PAUSED = "graph.auto_paused"
 멈추는 사이 끊긴 작업(재시작 · 갱신)은 실패로 안 센다. 종류마다 **`NOTICE_EVERY` 안에 한
 번만.**"""
 
+JOB_OVERRUN = "job.overrun"
+"""도는 데이터 작업이 그 종류의 예상 최대 시간(`jobs.kinds.max_seconds_of`)을 넘겼다 —
+박동은 살아 있어 「멎은 작업 복구」 가 안 거둔다. 시스템 관리자에게 **작업마다 한
+번만**(`every=None`). 작업은 죽이지 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있고,
+판단은 사람의 몫이다.
+해석 작업(`simulations`)은 따로다 — 솔버 시간 제한이 거기서 끊는다(SP ADR 0105 §3.2)."""
+
 NOTICE_EVERY = timedelta(hours=20)
 """같은 일을 되풀이해 알리지 않는 간격 — 멈춘 상태가 사람이 고칠 때까지 차례마다 다시 서므로,
 하루에 한 번쯤이면 잊지 않게 하면서 종을 잡음으로 만들지 않는다(`files/gc.HALT_NOTICE_EVERY` 와
@@ -178,9 +185,11 @@ def notify_system_admins_once(
     body: str | None = None,
     link: str | None = None,
     now: datetime | None = None,
+    every: timedelta | None = NOTICE_EVERY,
 ) -> bool:
-    """`notify_system_admins` 와 같되 **같은 알림(종류 · 제목 · 링크)이 `NOTICE_EVERY` 안에
-    이미 갔으면 안 보낸다.** 보냈으면 참. 부르는 쪽이 커밋한다.
+    """`notify_system_admins` 와 같되 **같은 알림(종류 · 제목 · 링크)이 `every` 안에 이미
+    갔으면 안 보낸다.** 보냈으면 참. 부르는 쪽이 커밋한다. `every` 가 None 이면 **한 번 간
+    알림은 다시 안 보낸다**(작업마다 한 번 — 오래 도는 작업, 링크에 작업 id).
 
     멈춘 상태(받는 쪽이 죽은 웹훅 · 계속 실패하는 정리 · 실패로 멈춘 자동 계산)는 사람이 고칠
     때까지 차례마다 다시 선다 — 그때마다 알리면 1분에 하나씩 쌓이고, 사람은 그 종류를 통째로
@@ -189,17 +198,14 @@ def notify_system_admins_once(
     서버의 워커가 함께 봐도 한 번이다. 견주는 것은 **칸에 맞춘** 제목 · 링크다 — 저장된
     그대로와 견줘야 이름이 긴 웹훅의 알림도 한 번이다."""
     title, link = fit_title(title), fit_link(link)
-    since = (now or datetime.now(UTC)) - NOTICE_EVERY
-    recent = db.scalar(
-        select(Notification.id)
-        .where(
-            Notification.kind == kind,
-            Notification.title == title,
-            Notification.link.is_not_distinct_from(link),
-            Notification.created_at >= since,
-        )
-        .limit(1)
-    )
+    same = [
+        Notification.kind == kind,
+        Notification.title == title,
+        Notification.link.is_not_distinct_from(link),
+    ]
+    if every is not None:
+        same.append(Notification.created_at >= (now or datetime.now(UTC)) - every)
+    recent = db.scalar(select(Notification.id).where(*same).limit(1))
     if recent is not None:
         return False
     notify_system_admins(db, kind=kind, title=title, body=body, link=link)

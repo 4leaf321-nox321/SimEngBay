@@ -70,6 +70,7 @@ def _world(
         webhook_services, "purge_old_deliveries", counted("purge_old_deliveries")
     )
     monkeypatch.setattr(webhook_services, "pending_count", lambda _db: 0)
+    monkeypatch.setattr(services, "notify_overruns", counted("notify_overruns"))
     # 넣기(지도 · 계산 · 검토함 · 뜻 찾기 · 별칭)는 가짜 세션에서 돌 수 없다 — 조용히.
     for key in (
         "map_schedule",

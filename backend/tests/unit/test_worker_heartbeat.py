@@ -96,6 +96,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, minutes: int, jobs: set[int]) -> li
     monkeypatch.setattr(notification_services, "purge_old", lambda _db: 0)
     monkeypatch.setattr(webhook_services, "purge_old_deliveries", lambda _db: 0)
     monkeypatch.setattr(webhook_services, "pending_count", lambda _db: 0)
+    monkeypatch.setattr(services, "notify_overruns", lambda _db: 0)
     worker.run_forever()
     return [*beats, clock.now]
 
@@ -176,6 +177,7 @@ def test_고아_첨부_정리가_오래_걸려도_박동과_작업은_이어진�
     monkeypatch.setattr(notification_services, "purge_old", lambda _db: 0)
     monkeypatch.setattr(webhook_services, "purge_old_deliveries", lambda _db: 0)
     monkeypatch.setattr(webhook_services, "pending_count", lambda _db: 0)
+    monkeypatch.setattr(services, "notify_overruns", lambda _db: 0)
     try:
         worker.run_forever()
     finally:

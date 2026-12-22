@@ -191,6 +191,12 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 2.0
     worker_stale_seconds: int = 300
     """`running` 인데 이만큼 심장박동이 없으면 워커가 죽은 것으로 보고 되돌린다."""
+    job_overrun_factor: float = 1.0
+    """데이터 작업 종류마다의 예상 최대 소요(`jobs.kinds.max_seconds_of` — 큰 계산 12시간 ·
+    파일 6시간 · 타이머 3시간 …)에 곱하는 배율. 박동은 살아 있는데 그보다 오래 `running` 인
+    작업은 데이터 워커가 시스템 관리자에게 **작업마다 한 번** 알린다(죽이지 않는다, SP ADR
+    0105 §3.2). 큰 설치에서 정상적으로 오래 걸리면 2 · 3 으로 늘린다. 0 이면 알리지 않는다.
+    **해석 작업(`simulations`)은 상관없다** — 솔버 시간 제한이 따로 있다."""
     worker_max_attempts: int = 3
 
     view_scope: Literal["all", "department"] = "all"

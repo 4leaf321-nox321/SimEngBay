@@ -57,6 +57,9 @@ ALIAS_SUGGEST_CHECK_EVERY = 60.0
 #: 결정 D3). 엔진은 2분마다 상태를 묻고, 결과는 게시와 상관없이 읽힌다 — 1분이면 사람이
 #: 화면에서 기다리지 않는다.
 AUTOPIPE_FINISH_EVERY = 60.0
+#: 예상보다 오래 도는 데이터 작업(`services.notify_overruns`)을 보는 간격 — 문턱이 시간 단위라
+#: 10분이면 넉넉하다. 알림은 작업마다 한 번이다(SP ADR 0105 §3.2).
+OVERRUN_CHECK_EVERY = 600.0
 #: 고아 첨부 정리는 기동 한 시간 뒤가 첫 차례 — 업데이트로 워커가 자주 다시 떠도 밀리지 않게,
 #: 그렇다고 기동하자마자 저장소 전체를 훑지는 않게.
 GC_FIRST_AFTER = 3600.0
@@ -219,6 +222,7 @@ class Worker:
             Step("semantic", "뜻으로 찾기 자동 계산", SEMANTIC_CHECK_EVERY),
             Step("alias_suggest", "별칭 후보 「이것 아닐까」 계산", ALIAS_SUGGEST_CHECK_EVERY),
             Step("autopipe", "자동 실행 마무리(게시)", AUTOPIPE_FINISH_EVERY),
+            Step("overrun", "오래 실행 중인 작업 알림", OVERRUN_CHECK_EVERY),
             Step("purge", "오래된 기록 정리", PURGE_EVERY),
         ]
         hours = get_settings().filestore_gc_hours
@@ -369,6 +373,16 @@ class Worker:
             finished = autopipe.finish_runs(db)
         if finished:
             log.info("자동 실행 %d개를 마무리했습니다(게시)", finished)
+
+    def _overrun(self) -> None:
+        # 박동은 살아 있는데 그 종류의 예상 최대 소요를 넘긴 작업 — 죽이지 않고 알리기만 한다.
+        # 데이터 작업(`jobs`)만 본다 — 해석 작업은 솔버 시간 제한이 따로 끊는다.
+        with SessionLocal() as db:
+            noticed = services.notify_overruns(db)
+        if noticed:
+            log.warning(
+                "예상보다 오래 실행 중인 작업 %d개를 시스템 관리자에게 알렸습니다", noticed
+            )
 
     def _purge(self) -> None:
         """오래된 것 정리 — **하나하나 제 세션으로.** 하나가 실패해도(작업 폴더의 권한 오류로

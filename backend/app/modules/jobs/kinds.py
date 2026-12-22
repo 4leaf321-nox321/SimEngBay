@@ -123,6 +123,42 @@ class Kind:
     """올리는 파일의 상한을 읽는 **설정 이름** — 종류마다 다르다(2026-10-10). 표 파일(일괄
     입력 · 묶음)은 통째로 메모리에 올려 풀므로 100MB(`job_file_max_bytes`), 사진 zip 은 파일로
     열어 한 장씩 읽으므로 2GB(`job_photos_max_bytes`). 값은 설치가 `.env` 로 정한다."""
+    max_seconds: int = 0
+    """이 종류가 **이보다 오래 돌면 이상하다**고 보는 시간(초) — 넘기면 데이터 워커가 시스템
+    관리자에게 작업마다 한 번 알린다(`services.notify_overruns`). 0 이면 갈래의
+    기본(`max_seconds_of`). 죽이지는 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있다.
+    설치 전체의 배율은 `job_overrun_factor` 다. **해석 작업(`simulations`)은 이 표가 아니다** —
+    솔버 시간 제한이 따로 끊는다(SP ADR 0105 §3.2)."""
+
+
+#: 종류가 따로 적지 않았을 때의 예상 최대 소요(초) — **갈래마다**(`max_seconds_of`). 박동은
+#: 살아 있는데 몇 시간째 `running` 인 작업은 「멎은 작업 복구」 가 거두지 않는다(살아 있는
+#: 워커의 것은 안 빼앗는다) — 잠금을 기다리며 멈춘 질의 · 끝나지 않는 외부 읽기는 화면에서
+#: 영영 「진행 중」 이었다(SP ADR 0105 §3.2). 문턱은 넉넉히 둔다: 넘긴 것은 거의 틀림없이
+#: 이상한 것이어야 알림이 잡음이 안 된다.
+MAX_SECONDS_HEAVY = 12 * 3600
+"""다시 안 돌리는 큰 계산(`retries=False` · `stop_midway` — 지도 · 밤 그래프 계산). 밤에 돌아
+아침까지 끝나는 일이다 — 열두 시간이면 멈춘 것이다."""
+MAX_SECONDS_FILE = 6 * 3600
+"""파일을 받거나 계획 → 적용의 두 단계인 것(일괄 입력 · 사진 · 묶음 · 키 변경 · 옮기기)."""
+MAX_SECONDS_SYSTEM = 3 * 3600
+"""타이머가 넣는 것(`allow_system` — 동기화 · 지표 · 눈여겨볼 것). 다음 차례가 또 들어온다."""
+MAX_SECONDS_DEFAULT = 6 * 3600
+"""나머지(내보내기 · 병합 · 검토함 · 자동 실행 설계점 가져오기)."""
+
+
+def max_seconds_of(spec: Kind) -> int:
+    """그 종류의 예상 최대 소요(초) — 적은 값(`Kind.max_seconds`)이 있으면 그것, 없으면 갈래의
+    기본. 설치의 배율(`job_overrun_factor`)은 부르는 쪽이 곱한다."""
+    if spec.max_seconds > 0:
+        return spec.max_seconds
+    if not spec.retries or spec.stop_midway:
+        return MAX_SECONDS_HEAVY
+    if spec.needs_file or spec.two_step:
+        return MAX_SECONDS_FILE
+    if spec.allow_system:
+        return MAX_SECONDS_SYSTEM
+    return MAX_SECONDS_DEFAULT
 
 
 _registry: dict[str, Kind] = {}
@@ -1339,6 +1375,9 @@ register(
         False,
         webhook_dispatch,
         allow_system=True,
+        # 한 바퀴가 스스로 2분에서 끊는다(`webhooks.RUN_BUDGET_SECONDS`) — 30분이면 멈춘
+        # 것이다.
+        max_seconds=30 * 60,
     )
 )
 register(
@@ -1350,6 +1389,8 @@ register(
         metrics_recompute,
         allow_system=True,
         admin_only=True,
+        # 사람의 「다시 세기」 는 지표 여럿을 한 작업으로 전량 센다.
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1441,6 +1482,8 @@ register(
         datasource_sync,
         allow_system=True,
         admin_only=True,
+        # 처음 받기 · 전량 대조는 몇백만 줄을 읽는다.
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1474,6 +1517,7 @@ register(
         datasource_sync_round,
         allow_system=True,
         admin_only=True,
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1519,6 +1563,8 @@ register(
         semantic_sync,
         allow_system=True,
         admin_only=True,
+        # 하루 한 번의 「전부」 는 CPU 의 Ollama 로 몇십만 객체를 뜻의 자리로 바꾼다.
+        max_seconds=12 * 3600,
     )
 )
 
@@ -1549,6 +1595,8 @@ register(
         alias_suggest,
         allow_system=True,
         admin_only=True,
+        # 스스로 10분에서 멈춘다(`misses.refresh`).
+        max_seconds=3600,
     )
 )
 

@@ -34,7 +34,7 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -75,6 +75,8 @@ INLINE_OBJECTS = 20_000
 PLAN_INLINE_OBJECTS = 1_000_000
 #: 작업이 한 번에 옮기는 객체 수.
 CHUNK = 5_000
+#: 끊어 옮긴 뒤 처음부터 다시 훑는 횟수의 상한 — 보통 둘째 바퀴가 0 이다(SP ADR 0123 G2).
+SWEEPS = 3
 #: 그 타입을 쥐고 있으면 이름을 못 바꾸는 작업 상태.
 ACTIVE = ("queued", "running")
 HOP_KINDS = ("ref", "out", "in")
@@ -759,16 +761,29 @@ def plan_type(db: Session, owner: ObjectType, to: str, *, consumers: list[str]) 
 
 
 def _chunks(db: Session, type_id: uuid.UUID, where: Any) -> Iterable[list[uuid.UUID]]:
-    last: uuid.UUID | None = None
-    while True:
-        query = select(ObjectInstance.id).where(ObjectInstance.type_id == type_id, where)
-        if last is not None:
-            query = query.where(ObjectInstance.id > last)
-        ids = list(db.scalars(query.order_by(ObjectInstance.id).limit(CHUNK)))
-        if not ids:
+    """조건에 맞는 객체 id 를 id 차례로 끊어 준다 — 한 바퀴가 끝나면 **처음부터 다시** 훑는다.
+
+    값을 옮기는 데 몇 분(200만 건에 15분)이 걸리는 동안 다른 트랜잭션(화면 · MCP 의 객체
+    만들기, 둘째 워커)은 아직 옛 정의를 보고 옛 키로 객체를 만든다. id 는 무작위(uuid4)라
+    지나간 자리에 들어온 줄은 한 바퀴로는 빠져, 커밋 뒤 정의에 없는 키로 남았다 — 화면 ·
+    내보내기에 안 보였다(SP ADR 0123 G2). 문장마다 새로 보는(READ COMMITTED) 덕에 다시 훑으면
+    그사이 커밋된 줄이 보인다. 부르는 쪽이 옮긴 줄은 조건에서 빠져야 끝난다(키 옮기기는 옛
+    키가 없어지고, 타입 옮기기는 타입이 바뀐다)."""
+    for _ in range(SWEEPS):
+        last: uuid.UUID | None = None
+        moved = 0
+        while True:
+            query = select(ObjectInstance.id).where(ObjectInstance.type_id == type_id, where)
+            if last is not None:
+                query = query.where(ObjectInstance.id > last)
+            ids = list(db.scalars(query.order_by(ObjectInstance.id).limit(CHUNK)))
+            if not ids:
+                break
+            moved += len(ids)
+            yield ids
+            last = ids[-1]
+        if not moved:
             return
-        yield ids
-        last = ids[-1]
 
 
 _OLD = "CAST(:old AS text)"
@@ -777,7 +792,6 @@ _COPY = text(
     f"UPDATE objects SET properties = properties || jsonb_build_object({_NEW}, "
     f"properties -> {_OLD}) WHERE id = ANY(:ids)"
 )
-_DROP = text(f"UPDATE objects SET properties = properties - {_OLD} WHERE id = ANY(:ids)")
 _MOVE = text(
     f"UPDATE objects SET properties = (properties - {_OLD}) || jsonb_build_object({_NEW}, "
     f"properties -> {_OLD}) WHERE id = ANY(:ids)"
@@ -791,24 +805,37 @@ _EDITS = text(
 def move_values(
     db: Session, owner: ObjectType, old: str, new: str, *, total: int, progress: Progress
 ) -> None:
-    """객체 값의 키만 옮긴다 — `updated_at` 은 그대로. 개정 칸이면 복사 → 개정 칸 → 삭제.
+    """객체 값의 키만 옮긴다 — `updated_at` 은 그대로. 개정 칸이면 복사 → 개정 칸 → 옮기기.
 
-    줄은 id 차례로 끊어 읽는다(앞 끊음의 끝 id 다음부터) — 복사는 옛 키를 남기므로 같은
-    조건으로
-    다시 고르면 같은 줄이 또 잡힌다."""
+    줄은 id 차례로 끊어 읽고(앞 끊음의 끝 id 다음부터), 한 바퀴가 끝나면 처음부터 다시
+    훑는다(`_chunks`) — 도는 동안 옛 키로 들어온 객체도 옮긴다. 복사는 옛 키를 남기므로 새
+    키가 없는 줄만 고른다(다시 훑을 때 같은 줄이 또 잡히지 않게).
+
+    개정 칸의 둘째 걸음은 지우기가 아니라 **옮기기**다 — 복사한 줄은 같은 값을 다시 박고 옛
+    키만 지우고, 복사가 지나간 뒤 옛 키로 들어온 줄은 값을 옮긴다(지우기만 하면 그 값을
+    잃었다, SP ADR 0123 G2)."""
     revision = owner.revision_key == old
-    steps = [_COPY, _DROP] if revision else [_MOVE]
+    has_old = ObjectInstance.properties.has_key(old)
+    steps = 2 if revision else 1
     done = 0
-    for step in steps:
-        if step is _DROP:
-            # 트리거(`object_types_revision`)가 새 칸으로 같은 값을 다시 박는다 — 낡지 않는다.
-            owner.revision_key = new
-            db.flush()
-        for ids in _chunks(db, owner.id, ObjectInstance.properties.has_key(old)):
-            db.execute(step, {"old": old, "new": new, "ids": ids})
-            done += len(ids)
-            if progress is not None:
-                progress("객체 값", done, total * len(steps))
+
+    def moved(count: int) -> None:
+        nonlocal done
+        done += count
+        if progress is not None:
+            progress("객체 값", min(done, total * steps), total * steps)
+
+    if revision:
+        uncopied = and_(has_old, not_(ObjectInstance.properties.has_key(new)))
+        for ids in _chunks(db, owner.id, uncopied):
+            db.execute(_COPY, {"old": old, "new": new, "ids": ids})
+            moved(len(ids))
+        # 트리거(`object_types_revision`)가 새 칸으로 같은 값을 다시 박는다 — 낡지 않는다.
+        owner.revision_key = new
+        db.flush()
+    for ids in _chunks(db, owner.id, has_old):
+        db.execute(_MOVE, {"old": old, "new": new, "ids": ids})
+        moved(len(ids))
     db.execute(_EDITS, {"old": PROP + old, "new": PROP + new, "type_id": owner.id})
 
 

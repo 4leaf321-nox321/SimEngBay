@@ -187,6 +187,45 @@ def test_옮기면_칸_참조_관계_별칭이_따라오고_원_타입은_비고
     assert {one["properties"].get("weight") for one in snapshots} >= {3, 4}
 
 
+def test_옮기는_동안_원_타입에_들어온_객체도_옮긴다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """옮기기는 원 타입을 id 차례로 한 바퀴만 돌았다 — 그 사이 옛 정의를 보고 원 타입에 들어온
+    객체는 지나간 자리에 남아, 옮긴 뒤에도 원 타입에 홀로 남았다. 한 바퀴가 끝나면 처음부터
+    다시 훑는다(키 변경과 같은 `rename._chunks`, SP ADR 0123 G2)."""
+    from app.modules.ontology import move, rename
+    from app.modules.ontology.models import ObjectType
+    from tests.api.test_rename import _late_object
+
+    w = _world(client, admin)
+    for n in range(3):
+        _make_object(client, admin, w["vendor"], label=f"협력사 {n}", properties={"w": n})
+    source = db.scalars(select(ObjectType).where(ObjectType.slug == w["vendor"])).one()
+    target = db.scalars(select(ObjectType).where(ObjectType.slug == w["supplier"])).one()
+    source_id, target_id = source.id, target.id
+    db.rollback()
+    monkeypatch.setattr(rename, "CHUNK", 1)
+    real = rename._chunks
+    late: list[uuid.UUID] = []
+
+    def racing(session: Session, type_id: uuid.UUID, where: Any) -> Any:
+        for ids in real(session, type_id, where):
+            yield ids
+            if not late:
+                late.append(_late_object(source_id, {"w": 9}))
+
+    monkeypatch.setattr(move, "_chunks", racing)
+    done = _move(client, admin, w["vendor"], w["supplier"], apply=True)
+    assert done.status_code == 200 and done.json()["applied"] is True, done.text
+    assert late, "옮기는 사이에 객체를 넣지 못했다"
+    db.expire_all()
+    row = db.get(ObjectInstance, late[0])
+    assert row is not None and row.type_id == target_id, row
+    assert not db.scalars(
+        select(ObjectInstance.id).where(ObjectInstance.type_id == source_id)
+    ).all()
+
+
 def test_막는_것과_버림(client: TestClient, admin: Signed) -> None:
     w = _world(client, admin)
     vendor = w["vendor"]

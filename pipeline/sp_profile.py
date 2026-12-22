@@ -131,6 +131,9 @@ def profile(
         },
         "values_shown": show_values,
     }
+    # ── 0. 수식 오류 — 빈칸으로 읽었다(SP ADR 0123 K4) ─────────────────────
+    if table.formula_errors:
+        out["formula_errors"] = dict(table.formula_errors)
 
     # ── 1. 열마다 ──────────────────────────────────────────────────────────
     out["columns"] = []
@@ -590,6 +593,15 @@ def draft(
                 f"{matched['core']} 의 식별자",
             }
         properties.append({"key": key_of(name, index), "_column": name, **one})
+    errors = result.get("formula_errors")
+    if errors:
+        # 빈칸으로 읽었으니 고를 값 · 모양 · 숫자 몫에 안 든다 — 그 칸이 비는 까닭을 남긴다.
+        notes.append(
+            f"수식 오류 값({' · '.join(errors['kinds'])})은 빈 값으로 읽어 고를 값 · 모양 · "
+            "숫자 몫에서 뺐다 — "
+            + " · ".join(f"{name} {one['count']}" for name, one in errors["columns"].items())
+            + ". 원천의 수식을 고쳐 다시 받을지 사람에게 묻는다(조사의 「0. 수식 오류」)"
+        )
     if any(one["key"].startswith("col_") for one in properties):
         notes.append("머리글을 영문 키로 못 바꾼 칸은 col_<n> — 키를 사람과 정한다")
 
@@ -662,6 +674,8 @@ def brief(result: dict[str, Any]) -> str:
     코어 대조. 값은 없고 수와 열 이름뿐이라 그대로 읽어 전해도 된다."""
     source = result["source"]
     lines = [f"행 {source['rows']} · 열 {len(result['columns'])}"]
+    if result.get("formula_errors"):
+        lines.append(f"먼저 볼 것: 수식 오류 값 {result['formula_errors']['count']}")
     unique = result["unique"]
     if unique["columns"]:
         lines.append("유일한 열: " + ", ".join(unique["columns"]))
@@ -703,8 +717,14 @@ def render(result: dict[str, Any]) -> str:
         "값: "
         + ("그대로" if result["values_shown"] else "가린 패턴(A 영문 · 9 숫자 · 가 한글)"),
         "",
-        "## 1. 열",
     ]
+    if result.get("formula_errors"):
+        lines += [
+            "## 0. 수식 오류(먼저 볼 것)",
+            sp_table.formula_error_line(result["formula_errors"]),
+            "",
+        ]
+    lines += ["## 1. 열"]
     for one in result["columns"]:
         patterns = " · ".join(f"{p} {c}" for p, c, _ in one["patterns"][:3])
         date = f" · 날짜 {one['date_ratio']:.0%}" if one["date_ratio"] else ""

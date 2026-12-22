@@ -105,6 +105,108 @@ class Table:
     sha256: str
     sheet: str = ""
     """엑셀이면 읽은 시트의 이름."""
+    formula_errors: dict[str, Any] = field(default_factory=dict)
+    """수식 오류 칸(`formula_errors_of` — 수 · 종류 · 열마다 수와 행). 값은 빈칸으로 읽었다.
+    없으면 빈 dict."""
+
+
+#: 엑셀이 계산하지 못한 칸의 글 — 엑셀 셀(`t="e"`)이 들고, CSV 로 저장하면 이 글이 그대로
+#: 남는다. **값이 아니다.** 글처럼 읽던 때는 VLOOKUP 이 못 찾은 행의 「#N/A」 가 글 칸에 문제
+#: 없이 실리고, 조사 초안의 고를 값(「#N/A」 · 「대한정밀」 · 「한빛금속」)이 되었다
+#: (SP ADR 0123 K4). 빈칸으로 읽고 조사 · 변환 보고서에 열 · 행을 모은다.
+FORMULA_ERRORS = frozenset(
+    {
+        "#NULL!",
+        "#DIV/0!",
+        "#VALUE!",
+        "#REF!",
+        "#NAME?",
+        "#NUM!",
+        "#N/A",
+        "#GETTING_DATA",
+        "#SPILL!",
+        "#CALC!",
+        "#FIELD!",
+        "#BLOCKED!",
+        "#CONNECT!",
+        "#BUSY!",
+        "#UNKNOWN!",
+        "#ERROR!",
+    }
+)
+#: 보고에 행 번호를 몇 개까지 적나.
+SHOWN_ROWS = 10
+Errors = dict[int, dict[int, str]]
+"""열 번호(0 부터) → (행 번호 → 수식 오류 글)."""
+
+
+def _letters(index: int) -> str:
+    """0 부터 센 열 번호 → 엑셀의 열 이름(0 → A, 26 → AA)."""
+    out = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        out = chr(65 + rest) + out
+    return out
+
+
+def _without_errors(
+    numbered: Iterator[tuple[int, list[str]]], errors: Errors
+) -> Iterator[tuple[int, list[str]]]:
+    """CSV 의 칸에서 엑셀 수식 오류 글(`FORMULA_ERRORS`)을 빈칸으로 — 엑셀이 CSV 로 저장하면
+    계산하지 못한 칸이 그 글로 남는다. 같은 표를 `.xlsx` 로 주나 CSV 로 주나 같게 읽는다."""
+    for number, record in numbered:
+        for index, cell in enumerate(record):
+            if "#" in cell and cell.strip() in FORMULA_ERRORS:
+                errors.setdefault(index, {})[number] = cell.strip()
+                record[index] = ""
+        yield number, record
+
+
+def formula_errors_of(
+    header: list[str], rows: list[tuple[int, dict[str, str]]], errors: Errors
+) -> dict[str, Any]:
+    """수식 오류 칸을 열마다 모은다 — 값 행에 든 것만(오류뿐인 행은 빈 행으로 건너뛰었다).
+    열은 많은 차례, 머리글이 빈 열은 「(E열)」. 값은 싣지 않는다(열 이름 · 행 번호 · 수만)."""
+    present = {number for number, _ in rows}
+    erred: dict[str, list[int]] = {}
+    kinds: Counter[str] = Counter()
+    for index, cells in sorted(errors.items()):
+        here = sorted(number for number in cells if number in present)
+        if not here:
+            continue
+        name = header[index] if index < len(header) and header[index] else ""
+        erred[name or f"({_letters(index)}열)"] = here
+        kinds.update(cells[number] for number in here)
+    if not erred:
+        return {}
+    return {
+        "count": sum(len(here) for here in erred.values()),
+        "kinds": dict(kinds.most_common()),
+        "columns": {
+            name: {"count": len(here), "rows": here[:SHOWN_ROWS]}
+            for name, here in sorted(erred.items(), key=lambda item: -len(item[1]))
+        },
+    }
+
+
+def formula_error_line(errors: dict[str, Any]) -> str:
+    """수식 오류를 사람이 읽는 한 줄로(조사 · 변환 보고서) — 없으면 빈 글."""
+    if not errors:
+        return ""
+    kinds = " · ".join(f"{kind} {count}" for kind, count in errors["kinds"].items())
+    columns = " · ".join(
+        f"{name} {one['count']}("
+        + " · ".join(map(str, one["rows"]))
+        + (" …" if one["count"] > len(one["rows"]) else "")
+        + "행)"
+        for name, one in errors["columns"].items()
+    )
+    return (
+        f"- 수식 오류 값 {errors['count']}개({kinds}) — {columns}. 엑셀이 계산하지 못한 칸"
+        "(VLOOKUP 이 못 찾음 · 지워진 참조)이라 빈칸으로 읽었다. 원천의 수식을 고쳐 다시"
+        " 받을지, 빈 값으로 둘지 사람에게 묻는다"
+    )
 
 
 def read_table(
@@ -137,7 +239,10 @@ def read_table(
             "대응 파일의 source.encoding 에 인코딩을 적으세요"
         )
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    header, rows, blank = _records(path.name, enumerate(reader, start=1))
+    errors: Errors = {}
+    header, rows, blank = _records(
+        path.name, _without_errors(enumerate(reader, start=1), errors)
+    )
     return Table(
         name=path.name,
         encoding=name,
@@ -145,6 +250,7 @@ def read_table(
         rows=rows,
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
+        formula_errors=formula_errors_of(header, rows, errors),
     )
 
 
@@ -184,8 +290,8 @@ def _records(
 # (「25. 11. 3.」)으로 바뀌고, 앞자리 0 이 사라진다. 파일을 그대로 읽는다 — 값은 셀에
 # 저장된 것(수식은 마지막 계산 값), 날짜 서식의 셀은 `YYYY-MM-DD`(시각이 있으면
 # `YYYY-MM-DD HH:MM:SS`), 시각만 보이는 서식(`h:mm` · `[h]:mm:ss`)의 셀은 `HH:MM(:SS)`(경과
-# 시간은 시간 수 — 「30:00:00」), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」). 합친
-# 셀은 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
+# 시간은 시간 수 — 「30:00:00」), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」), 수식
+# 오류(`#N/A` · `#REF!`)는 빈칸. 합친 셀은 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -421,15 +527,23 @@ def _sheet_member(archive: zipfile.ZipFile, path: Path, wanted: str) -> tuple[st
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, member: str, shared: list[str], styles: list[Style], base: date
+    archive: zipfile.ZipFile,
+    member: str,
+    shared: list[str],
+    styles: list[Style],
+    base: date,
+    errors: Errors | None = None,
 ) -> Iterator[tuple[int, list[str]]]:
-    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다)."""
+    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다). 수식 오류
+    칸은 빈칸으로 읽고 `errors` 에 모은다."""
+    errors = errors if errors is not None else {}
     started = False
     with archive.open(member) as stream:
         for _event, node in ElementTree.iterparse(stream):
             if node.tag != f"{_MAIN}row":
                 continue
             cells: dict[int, str] = {}
+            number = int(node.get("r", "0") or 0)
             for cell in node.iter(f"{_MAIN}c"):
                 index = _column_index(cell.get("r", ""))
                 if index is None:
@@ -444,7 +558,11 @@ def _sheet_rows(
                     text = _text(inline) if inline is not None else ""
                 elif kind == "b":
                     text = "TRUE" if raw == "1" else "FALSE" if raw == "0" else raw
-                elif kind in ("str", "e", "d"):
+                elif kind == "e":
+                    # 수식 오류(`#N/A` …)는 값이 아니다 — 빈칸으로, 보고서에 모은다.
+                    text = ""
+                    errors.setdefault(index, {})[number] = raw.strip() or "#오류"
+                elif kind in ("str", "d"):
                     text = raw
                 elif raw:
                     index_style = int(cell.get("s", "0"))
@@ -464,7 +582,6 @@ def _sheet_rows(
                 else:
                     text = ""
                 cells[index] = text
-            number = int(node.get("r", "0") or 0)
             node.clear()
             record = [cells.get(i, "") for i in range(max(cells, default=-1) + 1)]
             if not started:
@@ -484,9 +601,11 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         member, name, base = _sheet_member(archive, path, sheet)
         shared = _shared(archive)
         styles = _styles(archive)
+        errors: Errors = {}
         try:
             header, rows, blank = _records(
-                f"{path.name} 「{name}」", _sheet_rows(archive, member, shared, styles, base)
+                f"{path.name} 「{name}」",
+                _sheet_rows(archive, member, shared, styles, base, errors),
             )
         except (KeyError, ElementTree.ParseError) as failure:
             raise Stop(
@@ -500,6 +619,7 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
         sheet=name,
+        formula_errors=formula_errors_of(header, rows, errors),
     )
 
 
@@ -1719,6 +1839,10 @@ def _report(
         f"대응: {mapping_path.name}",
         "",
     ]
+    # 수식 오류 칸은 빈칸으로 옮겼다 — 그 칸 · 행을 사람이 먼저 봐야 한다.
+    if table.formula_errors:
+        line = formula_error_line(table.formula_errors)[2:]
+        lines += ["표 모양(먼저 볼 것):", f"  {line}", ""]
     for result in results:
         head = (
             f"[{result.slug}] 객체 {len(result.objects)} · 식별자가 빈 행 {result.blank_keys}"

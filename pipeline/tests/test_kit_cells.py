@@ -465,3 +465,110 @@ def test_사용자_서식에서_시각만_보이는_것을_가린다(
     style = sp_table._style_of(code)
     assert (style.time, style.seconds) == (time, seconds)
     assert style.date is (code == "yyyy-mm-dd hh:mm")
+
+
+# --------------------------------------------------------------------------
+# K4 — 수식 오류 칸(#N/A · #REF!)
+# --------------------------------------------------------------------------
+
+
+def _supplied(rows: int = 24) -> list[list[Cell]]:
+    """공급사 · 재질이 다른 시트를 VLOOKUP 하는 표 — 못 찾은 행이 #N/A · #REF!."""
+    suppliers: list[Cell] = ["대한정밀", "한빛금속", Error("#N/A")]
+    materials: list[Cell] = ["AL6061", "SS400", "SUS304", Error("#REF!")]
+    out: list[list[Cell]] = [["품번", "부품명", "공급사", "재질"]]
+    for n in range(1, rows + 1):
+        out.append([f"P-{n:03d}", f"부품 {n}호", suppliers[n % 3], materials[n % 4]])
+    return out
+
+
+#: `_supplied()` 의 수식 오류 — 공급사는 3행부터 세 행마다, 재질은 4행부터 네 행마다.
+_ERRORS = {
+    "count": 14,
+    "kinds": {"#N/A": 8, "#REF!": 6},
+    "columns": {
+        "공급사": {"count": 8, "rows": [3, 6, 9, 12, 15, 18, 21, 24]},
+        "재질": {"count": 6, "rows": [4, 8, 12, 16, 20, 24]},
+    },
+}
+
+
+def test_수식_오류_칸은_빈칸으로_읽고_열과_행을_모은다(tmp_path: Path) -> None:
+    """글처럼 읽던 때는 「#N/A」 가 글 칸에 그대로 실렸다(SP ADR 0123 K4 — 표 모양 기능이
+    이 판에 없어 `Table.formula_errors` 와 보고서 줄로 알린다)."""
+    rows = _supplied()
+    # 수식을 아래로 끌어 둔 빈 행 — 오류뿐이라 빈 행으로 건너뛴다(값 행의 오류로 세지 않는다).
+    rows.append([None, None, Error("#N/A"), Error("#N/A")])
+    table = sp_table.read_table(_book(tmp_path / "부품.xlsx", rows))
+    values = {row["품번"]: row for _number, row in table.rows}
+    assert values["P-002"]["공급사"] == "" and values["P-003"]["재질"] == ""
+    assert values["P-001"]["공급사"] == "한빛금속"
+    assert len(table.rows) == 24 and table.blank_rows == 1
+    assert table.formula_errors == _ERRORS
+    line = sp_table.formula_error_line(table.formula_errors)
+    assert (
+        "수식 오류 값 14개(#N/A 8 · #REF! 6) — 공급사 8(3 · 6 · 9 · 12 · 15 · 18 · 21 · 24행)"
+        " · 재질 6(4 · 8 · 12 · 16 · 20 · 24행)" in line
+    ), line
+    assert "빈칸으로 읽었다" in line and "사람에게 묻는다" in line
+
+
+def test_조사_초안은_수식_오류를_고를_값에_넣지_않고_까닭을_남긴다(tmp_path: Path) -> None:
+    path = _book(tmp_path / "부품.xlsx", _supplied())
+    result, text = sp_profile.run(path, show_values=True, enum_limit=5)
+    assert result["formula_errors"] == _ERRORS
+    assert "## 0. 수식 오류(먼저 볼 것)" in text
+    assert "수식 오류 값 14개(#N/A 8 · #REF! 6)" in text
+    assert "수식 오류 값 14" in sp_profile.brief(result)
+    found = _props(path, show_values=True, enum_limit=5)
+    props = found["_props"]
+    # 예전에는 ['#N/A', '대한정밀', '한빛금속'] · ['#REF!', 'AL6061', 'SS400', 'SUS304'].
+    assert props["공급사"]["enum_options"] == ["대한정밀", "한빛금속"]
+    assert props["재질"]["enum_options"] == ["AL6061", "SS400", "SUS304"]
+    assert any("수식 오류 값(#N/A · #REF!)" in note for note in found["_notes"]), found[
+        "_notes"
+    ]
+
+
+def test_수식_오류가_없으면_조사와_초안에_아무것도_더하지_않는다(tmp_path: Path) -> None:
+    rows: list[list[Cell]] = [["품번", "공급사"]]
+    rows += [[f"P-{n}", "대한정밀"] for n in range(1, 6)]
+    path = _book(tmp_path / "부품.xlsx", rows)
+    result, text = sp_profile.run(path, show_values=True)
+    assert "formula_errors" not in result and "수식 오류" not in text
+    assert "수식 오류" not in sp_profile.brief(result)
+    assert not any("수식 오류" in note for note in _props(path)["_notes"])
+
+
+def test_옮기기는_수식_오류를_글_칸에_싣지_않고_보고서_머리에_알린다(tmp_path: Path) -> None:
+    report, rows = _convert(
+        tmp_path,
+        "부품.xlsx",
+        lambda path: _book(path, _supplied()),
+        "품번",
+        {"supplier": {"column": "공급사"}, "material": {"column": "재질"}},
+    )
+    assert rows["P-002"].get("supplier") is None and rows["P-001"]["supplier"] == "한빛금속"
+    assert rows["P-003"].get("material") is None
+    assert not any("#" in str(one.get("supplier")) for one in rows.values())
+    assert "표 모양(먼저 볼 것):" in report
+    assert "수식 오류 값 14개(#N/A 8 · #REF! 6)" in report, report
+
+
+def test_CSV_에_남은_엑셀_오류_글도_빈칸으로_읽고_알린다(tmp_path: Path) -> None:
+    source = tmp_path / "부품.csv"
+    lines = ["품번,공급사,비고"]
+    lines += [f"P-{n},{'#N/A' if n % 3 == 0 else '대한정밀'},메모" for n in range(1, 10)]
+    lines.append("P-10,대한정밀,#DIV/0!")
+    source.write_text("\n".join(lines), encoding="utf-8")
+    table = sp_table.read_table(source)
+    values = {row["품번"]: row for _number, row in table.rows}
+    assert values["P-3"]["공급사"] == "" and values["P-10"]["비고"] == ""
+    assert table.formula_errors == {
+        "count": 4,
+        "kinds": {"#N/A": 3, "#DIV/0!": 1},
+        "columns": {
+            "공급사": {"count": 3, "rows": [4, 7, 10]},
+            "비고": {"count": 1, "rows": [11]},
+        },
+    }

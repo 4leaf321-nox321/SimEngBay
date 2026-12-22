@@ -17,8 +17,8 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.jobs import services as job_services
-from app.modules.metrics import alerts, insights
-from app.modules.metrics.models import MetricDef, MetricInsight
+from app.modules.metrics import alerts, compute, insights
+from app.modules.metrics.models import MetricDef, MetricInsight, MetricValue
 from app.modules.workspaces.models import Workspace
 from app.shared.errors import code
 from tests.api.conftest import Signed
@@ -121,6 +121,61 @@ def test_증상마다_변화점을_찾고_오래된_것은_점수가_준다(
     assert leak["link"].startswith(f"/metrics/{slug}?tab=analysis&recipe=changes")
     assert "by=symptom" in leak["link"]
     assert leak["kind_label"] == "변화점" and leak["past"] is False
+
+
+def test_날짜_오타_한_건이_오래됨의_기준을_미래로_밀지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """접수일 오타(2026 → 2062-09) 한 건이 셀에 들어도 오래됨은 계산 시점의 기간까지에서 잰다 —
+    그 실행이 남긴 기록 끝(ADR 0059 가 자른 값)이 있으면 그것, 없으면 셀의 최댓값을 계산 시점의
+    기간으로 자른 것. 셀 표의 최댓값을 그대로 쓰던 때는 「오늘」 이 2062-09 가 되어 끝 넉 달의
+    누수 급증까지 「수십 년 전 일」 로 점수가 0 이 되어 홈 「눈여겨볼 것」 에서 빠졌다
+    (2026-12-19 점검)."""
+    w, slug = _setup(client, admin)
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
+    assert metric is not None and metric.cells_run_id is not None
+    db.add(
+        MetricValue(
+            metric_id=metric.id,
+            run_id=metric.cells_run_id,
+            cell_hash=uuid.uuid4(),
+            workspace_id=None,
+            period=date(2062, 9, 1),
+            dims={"base_model": w["s_base"], "symptom": "누수"},
+            count=1,
+            value_count=0,
+        )
+    )
+    db.commit()
+    built = compute.built_of(db, metric)
+    # 심은 실행에는 기록 끝이 없다(그 칸이 생기기 전의 실행처럼) — 셀을 계산 시점(2030-02-15)의
+    # 기간까지로 잘라 잰다.
+    assert insights._last_period(db, metric, built) == date(2029, 12, 1)
+
+    _scan(client, admin, slug)
+    (leak,) = [
+        one
+        for one in _mine(client, admin, slug)
+        if one["kind"] == "change"
+        and one["detail"].get("by") == "symptom"
+        and one["detail"].get("value") == "누수"
+    ]
+    low, high = leak["detail"]["ratio_ci"]
+    full = insights.score_of(
+        leak["detail"]["ratio"], leak["detail"]["support"], interval=(low, high)
+    )
+    assert leak["score"] > 0 and abs(leak["score"] - full / 2) < 1e-3, (
+        "끝 넉 달의 변화 — 잠정이라 절반일 뿐 오래되지 않았다"
+    )
+
+    # 그 실행이 남긴 기록 끝이 있으면 그것에서 잰다(계산이 오타를 잘라 적은 값).
+    from tests.api.test_metric_data_through import _stamp
+
+    _stamp(slug, data_through="2029-10-01")
+    db.expire_all()
+    metric = db.get(MetricDef, metric.id)
+    assert metric is not None
+    assert insights._last_period(db, metric, built) == date(2029, 10, 1)
 
 
 def test_다시_훑어도_같은_결론은_한_줄이고_그만_보기는_관리자만(

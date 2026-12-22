@@ -266,17 +266,81 @@ for old, new in (
         }
     return got""",
     ),
-    # 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null(SP ADR 0123 F1). 목록 통계의 시간순 창 ·
-    # 「그 뒤」 막대(`later_groups`)는 이 판에 없어 싣지 않는다.
+    # 목록 통계의 시간 축(SP ADR 0113 §1) — 차례를 안 주면 날짜 축은 시간순(`key`), 시간순은 최근
+    # 30기간 · 빈 기간 0 칸, `offset` 은 기간 수(다음 쪽은 `next_offset`), 그림 모양 `chart_hint`.
+    # 히트맵 규칙(SP ADR 0123 M2)과 먼 날짜 — 9999년의 마지막 막대는 `range.lt` 가 null, 2100년부터의
+    # 기간은 「그 뒤」(`later_groups`)로 따로 센다(SP ADR 0123 F1).
+    (
+        """    split_by: str | None = None,
+    metric: str = "count",
+    metric_field: str | None = None,
+    order: str = "desc",
+    grain: str | None = None,""",
+        """    split_by: str | None = None,
+    metric: str = "count",
+    metric_field: str | None = None,
+    order: str | None = None,
+    grain: str | None = None,""",
+    ),
+    (
+        """      날짜 축을 **시간순**으로 볼 때).
+    - `as_of`: 기준일""",
+        """      날짜 축을 **시간순**으로 볼 때). 안 주면 날짜 축은 `key`, 나머지는 `desc`.
+    - `as_of`: 기준일""",
+    ),
+    (
+        """      추이」 는 `grain="month", order="key"`. 날짜 칸의 `buckets[].key` 는 그 기간의
+      **시작일**이고""",
+        """      추이」 는 `grain="month"`(차례는 저절로 시간순). **날짜 축 시간순은 최근 30기간**이
+      남고(`recent`) 그 안의 빈 기간은 `count` 0 칸이다 — 더 앞은 기간 조건으로 좁히거나
+      `next_offset` 으로(기간 수로 넘어간다). 날짜 칸의 `buckets[].key` 는 그 기간의
+      **시작일**이고""",
+    ),
     (
         """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
 """,
         """      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
-      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다.
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다. 그럴듯한 해 뒤(2100년부터 —
+      「종료 없음」 9999-12-31 · 먼 미래 오타)의 기간은 창의 끝을 정하지 않고 `later_groups` ·
+      `later_count`(시작일 `later_from`)로 따로 센다 — 보려면 `gte` 를 `later_from` 으로.
 """,
     ),
-    # 지표 추이 · 코호트의 끝(`later_count`, F1 · N9)과 기간 상한을 넘은 추이(`trimmed`, F2).
-    # 코호트 칸 상한(코호트의 `trimmed`)은 이 판에 없어 싣지 않는다.
+    (
+        """      `offset + len(buckets) < groups` 면 다음 쪽이 있다. 문턱에 못 미친 막대는""",
+        """      다음 쪽은 응답의 `next_offset`(null 이면 끝). 문턱에 못 미친 막대는""",
+    ),
+    (
+        """    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」.
+    - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진""",
+        """    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」 — `recent` 이고 첫
+      쪽이면 「이전 기간 N개 M건」. `later_groups` 가 0 이 아니면 「그 뒤(2100년부터) N개
+      M건」(「종료 없음」 9999-12-31 같은 값일 수 있다).
+    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선, 세부 기준 값이
+      여덟을 넘고 막대가 둘 이상이면 히트맵)를 따른다.
+    - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진""",
+    ),
+    (
+        """        ("metric", metric),
+        ("order", order),
+    ]
+    if split_by:""",
+        """        ("metric", metric),
+    ]
+    if order:
+        params.append(("order", order))
+    if split_by:""",
+    ),
+    (
+        """      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰.
+""",
+        """      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰. `chart` · `order` 를 안
+      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 세부 기준 값이 여덟을 넘고
+      막대가 둘 이상이면 히트맵, 나머지는 막대 · 큰 값부터(`objects_summary` 의 `chart_hint`
+      와 같다).
+""",
+    ),
+    # 지표 추이 · 코호트의 끝(`later_count`, F1 · N9)과 기간 상한을 넘은 추이(`trimmed`, F2) ·
+    # 칸 상한을 넘은 코호트 행렬(코호트의 `trimmed`, C1).
     (
         """      으로 선을 나눈다(`lines[]`).
     - `shape="cohort"`""",
@@ -286,6 +350,18 @@ for old, new in (
       `dropped_count` — 그 앞의 기록 수)를 준다. 앞 기간은 `period_to`(=`shown_from`) ·
       `period_from` 으로 좁혀 다시 묻는다.
     - `shape="cohort"`""",
+    ),
+    (
+        """      누적 — 「판매 후 n개월째까지의 누적 인입률」. 행마다 `denominator`(분모가 코호트로
+      짝지어졌을 때 — 판매 대수).
+""",
+        """      누적 — 「판매 후 n개월째까지의 누적 인입률」. 행마다 `denominator`(분모가 코호트로
+      짝지어졌을 때 — 판매 대수). 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽
+      경과만** 싣고 `truncated` 와 `trimmed`(`cohorts_total` x `ages_total` — 자르기 전의
+      칸, `dropped_count` — 싣지 않은 칸의 기록 수)를 준다. 앞선 코호트는 `cohort_to`(실은
+      첫 코호트) · `cohort_from` 으로 좁혀 다시 묻고, 빈 칸 없이 셀만 보려면
+      `shape="table", by=["cohort", "age"]`.
+""",
     ),
     (
         """    - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
@@ -299,6 +375,9 @@ for old, new in (
         """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
     - `denominator.missing`""",
         """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+      코호트에 `trimmed` 가 있으면 「최근 코호트 N개 · 경과 M칸만」 이라고 밝히고,
+      `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록일 수 있다고
+      함께 말한다.
     - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
       든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
       값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).
@@ -550,9 +629,11 @@ HEADER = '''"""SimEngBay MCP 의 **온톨로지 도구** — StandardPlatform v0
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
-  이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
+  통계 막대의 끝 열린 `range.lt` · 통계의 「그 뒤」 `later_groups` · 지표의 `later_count` · 추이의
+  `trimmed`(F1 · F2 · N9) · 코호트 행렬의 칸 상한 `trimmed`(C1), 목록 통계의 시간 축 — 차례를 안
+  주면 날짜 축은 시간순 · 최근 30기간 · `next_offset` · `chart_hint`(SP ADR 0113 §1)와 뷰 저장의
+  히트맵 규칙(SP ADR 0123 M2), 고를 값 이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로
+  (`ontology_codebook`, G3), `bundle_runs` 의 `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -706,8 +787,27 @@ GUIDE_FIXES = (
         "    로 불러도 계획부터). 사용자 확인 뒤 `task_apply(job_id)`. 그 사이 무엇을 무엇으로 바꾸는지 ·\n"
         "    막는 것이 달라지면 적용이 `JOBS-0020` 으로 멈춘다 — 다시 계획을 본다.\n",
     ),
-    # SP 판 뒤의 고침 — 먼 날짜(SP ADR 0123 F1 · F2 · N9). 코호트 칸 상한(코호트의 `trimmed`)은
-    # 이 판에 없어 싣지 않는다.
+    # SP 판 뒤의 고침 — 목록 통계의 시간 축(SP ADR 0113 §1)과 「그 뒤」(`later_groups`, SP ADR 0123 F1).
+    (
+        '- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month", order="key"`** —\n'
+        '  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, `order="key"` 가\n'
+        "  시간순으로 세운다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.\n",
+        '- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month"`** —\n'
+        "  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, 차례를 안 주면 날짜\n"
+        "  축은 시간순(`key`)이다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.\n"
+        "- **날짜 축 시간순은 최근 30기간**(`recent`)이다 — 그 안의 빈 기간은 `count` 0 칸으로 서고, 더 앞\n"
+        "  기간은 「그 밖에(이전 기간)」 로 접힌다. 더 앞이 필요하면 **기간 조건**(`gte` · `lt`)으로 좁히거나\n"
+        "  응답의 `next_offset` 으로 다음 쪽을 받는다(`offset + len(buckets)` 로 셈하지 않는다 — 빈 기간도\n"
+        "  칸이다). 그림으로 옮기면 `chart_hint`(날짜 축은 꺾은선)를 따른다.\n"
+        "- 2100년부터의 기간(「종료 없음」 9999-12-31 · 먼 미래 오타)은 창의 끝을 정하지 않고 `later_groups` ·\n"
+        "  `later_count` 로 따로 센다 — 「그 뒤(2100년부터) N개 M건」 으로 옮기고, 보려면 `gte` 를 `later_from`\n"
+        "  으로 건다.\n",
+    ),
+    (
+        'grain="month", order="key")`, `group_by="properties.ra_workspace"`.',
+        'grain="month")`, `group_by="properties.ra_workspace"`.',
+    ),
+    # SP 판 뒤의 고침 — 먼 날짜(SP ADR 0123 F1 · F2 · N9) · 코호트 칸 상한(코호트의 `trimmed`, C1).
     (
         '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n',
         '  `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).\n'
@@ -716,6 +816,11 @@ GUIDE_FIXES = (
     (
         "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n",
         "- `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.\n"
+        "  코호트 행렬은 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽 경과만** 싣고 `trimmed` 를 준다 —\n"
+        "  `cohorts_total` x `ages_total` 이 자르기 전의 칸, `dropped_count` 가 싣지 않은 칸의 기록 수다. 「전부」 로\n"
+        "  말하지 않고, 앞선 코호트는 `cohort_to`(실은 첫 코호트) · `cohort_from` 으로 좁혀 다시 묻는다. 빈 칸을\n"
+        '  채우지 않고 셀만 보려면(아주 긴 경과의 셀 하나) `shape="table", by=["cohort", "age"]`.\n'
+        "  `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록(1900-01-01)일 수 있다고 함께 말한다.\n"
         "- `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을\n"
         "  9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년\n"
         "  뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).\n"

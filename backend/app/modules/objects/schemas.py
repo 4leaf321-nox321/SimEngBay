@@ -837,13 +837,17 @@ class SavedViewSummary(BaseModel):
     metric_field: str | None = None
     chart: str = "bar"
     """bar · line · area · pie · heatmap. 그림 모양까지 담는다 — 「원으로 보던 것」 이
-    막대로 뜨면 같은 뷰로 안 읽힌다. `heatmap` 은 두 축일 때만 뜻이 있다."""
+    막대로 뜨면 같은 뷰로 안 읽힌다. `heatmap` 은 두 축일 때만 뜻이 있다. **저장할 때 안 주면**
+    통계의 `chart_hint` 와 같은 규칙으로 담는다(ADR 0113) — 기준이 날짜 칸이면 `line`, 세부
+    기준 값이 여덟을 넘고 막대가 둘 이상이면(그 뷰의 조건으로 센다) `heatmap`, 아니면(셀 수
+    없을 때도) `bar`."""
 
     stacked: bool = False
     """막대를 쌓을지. 여럿을 나란히 두면 「전체가 얼마인지」 를 못 읽는 물음이 있다."""
     order: str = "desc"
     """desc(큰 값부터) · asc(작은 값부터) · key(키 순 — 날짜 축을 시간순으로). 작은 값부터는
-    「가장 낮은 것」 을 찾을 때 쓴다."""
+    「가장 낮은 것」 을 찾을 때 쓴다. **저장할 때 안 주면** 기준이 날짜 칸이면 `key`, 아니면
+    `desc`."""
     grain: str = ""
     """날짜 축의 기간 단위(day · week · month · quarter · year). 비우면 해."""
 
@@ -1071,12 +1075,32 @@ class SummaryOut(BaseModel):
     buckets: list[BucketOut]
     other_groups: int
     other_count: int
-    """이 쪽에 없는 막대의 수와 그 건수(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*`."""
+    """이 쪽에 없는 막대의 수와 그 건수(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*`, 그 뒤
+    기간은 `later_*`."""
+    later_groups: int = 0
+    later_count: int = 0
+    """**그 뒤** — 날짜 축 시간순 창(`recent`)에서 그럴듯한 해 뒤(`later_from` 부터 — 「종료
+    없음」 9999-12-31 · 먼 미래 오타)의 기간 수와 그 건수. 창의 끝을 정하지 않고 막대로도
+    세우지 않는다(그 값 하나가 창을 9999년에 붙이지 않게). 보려면 기간 조건(`gte` =
+    `later_from`)을 건다 — 그러면 막대로 선다. 그 밖의 차례 · 문턱이 있으면 0."""
+    later_from: str | None = None
+    """그 뒤의 시작일(2100-01-01) — 그 뒤가 있을 때만."""
+    recent: bool = False
+    """날짜 축을 시간순(`order=key`)으로 세웠다 — **최근 기간부터** 잘랐다(ADR 0113). 첫 쪽이면
+    접힌 것(`other_*`)은 모두 그보다 앞 기간이고, 문턱이 없으면 남긴 기간 안의 빈 기간이 건수 0
+    칸으로 선다. 더 앞을 보려면 기간 거르기를 걸거나 `next_offset` 으로."""
+    next_offset: int | None = None
+    """다음 쪽을 받을 `offset` — null 이면 이 쪽이 끝이다. 날짜 축 시간순은 빈 기간까지 칸으로
+    세므로 `offset + len(buckets)` 로 셈하지 않는다."""
+    chart_hint: str = "bar"
+    """규칙으로 정한 그림 모양 — 날짜 축은 `line`, 세부 기준 값이 여덟을 넘고 막대가 둘
+    이상이면 `heatmap`, 막대 하나뿐이면 `count`, 나머지는 `bar`. 그림 모양을 고르지 않은
+    화면 · 뷰가 쓴다."""
     offset: int = 0
-    """이 쪽이 몇 번째 막대부터인가(0 부터)."""
+    """이 쪽이 몇 번째 막대부터인가(0 부터). 날짜 축 시간순이면 최근에서 몇 기간 앞부터인가."""
     groups: int = 0
-    """문턱(`min_value` · `max_value`)을 넘은 막대의 **전체** 수 — `offset + len(buckets) <
-    groups` 면 다음 쪽이 있다."""
+    """문턱(`min_value` · `max_value`)을 넘은 막대의 **전체** 수(빈 기간 0 칸은 안 센다) — 다음
+    쪽은 `next_offset` 을 본다."""
     below_groups: int = 0
     below_count: int = 0
     """문턱에 못 미쳐 뺀 막대의 수와 그 건수(문턱이 없으면 0)."""

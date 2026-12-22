@@ -408,6 +408,72 @@ def test_새_모델_훑기는_최근_출시_모델마다_전작과_견준다(
     assert narrow["baseline"]["notes"] == ["최근 6기간 안에 처음 팔린 모델이 없습니다."]
 
 
+def test_판매월_오타_한_건이_최근_출시_창을_미래로_밀지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """분모(판매)의 판매월 오타(2062-09) 한 건이 셀에 들어도 「최근 N기간 안에 처음 팔린 모델」
+    은 계산 시점까지의 판매에서 센다. 셀의 최댓값을 그대로 쓰던 때는 창이 2062 년으로 가 처음
+    팔린 모델이 하나도 없다고 했다 — 새 모델 훑기 경보와 눈여겨볼 것의 「새 모델이 전작보다
+    나쁨」 이 통째로 멎었다(2026-12-19 점검, ADR 0059 의 기록 끝과 같은 선). 오타로만 팔린
+    모델은 처음 팔린 모델이 아니다."""
+    from app.database import SessionLocal
+    from app.modules.metrics.models import MetricDef, MetricValue
+    from tests.api.test_ontology import _make_object
+
+    w, cases, plant = _sprt_world(client, admin)
+    slug = cases["slug"]
+    _prop(
+        client,
+        admin,
+        w["base"],
+        "predecessor",
+        "전작",
+        data_type="object_ref",
+        ref_type_slug=w["base"],
+    )
+    patched = client.patch(
+        f"/api/objects/{w['base']}/{w['s_base']}",
+        json={"properties": {"predecessor": w["a_base"]}},
+        headers=admin.headers,
+    )
+    assert patched.status_code == 200, patched.text
+    plant(2)
+    ghost = _make_object(client, admin, w["base"], label="오타로만 팔린 모델")["id"]
+    with SessionLocal() as db:
+        metric = db.scalars(select(MetricDef).where(MetricDef.slug == slug)).one()
+        den = db.scalars(
+            select(MetricDef).where(MetricDef.slug == metric.spec["denominator"]["metric"])
+        ).one()
+        for base in (w["a_base"], ghost):
+            db.add(
+                MetricValue(
+                    metric_id=den.id,
+                    run_id=den.cells_run_id,
+                    cell_hash=uuid.uuid4(),
+                    workspace_id=None,
+                    period=date(2062, 9, 1),
+                    dims={"base_model": base},
+                    count=1,
+                    value_count=1,
+                    sum=1000.0,
+                    min=1000.0,
+                    max=1000.0,
+                )
+            )
+        db.commit()
+    # 판매는 (오타를 빼면) 2027-12 까지 — 24 달 안에 처음 팔린 것은 여전히 S 하나다.
+    made = _create(
+        client, admin, slug, "sprt", {"launched_within": "24", "reference_via": "predecessor"}
+    )
+    assert made["baseline"]["notes"] == ["최근 24기간 안에 처음 팔린 모델 1개를 봤습니다."]
+    plant(4)
+    assert _after(slug) == {"alerts": 1, "new": 1}
+    (event,) = client.get(
+        f"/api/metrics/{slug}/alerts/{made['id']}/events", headers=admin.headers
+    ).json()
+    assert event["key"] == f"worse:{w['s_base']}"
+
+
 def test_증상마다_훑는_경보는_나빠진_증상을_값과_함께_알린다(
     client: TestClient, admin: Signed
 ) -> None:

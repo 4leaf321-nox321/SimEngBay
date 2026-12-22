@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from sqlalchemy import Select, and_, func, nulls_last, or_, select, true
@@ -74,7 +75,8 @@ AXISLESS_KINDS = ("count", "list")
 
 #: 차례. 큰 값부터가 기본이고, 작은 값부터는 「가장 낮은 것」 을 찾을 때 쓴다
 #: (불량률이 가장 낮은 공정, 점수가 가장 낮은 공급사). `key` 는 **키 순서** — 날짜 축을
-#: 시간순으로 세울 때(값 순이면 꺾은선이 건수 순으로 선다).
+#: 시간순으로 세울 때(값 순이면 꺾은선이 건수 순으로 선다). **안 주면 날짜 축은 `key`, 나머지는
+#: `desc`** 다(ADR 0113) — 날짜 축을 건수 순으로 세운 그림은 물음(「추이」)에 답하지 않는다.
 ORDERS = ("desc", "asc", "key")
 
 #: 세부 기준에서 돌려줄 값의 수. 이보다 많으면 색이 겹쳐 못 읽는다 —
@@ -94,8 +96,9 @@ MAX_BUCKETS = 30
 #: 막대가 그림이 아니라 **목록**일 때다. 그림(화면)은 `MAX_BUCKETS` 그대로.
 MAX_BUCKET_PAGE = 500
 #: 쪽의 시작(`offset` · `split_offset`)이 받는 가장 큰 값 — 넘으면 422. 막대 · 세부 기준 값이
-#: 이만큼 있는 타입은 없다. 상한이 없던 때는 `offset=9223372036854775808` 이 DB 의 쪽
-#: 넘기기에서 「bigint out of range」 로 500 이었다(2026-12-19 점검의 반박 검토).
+#: 이만큼 있는 타입은 없고, 날짜 축 시간순의 기간 수로도 달력(1 ~ 9999년)보다 길다. 상한이
+#: 없던 때는 `offset=9223372036854775808` 이 DB 의 쪽 넘기기에서 「bigint out of range」 로
+#: 500 이었다(2026-12-19 점검의 반박 검토).
 MAX_OFFSET = 1_000_000_000
 #: 문턱 인자의 설명 — 통계 · 통계 파일이 같은 글을 쓴다.
 MIN_VALUE = "막대의 값(건수 또는 metric)이 이 이상인 것만 — 「8건 이상인 모델」"
@@ -175,6 +178,33 @@ class Summary:
     """상한을 넘어 접힌 그룹 수."""
     other_count: int = 0
     """접힌 그룹들의 행 수 합."""
+    later_groups: int = 0
+    later_count: int = 0
+    """**그 뒤** — 날짜 축 시간순 창에서 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」
+    9999-12-31 · 먼 미래 오타)의 기간 수와 그 행 수 합. 창의 끝을 정하지 않고 막대로도 세우지
+    않는다 — 이것이 없으면 그 값 하나가 창을 9999년에 붙였다(2026-12-19 점검). 기간 조건을
+    걸면(그 뒤만 거르면) 막대로 선다. 날짜 축 시간순이 아니면 0."""
+    later_from: str | None = None
+    """그 뒤의 시작일(`axes.PLAUSIBLE_END`, 2100-01-01) — 그 뒤가 있을 때만."""
+    recent: bool = False
+    """날짜 축을 시간순으로 세웠다 — **최근 기간부터** 잘랐다(ADR 0113). 접힌 것(`other_*`)은
+    첫 쪽이면 모두 그보다 앞 기간이다. 문턱이 없으면 남긴 기간 안의 빈 기간도 0 칸으로 선다."""
+    next_offset: int | None = None
+    """다음 쪽(더 앞 기간 · 다음 막대들)을 받을 `offset` — 없으면 이 쪽이 끝이다. 날짜 축
+    시간순은 빈 기간까지 칸으로 세어 `offset + len(buckets)` 로 셈하면 틀린다."""
+    chart_hint: str = "bar"
+    """규칙으로 정한 그림 모양 — 날짜 축은 꺾은선, 세부 기준 값이 여덟(색의 수)을 넘고 막대가
+    둘 이상이면 히트맵, 막대 하나뿐이면 수 하나, 나머지는 막대. 그림 모양을 고르지 않은
+    화면 · 뷰가 쓴다."""
+
+
+@dataclass
+class _Row:
+    """그림에 세울 한 칸 — 센 줄이거나, 날짜 축의 빈 기간(건수 0)."""
+
+    k: str | None
+    n: int
+    v: Any = None
 
 
 @dataclass
@@ -300,7 +330,7 @@ def summarize(
     split_by: str | None = None,
     metric: str = "count",
     metric_field: str | None = None,
-    order: str = "desc",
+    order: str | None = None,
     grain: str | None = None,
     viewer: User | None = None,
     at: edge_rule.AtArg = "today",
@@ -328,6 +358,12 @@ def summarize(
     막대가 그림이 아니라 목록이다 — 30개에서 접으면 원본 기록을 전부 받아 직접 세게 된다
     (합성 견주기 2.8만 줄). 문턱에 못 미친 막대는 「그 밖에」 가 아니라 `below_groups` ·
     `below_count` 로 따로 센다.
+
+    **날짜 축의 시간순은 최근부터**(ADR 0113) — 오래된 것부터 30기간을 남기면 36개월 자료의
+    「월별 추이」 가 3년 전에서 끝나고 최근 여섯 달이 「그 밖에」 로 접힌다. 그래서 최근
+    `limit` 기간을 남겨 오래된 것부터 세우고, 문턱이 없으면 그 안의 빈 기간을 0 칸으로
+    채운다(꺾은선이 빈 달을 건너뛰어 이으면 「줄곧 그만큼」 으로 읽힌다). 그때 `offset` 은
+    **기간 수**다 — 다음 쪽은 `next_offset`.
     """
     if metric not in METRICS:
         raise AppError(
@@ -335,7 +371,7 @@ def summarize(
             f"집계 방식은 {', '.join(METRICS)} 중 하나여야 합니다: {metric}",
             status=422,
         )
-    if order not in ORDERS:
+    if order is not None and order not in ORDERS:
         raise AppError(
             code("OBJECTS", 52),
             f"차례는 {', '.join(ORDERS)} 중 하나여야 합니다: {order}",
@@ -352,6 +388,9 @@ def summarize(
     split_dated = bool(split_by) and plan.dated(split_by or "")
     group_grain = None if split_dated and not plan.dated(group_by) else grain
     group = plan.axis(group_by, grain=group_grain)
+    order = order or ("key" if group.grain is not None else "desc")
+    # 날짜 축의 시간순 — 최근 기간부터 자른다.
+    recent = order == "key" and group.grain is not None
     value_expr = axes.metric_expr(defs, metric, metric_field, METRIC_LABELS)
 
     total = count_of(db, filtered)
@@ -378,23 +417,42 @@ def summarize(
         *([measured >= min_value] if min_value is not None else []),
         *([measured <= max_value] if max_value is not None else []),
     ]
-    if order == "key":
-        ordering = whole.c.k.asc()
-    else:
-        ordering = measured.asc() if order == "asc" else measured.desc()
-    rows = list(
-        db.execute(
-            select(
-                whole,
-                func.count().over().label("groups"),
-                func.sum(whole.c.n).over().label("all_rows"),
-            )
-            .where(*bounds)
-            .order_by(nulls_last(ordering), whole.c.k)
-            .offset(offset)
-            .limit(limit)
+    window = recent and not bounds
+    # 그럴듯한 해 뒤(2100-01-01 부터 — 「종료 없음」 9999-12-31 · 먼 미래 오타)의 기간. 키는
+    # `YYYY-MM-DD`(해는 늘 넉 자리 — `sp_date`)라 글자 비교가 곧 날짜 비교다.
+    late = whole.c.k >= axes.PLAUSIBLE_END.isoformat()
+    paged = select(
+        whole,
+        func.count().over().label("groups"),
+        func.sum(whole.c.n).over().label("all_rows"),
+        *(
+            [
+                func.count().filter(late).over().label("later_groups"),
+                func.sum(whole.c.n).filter(late).over().label("later_rows"),
+            ]
+            if window
+            else []
+        ),
+    ).where(*bounds)
+    if window:
+        # 빈 칸 먼저, 그다음 그럴듯한 해 안의 최근부터 `offset + limit` 기간 — 그 안에 남길
+        # 창(최근 `limit` 기간을 `offset` 기간만큼 앞으로)의 값 있는 기간이 모두 든다. 그 뒤
+        # 기간은 맨 뒤에 둔다(창의 끝을 정하지 않는다 — 「그 뒤」 로 따로 센다). 창은 `_recent`
+        # 가 세운다.
+        paged = paged.order_by(whole.c.k.is_(None).desc(), late.asc(), whole.c.k.desc()).limit(
+            offset + limit + 1
         )
-    )
+    elif recent:
+        # 문턱이 있으면 빈 기간은 못 채운다(0 칸은 문턱을 못 넘는다) — 문턱을 넘은 기간만
+        # 최근부터 막대 수로 쪽을 넘긴다. 쪽 안은 다시 오래된 것부터.
+        paged = paged.order_by(nulls_last(whole.c.k.desc())).offset(offset).limit(limit)
+    else:
+        if order == "key":
+            ordering = whole.c.k.asc()
+        else:
+            ordering = measured.asc() if order == "asc" else measured.desc()
+        paged = paged.order_by(nulls_last(ordering), whole.c.k).offset(offset).limit(limit)
+    rows = list(db.execute(paged))
     if rows:
         distinct = int(rows[0].groups)
         counted_rows = int(rows[0].all_rows or 0)
@@ -414,6 +472,36 @@ def summarize(
         distinct, counted_rows = int(tally[0]), int(tally[1])
         all_groups, all_rows_before = int(tally[2]), int(tally[3])
 
+    shape: list[Any]
+    next_offset: int | None
+    later_groups = later_count = 0
+    if window:
+        if rows:
+            later_groups = int(rows[0].later_groups or 0)
+            later_count = int(rows[0].later_rows or 0)
+        if later_groups and any(row.k is not None and not _later(row.k) for row in rows):
+            # 그럴듯한 해 안에 값이 있다 — 창은 그 안의 가장 최근 값에서 끝나고, 그 뒤
+            # 기간은 「그 뒤」 한 줄로 따로 센다(막대로 세우지 않는다).
+            rows = [row for row in rows if row.k is None or not _later(row.k)]
+        else:
+            # 모두 그 뒤면(그 뒤만 거른 목록) 그것이 창이다.
+            later_groups = later_count = 0
+        shape, next_offset = _recent(
+            rows,
+            str(group.grain),
+            limit=limit,
+            offset=offset,
+            groups=distinct - later_groups,
+        )
+    else:
+        shape = list(rows)
+        if recent:
+            shape = [
+                *reversed([row for row in shape if row.k is not None]),
+                *[row for row in shape if row.k is None],
+            ]
+        next_offset = offset + len(shape) if offset + len(shape) < distinct else None
+    rows = shape
     keys = [str(row.k) for row in rows if row.k is not None]
     names = axes.labels(db, group, keys)
     buckets = [
@@ -440,6 +528,8 @@ def summarize(
         for row in rows
     ]
     shown = sum(one.count for one in buckets)
+    # 센 막대 수 — 날짜 축의 빈 기간(0 칸)은 그룹이 아니다(센 그룹은 늘 1건 이상).
+    counted = sum(1 for one in buckets if one.count > 0)
     split_label = ""
     splits: list[str] = []
     other_splits = 0
@@ -461,6 +551,14 @@ def summarize(
         )
     return Summary(
         order=order,
+        recent=recent,
+        next_offset=next_offset,
+        chart_hint=chart_hint(
+            dated=group.grain is not None,
+            buckets=len(buckets),
+            splits=split_total,
+            folded=max(0, int(distinct) - counted),
+        ),
         grain=group.grain,
         split_field=split_by or "",
         split_label=split_label,
@@ -479,12 +577,75 @@ def summarize(
         below_groups=max(0, all_groups - distinct),
         below_count=max(0, all_rows_before - counted_rows),
         buckets=buckets,
-        # 이 쪽에 없는 막대(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*` 로 따로.
-        other_groups=max(0, int(distinct) - len(buckets)),
-        other_count=max(0, int(counted_rows) - shown),
+        # 이 쪽에 없는 막대(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*`, 그 뒤 기간은
+        # `later_*` 로 따로.
+        other_groups=max(0, int(distinct) - counted - later_groups),
+        other_count=max(0, int(counted_rows) - shown - later_count),
+        later_groups=later_groups,
+        later_count=later_count,
+        later_from=axes.PLAUSIBLE_END.isoformat() if later_groups else None,
         group_multi=group.multi,
         split_multi=split_multi,
     )
+
+
+def _later(key: Any) -> bool:
+    """날짜 축의 키가 그럴듯한 해 뒤의 기간인가(`axes.PLAUSIBLE_END` 부터 — 「그 뒤」). 키는
+    `YYYY-MM-DD` 라 글자 비교가 곧 날짜 비교다(SQL 의 `late` 와 같은 뜻)."""
+    return str(key) >= axes.PLAUSIBLE_END.isoformat()
+
+
+def _recent(
+    raw: list[Any], grain: str, *, limit: int, offset: int, groups: int
+) -> tuple[list[Any], int | None]:
+    """날짜 축 시간순의 칸들 — 최근 `limit` 기간(빈 기간은 건수 0 칸), `offset` 기간만큼
+    앞으로.
+
+    `raw` 는 빈 칸(날짜 없음) 먼저, 그다음 최근부터 `offset + limit + 1` 줄이다. 창의 기간은
+    많아야 `offset + limit` 개라 창 안의 값 있는 기간은 모두 그 안에 든다. 끝(가장 앞 기간)이
+    창보다 늦으면 거기서 시작한다 — 다섯 달치 자료에 앞의 25칸을 0 으로 세우지 않는다.
+    「(비어 있음)」 은 첫 쪽의 끝에 선다(빈 값은 숨기지 않는다). 돌려주는 것 — (칸들, 다음
+    쪽의 offset)."""
+    empty = next((row for row in raw if row.k is None), None)
+    dated = [row for row in raw if row.k is not None]
+    tail = [empty] if empty is not None and offset == 0 else []
+    if not dated:
+        return tail, None
+    newest = axes.parse_period(str(dated[0].k))
+    oldest = axes.parse_period(str(dated[-1].k))
+    end = axes.shift_period(newest, grain, -offset)
+    if end is None:
+        # `offset` 이 달력의 처음(1년)을 넘었다 — 그 쪽에는 기간이 없다(빈 쪽, 다음 쪽 없음).
+        # 예전에는 0년 이하의 날짜를 만들다 500 이었다(`offset=30000`, 2026-12-19 점검).
+        return [], None
+    # 창의 첫 기간이 달력의 처음보다 앞이면 처음부터(1년 1월 1일 — 월요일이라 주의 시작이기도
+    # 하다).
+    start = axes.shift_period(newest, grain, -(offset + limit - 1)) or date.min
+    by_key = {str(row.k): row for row in dated}
+    out: list[Any] = []
+    day: date | None = max(start, oldest)
+    while day is not None and day <= end:
+        found = by_key.get(day.isoformat())
+        out.append(found if found is not None else _Row(day.isoformat(), 0))
+        day = axes.next_period(day, grain)
+    # 더 앞 기간이 있나 — 받은 것 중 창보다 앞선 것이 있거나, 못 받은 기간이 남았다(그것들은
+    # 받은 것보다 앞선다).
+    dated_groups = groups - (1 if empty is not None else 0)
+    older = oldest < start or dated_groups > len(dated)
+    return [*out, *tail], (offset + limit if older else None)
+
+
+def chart_hint(*, dated: bool, buckets: int, splits: int, folded: int) -> str:
+    """규칙으로 정한 그림 모양(ADR 0113). 날짜 축은 꺾은선 — 시간은 이어진 것이다. 세부 기준
+    값이 여덟(돌려 쓰는 색의 수)을 넘고 막대가 둘 이상이면 히트맵 — 쌓은 막대는 같은 색이 두
+    번 나온다. 막대 하나뿐이고 접힌 것도 없으면 수 하나. 나머지는 막대."""
+    if dated:
+        return "line"
+    if splits > 8 and buckets > 1:
+        return "heatmap"
+    if buckets == 1 and not splits and not folded:
+        return "count"
+    return "bar"
 
 
 def _grouped(
@@ -650,6 +811,11 @@ def check_group(
     axes.JoinPlan(resolver.db, resolver.scope).axis(field_name, grain=grain)
 
 
+def dated_axis(db: Session, target: ObjectType | Scope, field_name: str) -> bool:
+    """이 기준이 날짜 칸인가 — 저장하는 뷰의 그림 모양 · 차례 기본값(ADR 0113)."""
+    return axes.JoinPlan(db, as_scope(db, target)).dated(field_name)
+
+
 def check_grain(grain: str | None) -> None:
     if grain is not None and grain not in GRAINS:
         raise AppError(
@@ -803,6 +969,23 @@ OTHER_LABEL = "그 밖에"
 TOTAL_LABEL = "전체"
 
 
+def _other_groups_label(found: Summary) -> str:
+    """접힌 막대 줄의 이름 — 날짜 축 시간순의 첫 쪽이면 모두 앞 기간이라 그렇게 적는다."""
+    if found.recent and found.offset == 0:
+        return f"{OTHER_LABEL}(이전 기간) {found.other_groups}개"
+    return f"{OTHER_LABEL} {found.other_groups}종류"
+
+
+#: 표에 적는 「그 뒤」 줄 — 그럴듯한 해 뒤의 기간(「종료 없음」 9999-12-31 등)을 모은 것.
+LATER_LABEL = "그 뒤"
+
+
+def _later_label(found: Summary) -> str:
+    """그 뒤 줄의 이름 — 「그 뒤(2100년부터) 1개」."""
+    since = (found.later_from or axes.PLAUSIBLE_END.isoformat())[:4]
+    return f"{LATER_LABEL}({since}년부터) {found.later_groups}개"
+
+
 def summary_table(found: Summary) -> tuple[list[str], list[list[Any]]]:
     """묶어 센 결과 → (머리줄, 행들).
 
@@ -826,9 +1009,14 @@ def summary_table(found: Summary) -> tuple[list[str], list[list[Any]]]:
                 else [bucket.label, bucket.value, bucket.count]
             )
         if found.other_groups:
-            label = f"{OTHER_LABEL} {found.other_groups}종류"
+            label = _other_groups_label(found)
             rows.append(
                 [label, found.other_count] if counting else [label, None, found.other_count]
+            )
+        if found.later_groups:
+            label = _later_label(found)
+            rows.append(
+                [label, found.later_count] if counting else [label, None, found.later_count]
             )
         rows.append(
             [total_label, found.total] if counting else [total_label, None, found.total]
@@ -859,9 +1047,9 @@ def summary_table(found: Summary) -> tuple[list[str], list[list[Any]]]:
     if counting:
         blanks = [None] * (len(header) - 2)
         if found.other_groups:
-            rows.append(
-                [f"{OTHER_LABEL} {found.other_groups}종류", *blanks, found.other_count]
-            )
+            rows.append([_other_groups_label(found), *blanks, found.other_count])
+        if found.later_groups:
+            rows.append([_later_label(found), *blanks, found.later_count])
         rows.append([total_label, *blanks, found.total])
     return header, rows
 

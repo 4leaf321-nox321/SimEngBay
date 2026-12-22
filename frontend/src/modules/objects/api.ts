@@ -1162,6 +1162,20 @@ export interface Summary {
   buckets: Bucket[]
   other_groups: number
   other_count: number
+  /**
+   * **그 뒤** — 날짜 축 시간순 창에서 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」
+   * 9999-12-31 · 먼 미래 오타)의 기간 수와 건수. 창의 끝을 정하지 않고 막대로도 세우지 않는다.
+   */
+  later_groups?: number
+  later_count?: number
+  /** 그 뒤의 시작일(2100-01-01) — 그 뒤가 있을 때만. */
+  later_from?: string | null
+  /** 날짜 축을 시간순으로 세웠다 — 최근 기간부터 잘랐다(ADR 0113). 첫 쪽이면 접힌 것은 앞 기간. */
+  recent?: boolean
+  /** 이 쪽이 몇 번째 막대부터인가 — 날짜 축 시간순이면 최근에서 몇 기간 앞부터. */
+  offset?: number
+  /** 규칙으로 정한 그림 모양(line · heatmap · count · bar) — 모양을 고르지 않았을 때 쓴다. */
+  chart_hint?: string
   /** 기준·세부 기준이 여러 값 칸이면 true — **막대의 합이 total 보다 클 수 있다.** */
   overlap?: boolean
   group_options: GroupOption[]

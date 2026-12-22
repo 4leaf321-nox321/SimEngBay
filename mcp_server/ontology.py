@@ -19,9 +19,11 @@
   SimEngBay 의 서버에 붙인다(`server.py` 의 끝, `mcp.run()` 앞).
 - **SP 판 뒤의 고침** — SP 가 이 판 뒤에 고친 것 가운데 백엔드도 받은 것: `object_update` 의
   `clear`(연도 비우기) · 고치기가 거절되면 별칭을 보내지 않음(SP ADR 0123 G12 · B6), 먼 날짜 —
-  통계 막대의 끝 열린 `range.lt` · 지표의 `later_count` · 추이의 `trimmed`(F1 · F2 · N9), 고를 값
-  이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로(`ontology_codebook`, G3), `bundle_runs` 의
-  `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
+  통계 막대의 끝 열린 `range.lt` · 통계의 「그 뒤」 `later_groups` · 지표의 `later_count` · 추이의
+  `trimmed`(F1 · F2 · N9) · 코호트 행렬의 칸 상한 `trimmed`(C1), 목록 통계의 시간 축 — 차례를 안
+  주면 날짜 축은 시간순 · 최근 30기간 · `next_offset` · `chart_hint`(SP ADR 0113 §1)와 뷰 저장의
+  히트맵 규칙(SP ADR 0123 M2), 고를 값 이름 변경 · 코드표 승격이 값이 많으면 계획 작업으로
+  (`ontology_codebook`, G3), `bundle_runs` 의 `undoable` 이 거짓인 까닭 셋 — 병합만 한 판(E3 · N10).
 - **SP 다음 판에서 당겨 온 고침** — 업로드 주소(`_HOST_SHAPE` · `_trusts_proxy` ·
   `_public_origin`, curl 인자마다 셸 따옴표 — SP v0.4.112 · SP ADR 0105 §1.1).
   `X-Forwarded-Host` 는 `MCP_TRUST_PROXY=1` 인 설치에서만 본다.
@@ -1991,7 +1993,7 @@ async def objects_summary(
     split_by: str | None = None,
     metric: str = "count",
     metric_field: str | None = None,
-    order: str = "desc",
+    order: str | None = None,
     grain: str | None = None,
     q: str | None = None,
     properties: dict[str, str] | None = None,
@@ -2030,19 +2032,23 @@ async def objects_summary(
     - `metric`: `count`(기본)·`sum`·`avg`·`min`·`max`. `count` 가 아니면
       `metric_field`(숫자 속성 `properties.<키>`)가 필요하다.
     - `order`: `desc`(큰 값부터)·`asc`(작은 값부터 — 「가장 낮은 것」)·`key`(키 순 —
-      날짜 축을 **시간순**으로 볼 때).
+      날짜 축을 **시간순**으로 볼 때). 안 주면 날짜 축은 `key`, 나머지는 `desc`.
     - `as_of`: 기준일(`YYYY-MM-DD`, 비우면 오늘) — 관계 너머의 기준(`out.` · `in.`) · 계층 축
       (`@<단계>`) · 관계 조건이 **그날 유효한 관계만** 따라간다(`objects_list` 와 같다).
     - `year` · `types`: 목록과 같다.
     - `grain`: 날짜 축의 기간 단위 `day`·`week`·`month`·`quarter`·`year`(기본). 「월별
-      추이」 는 `grain="month", order="key"`. 날짜 칸의 `buckets[].key` 는 그 기간의
+      추이」 는 `grain="month"`(차례는 저절로 시간순). **날짜 축 시간순은 최근 30기간**이
+      남고(`recent`) 그 안의 빈 기간은 `count` 0 칸이다 — 더 앞은 기간 조건으로 좁히거나
+      `next_offset` 으로(기간 수로 넘어간다). 날짜 칸의 `buckets[].key` 는 그 기간의
       **시작일**이고 `range` 가 `{gte, lt}` 다 — 그 칸을 보려면 `objects_list` 에
       `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
-      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다.
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다. 그럴듯한 해 뒤(2100년부터 —
+      「종료 없음」 9999-12-31 · 먼 미래 오타)의 기간은 창의 끝을 정하지 않고 `later_groups` ·
+      `later_count`(시작일 `later_from`)로 따로 센다 — 보려면 `gte` 를 `later_from` 으로.
     - **문턱 · 쪽** — 「불합격 8건 이상인 모델 **전부**」 는 `group_by` 를 그 모델 칸으로,
       `min_value=8`(막대의 값 — 건수 또는 `metric` — 이 이상)·`max_value`(이하). 막대는 기본
       30개에서 접힌다 — 전부가 필요하면 `limit`(500 까지)·`offset` 으로 넘긴다:
-      `offset + len(buckets) < groups` 면 다음 쪽이 있다. 문턱에 못 미친 막대는
+      다음 쪽은 응답의 `next_offset`(null 이면 끝). 문턱에 못 미친 막대는
       `below_groups` · `below_count` 다(「그 밖에」 가 아니다). **원본 기록을 받아 직접 세지
       않는다.** 막대가 수백 개를 넘거나 표가 답이면(「시장 165곳 전부」) **`objects_census`**
       — 접지도 자르지도 않고 전부, 합의 검증값과 함께.
@@ -2051,7 +2057,11 @@ async def objects_summary(
     - `freshness`(수집 현황) — 원천의 최종 수집 시각 · 수집 실패 · 수집 지연 · 적재 진행 중.
       이상이 있으면 「○○ 원천의 △△ 까지 자료」 라고 붙인다(GUIDE 「기본 습관」).
     - `total` 은 거른 **객체 수**. 「(비어 있음)」 칸도 숨기지 않는다.
-    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」.
+    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」 — `recent` 이고 첫
+      쪽이면 「이전 기간 N개 M건」. `later_groups` 가 0 이 아니면 「그 뒤(2100년부터) N개
+      M건」(「종료 없음」 9999-12-31 같은 값일 수 있다).
+    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선, 세부 기준 값이
+      여덟을 넘고 막대가 둘 이상이면 히트맵)를 따른다.
     - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진
       관계) — 칸의 합이 `total` 보다 클 수 있다고 함께 말한다.
     - 「그 칸이 뭔데」 는 `buckets[].key` 를 조건 값으로 `objects_list`:
@@ -2062,8 +2072,9 @@ async def objects_summary(
     params: list[tuple[str, Any]] = [
         ("group_by", group_by),
         ("metric", metric),
-        ("order", order),
     ]
+    if order:
+        params.append(("order", order))
     if split_by:
         params.append(("split_by", split_by))
     if metric_field and metric != "count":
@@ -4290,7 +4301,11 @@ async def metric_query(
       `period_from` 으로 좁혀 다시 묻는다.
     - `shape="cohort"`: 코호트 x 경과 행렬(`rows[].cells[]`). `cumulative=true` 면 경과순
       누적 — 「판매 후 n개월째까지의 누적 인입률」. 행마다 `denominator`(분모가 코호트로
-      짝지어졌을 때 — 판매 대수).
+      짝지어졌을 때 — 판매 대수). 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽
+      경과만** 싣고 `truncated` 와 `trimmed`(`cohorts_total` x `ages_total` — 자르기 전의
+      칸, `dropped_count` — 싣지 않은 칸의 기록 수)를 준다. 앞선 코호트는 `cohort_to`(실은
+      첫 코호트) · `cohort_from` 으로 좁혀 다시 묻고, 빈 칸 없이 셀만 보려면
+      `shape="table", by=["cohort", "age"]`.
     - `shape="dim_values"`: 기준 **하나**(`dims=[이름]`)의 값과 이름 · 건수 — `filters` 에
       넣을 값(참조는 id)을 찾을 때. `search` 로 이름에 든 글자를 거른다.
     - `filters`: `{기준 이름: 값}` — 값은 `drill` 이나 `dim_values` 의 값(참조는 id).
@@ -4312,6 +4327,9 @@ async def metric_query(
       들어올 수 있다.
     - `overlap` 이 true 면 셀의 합이 기록 수보다 크다(여러 값 기준). `unbucketed` 는 시간 칸이
       비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+      코호트에 `trimmed` 가 있으면 「최근 코호트 N개 · 경과 M칸만」 이라고 밝히고,
+      `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록일 수 있다고
+      함께 말한다.
     - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
       든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
       값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).
@@ -5217,7 +5235,10 @@ async def view_save(
     - `query` — `{"q": "...", "conditions": [{"field", "op", "value", "exclude"}], "status":
       ...}` (`objects_list` 의 거르기와 같다 — 주소는 `object_fields`).
     - `summary` — 통계 모양(`group_by` · `split_by` · `metric` · `metric_field` · `chart` ·
-      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰.
+      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰. `chart` · `order` 를 안
+      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 세부 기준 값이 여덟을 넘고
+      막대가 둘 이상이면 히트맵, 나머지는 막대 · 큰 값부터(`objects_summary` 의 `chart_hint`
+      와 같다).
     - `workspace_slug` — 주면 **그 부서와 함께 쓰는** 뷰(그 부서의 관리자만), 비우면 내 것.
       새로 만들 때만 정한다.
     - `on_home` · `home_position` — 부서 홈에 올리기와 그 차례.

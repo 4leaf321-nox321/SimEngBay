@@ -1314,9 +1314,16 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   같은 것을 다시 부르지 말고 **끝이 좁은 조건을 먼저 걸거나**(특정 부품 · 모델 · 기간), 자주 보는
   물음이면 **지표**(`metric_list` → `metric_query`, 없으면 `metric_define` 제안)로 묻는다.
 - `metric` 이 `sum`·`avg`·`min`·`max` 면 `metric_field`(숫자 속성)가 필요하다.
-- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month", order="key"`** —
-  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, `order="key"` 가
-  시간순으로 세운다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.
+- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month"`** —
+  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, 차례를 안 주면 날짜
+  축은 시간순(`key`)이다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.
+- **날짜 축 시간순은 최근 30기간**(`recent`)이다 — 그 안의 빈 기간은 `count` 0 칸으로 서고, 더 앞
+  기간은 「그 밖에(이전 기간)」 로 접힌다. 더 앞이 필요하면 **기간 조건**(`gte` · `lt`)으로 좁히거나
+  응답의 `next_offset` 으로 다음 쪽을 받는다(`offset + len(buckets)` 로 셈하지 않는다 — 빈 기간도
+  칸이다). 그림으로 옮기면 `chart_hint`(날짜 축은 꺾은선)를 따른다.
+- 2100년부터의 기간(「종료 없음」 9999-12-31 · 먼 미래 오타)은 창의 끝을 정하지 않고 `later_groups` ·
+  `later_count` 로 따로 센다 — 「그 뒤(2100년부터) N개 M건」 으로 옮기고, 보려면 `gte` 를 `later_from`
+  으로 건다.
 - 옮길 때 **빼먹지 않는다**: `total` 은 객체 수, 「(비어 있음)」 도 한 칸, `other_groups`·
   `other_count` 가 0 이 아니면 「그 밖에 N종류 M건」, `overlap` 이 true 면 한 객체가 여러 칸에
   들어 **칸의 합이 total 보다 클 수 있다**. `url`(같은 조건의 통계 화면)과 부른 때를 함께 —
@@ -1891,7 +1898,7 @@ SELECT ?project ?task (COUNT(?m) AS ?models) WHERE {
 - **이 쌍둥이에 없는 축** — 그 태그는 `ra_tags` 에 글로 있다:
   `{"field": "ra_tags", "op": "contains", "value": "부품: P-1234"}`.
 - **기간 · 부서로 세기** — `objects_summary("ra_report", group_by="properties.report_date",
-  grain="month", order="key")`, `group_by="properties.ra_workspace"`. 목록을 받아 세지 않는다.
+  grain="month")`, `group_by="properties.ra_workspace"`. 목록을 받아 세지 않는다.
 
 ### 전할 때
 
@@ -2242,6 +2249,11 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 - `overlap` — 한 기록이 여러 셀에 든다(여러 값 기준 · 여럿과 이어진 걸음). 셀의 합이 기록
   수보다 크다.
 - `unbucketed` — 시간 칸이 비었거나 못 읽어 기간이 없는 기록 수. `truncated` — 상한에서 잘렸다. 좁혀서 다시.
+  코호트 행렬은 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽 경과만** 싣고 `trimmed` 를 준다 —
+  `cohorts_total` x `ages_total` 이 자르기 전의 칸, `dropped_count` 가 싣지 않은 칸의 기록 수다. 「전부」 로
+  말하지 않고, 앞선 코호트는 `cohort_to`(실은 첫 코호트) · `cohort_from` 으로 좁혀 다시 묻는다. 빈 칸을
+  채우지 않고 셀만 보려면(아주 긴 경과의 셀 하나) `shape="table", by=["cohort", "age"]`.
+  `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록(1900-01-01)일 수 있다고 함께 말한다.
 - `later_count` — 2100년부터의 기간(추이) · 코호트(행렬)에 든 기록 수로, 그리지 않았다. 「종료 없음」 을
   9999-12-31 로 적은 값이나 날짜 오타일 수 있다고 함께 말한다. 「끝 없이」 는 `period_to` 를 비운다(2100년
   뒤의 끝 — `period_to=9999-12-31` — 은 끝이 열린 것과 같다).

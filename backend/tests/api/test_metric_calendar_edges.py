@@ -205,7 +205,11 @@ def test_코호트도_2100년_뒤의_끝은_끝이_열린_것과_같다(
     for found in (plain, far, endless_to):
         assert [one["cohort"] for one in found["rows"]] == [one.isoformat() for one in starts]
         assert found["ages"] == [0, 1, 2]
-        assert (found["later_count"], found["later_from"]) == (7, "2100-01-01")
+        assert (found["later_count"], found["later_from"], found["trimmed"]) == (
+            7,
+            "2100-01-01",
+            None,
+        )
         assert found["truncated"] is False
 
 

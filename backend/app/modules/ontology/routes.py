@@ -2947,7 +2947,9 @@ def _move_out(
     applied: bool,
     snapshot_id: uuid.UUID | None = None,
     done: dict[str, int] | None = None,
+    mark: str | None = None,
 ) -> MoveOut:
+    """`mark` — 미리 보기의 지문(「옮긴 뒤 깨지는 뷰 · 지표」 흉내를 더하기 전에 센 것)."""
     return MoveOut(
         source=plan.source,
         target=plan.target,
@@ -2964,7 +2966,7 @@ def _move_out(
         snapshot_id=snapshot_id,
         moved=(done or {}).get("moved", 0),
         merged=(done or {}).get("merged", 0),
-        fingerprint=move.fingerprint(plan),
+        fingerprint=mark if mark is not None else move.fingerprint(plan),
     )
 
 
@@ -2994,8 +2996,14 @@ def _move_type(
         skip_job=job_id,
     )
     if not payload.apply or plan.errors:
+        # 지문은 흉내(`move.residual`)를 더하기 **전에** 센다 — 적용 직전의 계획은 흉내를 안
+        # 돌리므로, 더한 뒤에 세면 미리 본 지문과 늘 다르다(키 변경의 `_rename_preview` 와
+        # 같다, SP ADR 0105 §2.4).
+        mark = move.fingerprint(plan)
+        if not plan.errors:
+            plan.warnings.extend(move.residual(db, plan))
         db.rollback()
-        return _move_out(plan, applied=False)
+        return _move_out(plan, applied=False, mark=mark)
     if inline and plan.objects > move.INLINE_OBJECTS:
         raise Conflict(
             code("ONTOLOGY", 106),

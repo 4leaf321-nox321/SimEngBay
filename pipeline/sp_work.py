@@ -50,7 +50,10 @@ DECISIONS = "결정기록.md"
 ONTOLOGY = f"{DEFINITION}/ontology.json"
 TABLES = {".csv"}
 DOCUMENTS = {".pdf", ".ppt", ".pptx", ".doc", ".docx", ".hwp", ".txt", ".md"}
-SHEETS = {".xlsx", ".xls"}
+#: 엑셀 — 키트 리더가 읽는 `.xlsx` · `.xlsm`(매크로 통합 문서)과, 다시 저장해 달라고 할
+#: 옛 `.xls`. `.xlsm` 이 빠졌던 때는 그 원천이 「기타」 가 되어 조사 · 대응 · 변환 할 일이
+#: 아예 뜨지 않았다(SP ADR 0123 K12).
+SHEETS = {".xlsx", ".xlsm", ".xls"}
 
 Stop = pipeline.Stop
 

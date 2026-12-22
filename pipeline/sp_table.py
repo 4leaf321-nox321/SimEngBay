@@ -33,6 +33,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.etree import ElementTree
@@ -104,6 +105,137 @@ class Table:
     sha256: str
     sheet: str = ""
     """엑셀이면 읽은 시트의 이름."""
+    formula_errors: dict[str, Any] = field(default_factory=dict)
+    """수식 오류 칸(`formula_errors_of` — 수 · 종류 · 열마다 수와 행). 값은 빈칸으로 읽었다.
+    없으면 빈 dict."""
+    percent: list[str] = field(default_factory=list)
+    """엑셀 % 서식 숫자 열(숫자 셀의 90% 이상) — 셀 값 0.015 가 「1.5%」 로 보인다."""
+    format_divisors: dict[str, int] = field(default_factory=dict)
+    """표시 형식이 셀 값을 나눠 보이는 숫자 열 → 나누는 수(서식 끝 쉼표 하나에 1000, 숫자
+    셀의 90% 이상). `#,##0,"천원"` 은 셀 값 1234567 을 「1,235천원」 으로 보인다."""
+
+
+@dataclass
+class _Shown:
+    """엑셀 시트를 읽으며 열마다 센 숫자 셀의 표시 형식 — 셀 값과 보이는 값이 다른 열을
+    알아 정의 초안이 사람에게 묻게 한다(SP ADR 0123 K2 — 이 판은 배율을 곱하지 않는다)."""
+
+    numbers: Counter[int] = field(default_factory=Counter)
+    percent: Counter[int] = field(default_factory=Counter)
+    divisors: dict[int, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
+
+    def columns(self, header: list[str]) -> tuple[list[str], dict[str, int]]:
+        """(% 서식 열, 열 → 나누는 수) — 숫자 셀의 90% 이상이 그 서식인 열만."""
+        percent: list[str] = []
+        divisors: dict[str, int] = {}
+        for index, count in sorted(self.numbers.items()):
+            if index >= len(header) or not header[index] or count == 0:
+                continue
+            if self.percent[index] >= 0.9 * count:
+                percent.append(header[index])
+            scaled = self.divisors[index].most_common(1)
+            if scaled and scaled[0][1] >= 0.9 * count:
+                divisors[header[index]] = scaled[0][0]
+        return percent, divisors
+
+
+#: 엑셀이 계산하지 못한 칸의 글 — 엑셀 셀(`t="e"`)이 들고, CSV 로 저장하면 이 글이 그대로
+#: 남는다. **값이 아니다.** 글처럼 읽던 때는 VLOOKUP 이 못 찾은 행의 「#N/A」 가 글 칸에 문제
+#: 없이 실리고, 조사 초안의 고를 값(「#N/A」 · 「대한정밀」 · 「한빛금속」)이 되었다
+#: (SP ADR 0123 K4). 빈칸으로 읽고 조사 · 변환 보고서에 열 · 행을 모은다.
+FORMULA_ERRORS = frozenset(
+    {
+        "#NULL!",
+        "#DIV/0!",
+        "#VALUE!",
+        "#REF!",
+        "#NAME?",
+        "#NUM!",
+        "#N/A",
+        "#GETTING_DATA",
+        "#SPILL!",
+        "#CALC!",
+        "#FIELD!",
+        "#BLOCKED!",
+        "#CONNECT!",
+        "#BUSY!",
+        "#UNKNOWN!",
+        "#ERROR!",
+    }
+)
+#: 보고에 행 번호를 몇 개까지 적나.
+SHOWN_ROWS = 10
+Errors = dict[int, dict[int, str]]
+"""열 번호(0 부터) → (행 번호 → 수식 오류 글)."""
+
+
+def _letters(index: int) -> str:
+    """0 부터 센 열 번호 → 엑셀의 열 이름(0 → A, 26 → AA)."""
+    out = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        out = chr(65 + rest) + out
+    return out
+
+
+def _without_errors(
+    numbered: Iterator[tuple[int, list[str]]], errors: Errors
+) -> Iterator[tuple[int, list[str]]]:
+    """CSV 의 칸에서 엑셀 수식 오류 글(`FORMULA_ERRORS`)을 빈칸으로 — 엑셀이 CSV 로 저장하면
+    계산하지 못한 칸이 그 글로 남는다. 같은 표를 `.xlsx` 로 주나 CSV 로 주나 같게 읽는다."""
+    for number, record in numbered:
+        for index, cell in enumerate(record):
+            if "#" in cell and cell.strip() in FORMULA_ERRORS:
+                errors.setdefault(index, {})[number] = cell.strip()
+                record[index] = ""
+        yield number, record
+
+
+def formula_errors_of(
+    header: list[str], rows: list[tuple[int, dict[str, str]]], errors: Errors
+) -> dict[str, Any]:
+    """수식 오류 칸을 열마다 모은다 — 값 행에 든 것만(오류뿐인 행은 빈 행으로 건너뛰었다).
+    열은 많은 차례, 머리글이 빈 열은 「(E열)」. 값은 싣지 않는다(열 이름 · 행 번호 · 수만)."""
+    present = {number for number, _ in rows}
+    erred: dict[str, list[int]] = {}
+    kinds: Counter[str] = Counter()
+    for index, cells in sorted(errors.items()):
+        here = sorted(number for number in cells if number in present)
+        if not here:
+            continue
+        name = header[index] if index < len(header) and header[index] else ""
+        erred[name or f"({_letters(index)}열)"] = here
+        kinds.update(cells[number] for number in here)
+    if not erred:
+        return {}
+    return {
+        "count": sum(len(here) for here in erred.values()),
+        "kinds": dict(kinds.most_common()),
+        "columns": {
+            name: {"count": len(here), "rows": here[:SHOWN_ROWS]}
+            for name, here in sorted(erred.items(), key=lambda item: -len(item[1]))
+        },
+    }
+
+
+def formula_error_line(errors: dict[str, Any]) -> str:
+    """수식 오류를 사람이 읽는 한 줄로(조사 · 변환 보고서) — 없으면 빈 글."""
+    if not errors:
+        return ""
+    kinds = " · ".join(f"{kind} {count}" for kind, count in errors["kinds"].items())
+    columns = " · ".join(
+        f"{name} {one['count']}("
+        + " · ".join(map(str, one["rows"]))
+        + (" …" if one["count"] > len(one["rows"]) else "")
+        + "행)"
+        for name, one in errors["columns"].items()
+    )
+    return (
+        f"- 수식 오류 값 {errors['count']}개({kinds}) — {columns}. 엑셀이 계산하지 못한 칸"
+        "(VLOOKUP 이 못 찾음 · 지워진 참조)이라 빈칸으로 읽었다. 원천의 수식을 고쳐 다시"
+        " 받을지, 빈 값으로 둘지 사람에게 묻는다"
+    )
 
 
 def read_table(
@@ -136,7 +268,10 @@ def read_table(
             "대응 파일의 source.encoding 에 인코딩을 적으세요"
         )
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    header, rows, blank = _records(path.name, enumerate(reader, start=1))
+    errors: Errors = {}
+    header, rows, blank = _records(
+        path.name, _without_errors(enumerate(reader, start=1), errors)
+    )
     return Table(
         name=path.name,
         encoding=name,
@@ -144,6 +279,7 @@ def read_table(
         rows=rows,
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
+        formula_errors=formula_errors_of(header, rows, errors),
     )
 
 
@@ -182,15 +318,37 @@ def _records(
 # 엑셀을 시트마다 CSV 로 저장하게 하면 사람이 시트를 빠뜨리고, 날짜가 지역 설정 모양
 # (「25. 11. 3.」)으로 바뀌고, 앞자리 0 이 사라진다. 파일을 그대로 읽는다 — 값은 셀에
 # 저장된 것(수식은 마지막 계산 값), 날짜 서식의 셀은 `YYYY-MM-DD`(시각이 있으면
-# `YYYY-MM-DD HH:MM:SS`), 숫자는 저장된 값의 15자리. 합친 셀은 왼쪽 위 칸에만 값이 있다
-# (엑셀과 같다).
+# `YYYY-MM-DD HH:MM:SS`), 시각만 보이는 서식(`h:mm` · `[h]:mm:ss`)의 셀은 `HH:MM(:SS)`(경과
+# 시간은 시간 수 — 「30:00:00」), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」), 수식
+# 오류(`#N/A` · `#REF!`)는 빈칸. 합친 셀은 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-#: 엑셀이 정해 둔 날짜 서식 번호 — 14~22 · 45~47, 한국어 · 동아시아 판의 27~36 · 50~58.
-_DATE_FORMATS = frozenset([*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)])
+#: 엑셀이 정해 둔 날짜 서식 번호 — 14~17 · 22(날짜와 시각), 한국어 · 동아시아 판의 27~31 ·
+#: 34~36 · 50~58. 시각만 보이는 번호는 `_TIME_FORMATS` 다.
+_DATE_FORMATS = frozenset([*range(14, 18), 22, *range(27, 32), *range(34, 37), *range(50, 59)])
+#: 엑셀이 정해 둔 **시각만** 보이는 서식 번호 — 18~21(h:mm · h:mm:ss, AM/PM), 한국어 판의 32 ·
+#: 33(h"시" mm"분" · ss"초"), 45(mm:ss) · 47(mmss.0)은 하루 안의 시각(`clock`), 46([h]:mm:ss)은
+#: 하루를 넘는 경과 시간(`elapsed`)이다.
+#:
+#: ⚠️ 날짜 번호에 함께 두던 때는 「09:30」 으로 보이는 셀을 기준일을 붙여
+#:    「1899-12-30 09:30:00」 으로, 30시간 경과(1.25)를 「1899-12-31 06:00:00」 으로 읽었다
+#:    (SP ADR 0123 K13).
+_TIME_FORMATS = {
+    18: "clock",
+    19: "clock",
+    20: "clock",
+    21: "clock",
+    32: "clock",
+    33: "clock",
+    45: "clock",
+    46: "elapsed",
+    47: "clock",
+}
+#: 그중 초를 보이는 번호.
+_SECONDS_FORMATS = frozenset({19, 21, 33, 45, 46, 47})
 _CELL_REF = re.compile(r"^([A-Z]+)(\d+)$")
 
 
@@ -207,20 +365,91 @@ def _date_style(code: str) -> bool:
     return "y" in bare or "d" in bare
 
 
-def _styles(archive: zipfile.ZipFile) -> list[bool]:
-    """셀 서식(`s`) 번호마다 날짜인가."""
+#: 경과 시간 서식의 대괄호 — `[h]:mm` · `[mm]:ss` · `[ss]` 는 하루(시 · 분 · 초의 한 바퀴)를
+#: 넘겨 센다.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]")
+
+
+def _time_style(code: str) -> tuple[str, bool]:
+    """사용자 서식이 **시각만** 보이나 — (`clock` · `elapsed` · 빈 글자, 초를 보이나).
+
+    연 · 일이 없고(있으면 날짜 — `_date_style`) 따옴표 · `\\` 글자 · 채움(`_x` · `*x`) ·
+    대괄호를 뺀 서식에 시(h) · 초(s)가 있으면 시각이다. 분(m)은 시 · 초 곁에서만 분이고 홀로면
+    달이라(`mmm` 은 달 이름) 시나 초가 있어야 시각으로 본다. `[h]` · `[mm]` · `[ss]` 가 있으면
+    경과 시간이다. 날짜로만 보던 때는 `hh:mm` 이 연 · 일이 없어 숫자로 읽혀 「17:45」 가
+    「0.739583333333333」 으로 실렸다(SP ADR 0123 K13)."""
+    lowered = re.sub(r'"[^"]*"|\\.|[_*].', "", code.lower())
+    elapsed = bool(_ELAPSED.search(lowered))
+    bare = re.sub(r"\[[^\]]*\]", "", lowered)
+    if "y" in bare or "d" in bare or not (elapsed or "h" in bare or "s" in bare):
+        return "", False
+    seconds = "s" in bare or bool(re.search(r"\[s+\]", lowered))
+    return ("elapsed" if elapsed else "clock"), seconds
+
+
+@dataclass(frozen=True)
+class Style:
+    """셀 서식 하나 — 날짜인가 · 시각만 보이나 · 백분율인가 · 셀 값을 나눠 보이는 수
+    (`divisor` — 서식 끝 쉼표 하나에 1000: `#,##0,"천원"` 은 1234567 을 「1,235천원」 으로
+    보인다)."""
+
+    date: bool = False
+    percent: bool = False
+    divisor: int = 1
+    time: str = ""
+    """시각만 보이는 서식 — `clock`(하루 안의 시각: `h:mm` · `mm:ss`) · `elapsed`(경과 시간:
+    `[h]:mm:ss` — 24시간을 넘겨 센다). 빈 글자면 시각 서식이 아니다."""
+    seconds: bool = False
+    """시각 서식이 초를 보이나 — 보이면 초가 0 이어도 「HH:MM:SS」 로 쓴다."""
+
+
+#: 엑셀이 정해 둔 백분율 서식 번호(`0%` · `0.00%`).
+_PERCENT_FORMATS = frozenset({9, 10})
+#: 숫자 자리표(`0` · `#` · `?`) 바로 뒤의 쉼표 — 뒤에 자리표가 더 없으면 끝 쉼표다(값을
+#: 1000 으로 나눠 보인다). 자리표 사이의 쉼표(`#,##0`)는 세 자리 묶음일 뿐이다.
+_TRAILING_COMMAS = re.compile(r"[0#?](,+)[^0#?]*$")
+
+
+def _style_of(code: str) -> Style:
+    """사용자 서식 → `Style`. 백분율 · 끝 쉼표는 첫 칸(양수)의 따옴표 · 대괄호 · `\\` 글자 ·
+    채움을 뺀 서식에서 본다. 안 보던 때는 % · 천원 서식 칸을 셀 값 그대로 머리글 단위에
+    붙여 초안했다 — 1.5% 로 보이는 불량률이 0.015%, 1,235천원으로 보이는 매출이
+    1,234,567천원(SP ADR 0123 K2)."""
+    if _date_style(code):
+        return Style(date=True)
+    time, seconds = _time_style(code)
+    if time:
+        return Style(time=time, seconds=seconds)
+    first = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', code)[0]
+    bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", first)
+    commas = _TRAILING_COMMAS.search(bare)
+    return Style(percent="%" in bare, divisor=1000 ** len(commas.group(1)) if commas else 1)
+
+
+def _styles(archive: zipfile.ZipFile) -> list[Style]:
+    """셀 서식(`s`) 번호마다 `Style`."""
     root = _xml(archive, "xl/styles.xml")
     if root is None:
         return []
     custom = {
-        int(one.get("numFmtId", "0")): _date_style(one.get("formatCode", ""))
+        int(one.get("numFmtId", "0")): _style_of(one.get("formatCode", ""))
         for one in root.iter(f"{_MAIN}numFmt")
     }
     found = root.find(f"{_MAIN}cellXfs")
-    out: list[bool] = []
+    out: list[Style] = []
     for xf in found if found is not None else []:
         number = int(xf.get("numFmtId", "0"))
-        out.append(custom.get(number, number in _DATE_FORMATS))
+        out.append(
+            custom.get(
+                number,
+                Style(
+                    date=number in _DATE_FORMATS,
+                    percent=number in _PERCENT_FORMATS,
+                    time=_TIME_FORMATS.get(number, ""),
+                    seconds=number in _SECONDS_FORMATS,
+                ),
+            )
+        )
     return out
 
 
@@ -249,14 +478,54 @@ def _serial(value: float, base: date) -> str:
     return moment.strftime("%Y-%m-%d")
 
 
+#: 시각만 적힌 값 — 엑셀 시각 서식의 셀을 이렇게 읽는다(`_clock`: 「09:30」 · 「21:15:00」 ·
+#: 경과 시간 「30:00:00」). CSV 의 「9:30」 도 같다. 경과 시간은 시간 수에 끝이 없다(1만
+#: 시간이면 다섯 자리). 날짜 뒤의 시각(`_MOMENT_TIME`)과 **다른 이름**이어야 한다 — 같은
+#: 이름이면 뒤의 것이 이것을 덮어 「101:00:00」 을 시각으로 못 세고 「12:99」 를 시각으로 센다.
+_CLOCK_ONLY = re.compile(r"^\d+:[0-5]\d(?::[0-5]\d)?$")
+
+
+def clock_of(text: str) -> bool:
+    """날짜 없이 시각만 적힌 값인가 — 플랫폼에는 시각만 받는 칸 종류가 없다(글로 둔다)."""
+    return bool(_CLOCK_ONLY.match(text.strip()))
+
+
+def _clock(value: float, base: date, style: Style) -> str:
+    """시각만 보이는 서식의 셀 → 「HH:MM」 — 초가 있거나 서식이 초를 보이면 「HH:MM:SS」.
+
+    하루 안의 시각(`clock`)은 0 이상 1 미만의 값이다 — 1 을 넘으면 날짜가 든 값이라 날짜
+    서식의 셀처럼 날짜와 시각으로 쓴다(셀에 저장된 것을 다 보인다). 경과 시간(`elapsed`,
+    `[h]:mm:ss`)은 날로 넘기지 않고 **시간 수**로 센다 — 30시간은 「30:00:00」. 초 아래는
+    반올림한다(엑셀도 보이는 자리에서 반올림한다). 음수는 엑셀도 시각으로 못 보인다
+    (`ValueError` — 저장값 그대로)."""
+    if value < 0:
+        raise ValueError(value)
+    if style.time == "clock" and value >= 1:
+        return _serial(value, base)
+    total = round(value * 86400)
+    if style.time == "clock":
+        total %= 86400  # 23:59:59.7 은 다음 날 00:00 — 날짜가 없는 시각이다
+    hours, rest = divmod(total, 3600)
+    minutes, seconds = divmod(rest, 60)
+    shown = f"{hours:02d}:{minutes:02d}"
+    return shown + (f":{seconds:02d}" if style.seconds or seconds else "")
+
+
 def _number(raw: str) -> str:
+    """숫자 셀의 저장값 → 글. 정수면 그대로, 아니면 15자리로 줄여 **지수 없이** 쓴다
+    (`1.11E-05` → 「0.0000111」 — 플랫폼 `conversion.as_text` 도 지수 없이 쓴다).
+
+    ⚠️ 예전에는 0.0001 보다 작은 수를 「1.11e-05」 로 써서, 키트 자신의 숫자 판정이 그 열
+       (열팽창계수 · ppm 불량률)을 숫자로 못 읽고 글 칸으로 초안했다 — 이름 열이 없는 표에서는
+       그 숫자 열이 이름 칸이 되었다(SP ADR 0123 K10)."""
     try:
         value = float(raw)
     except ValueError:
         return raw
     if value.is_integer() and abs(value) < 1e15:
         return str(int(value))
-    return format(value, ".15g")
+    shown = Decimal(format(value, ".15g"))
+    return format(shown, "f") if shown.is_finite() else raw
 
 
 def _column_index(ref: str) -> int | None:
@@ -307,15 +576,25 @@ def _sheet_member(archive: zipfile.ZipFile, path: Path, wanted: str) -> tuple[st
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, member: str, shared: list[str], dates: list[bool], base: date
+    archive: zipfile.ZipFile,
+    member: str,
+    shared: list[str],
+    styles: list[Style],
+    base: date,
+    errors: Errors | None = None,
+    shown: _Shown | None = None,
 ) -> Iterator[tuple[int, list[str]]]:
-    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다)."""
+    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다). 수식 오류
+    칸은 빈칸으로 읽고 `errors` 에, 숫자 셀의 표시 형식(% · 끝 쉼표)은 `shown` 에 모은다."""
+    errors = errors if errors is not None else {}
+    shown = shown if shown is not None else _Shown()
     started = False
     with archive.open(member) as stream:
         for _event, node in ElementTree.iterparse(stream):
             if node.tag != f"{_MAIN}row":
                 continue
             cells: dict[int, str] = {}
+            number = int(node.get("r", "0") or 0)
             for cell in node.iter(f"{_MAIN}c"):
                 index = _column_index(cell.get("r", ""))
                 if index is None:
@@ -330,21 +609,35 @@ def _sheet_rows(
                     text = _text(inline) if inline is not None else ""
                 elif kind == "b":
                     text = "TRUE" if raw == "1" else "FALSE" if raw == "0" else raw
-                elif kind in ("str", "e", "d"):
+                elif kind == "e":
+                    # 수식 오류(`#N/A` …)는 값이 아니다 — 빈칸으로, 보고서에 모은다.
+                    text = ""
+                    errors.setdefault(index, {})[number] = raw.strip() or "#오류"
+                elif kind in ("str", "d"):
                     text = raw
                 elif raw:
-                    style = int(cell.get("s", "0"))
-                    if style < len(dates) and dates[style]:
+                    index_style = int(cell.get("s", "0"))
+                    style = styles[index_style] if index_style < len(styles) else Style()
+                    if style.date:
                         try:
                             text = _serial(float(raw), base)
                         except (ValueError, OverflowError):
                             text = raw
+                    elif style.time:
+                        try:
+                            text = _clock(float(raw), base, style)
+                        except (ValueError, OverflowError):
+                            text = raw
                     else:
                         text = _number(raw)
+                        shown.numbers[index] += 1
+                        if style.percent:
+                            shown.percent[index] += 1
+                        if style.divisor > 1:
+                            shown.divisors[index][style.divisor] += 1
                 else:
                     text = ""
                 cells[index] = text
-            number = int(node.get("r", "0") or 0)
             node.clear()
             record = [cells.get(i, "") for i in range(max(cells, default=-1) + 1)]
             if not started:
@@ -363,15 +656,19 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
     with archive:
         member, name, base = _sheet_member(archive, path, sheet)
         shared = _shared(archive)
-        dates = _styles(archive)
+        styles = _styles(archive)
+        errors: Errors = {}
+        shown = _Shown()
         try:
             header, rows, blank = _records(
-                f"{path.name} 「{name}」", _sheet_rows(archive, member, shared, dates, base)
+                f"{path.name} 「{name}」",
+                _sheet_rows(archive, member, shared, styles, base, errors, shown),
             )
         except (KeyError, ElementTree.ParseError) as failure:
             raise Stop(
                 f"{path.name}: 시트 「{name}」 를 읽을 수 없습니다 ({failure})"
             ) from failure
+    percent, divisors = shown.columns(header)
     return Table(
         name=path.name,
         encoding="xlsx",
@@ -380,6 +677,9 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
         sheet=name,
+        formula_errors=formula_errors_of(header, rows, errors),
+        percent=percent,
+        format_divisors=divisors,
     )
 
 
@@ -876,6 +1176,88 @@ def _as_date(text: str) -> str | None:
     try:
         return date(*(int(part) for part in found.groups())).isoformat()
     except ValueError:
+        return None
+
+
+#: 플랫폼이 **날짜만**으로 읽는 표기(`ontology/conversion._date_of`) — 「2026-03-02」 ·
+#: 「2026.3.2」 · 「2026. 3. 2.」 · 「2026년 3월 2일」 · 「20260302」, 연월(「2026-03」 ·
+#: 「202603」 · 「2026년 3월」 — 그달 1일). 키트의 날짜 판정(`_as_date`)보다 넓다 — 날짜만
+#: 적힌 값과 날짜와 시각을 가르고(`moment_of`), 관계의 유효 기간을 플랫폼처럼 읽는 데
+#: (`sp_pipeline._period_day`)만 쓴다.
+_DAY_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\2\s*(\d{1,2})\.?$")
+_DAY_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일$")
+_DAY_COMPACT = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+_MONTH_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\.?$")
+_MONTH_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월$")
+_MONTH_COMPACT = re.compile(r"^(\d{4})(\d{2})$")
+#: 여섯 자리를 연월로 읽을 해 — 연월일 여섯 자리(`240305`)를 2403년으로 읽지 않게(플랫폼과
+#: 같다).
+_MONTH_YEARS = range(1900, 2200)
+
+
+def platform_day(text: str) -> date | None:
+    """플랫폼이 날짜만으로 읽는 값 → 그날(연월은 1일). 날짜 표기가 아니거나 없는 날이면
+    None."""
+    value = text.strip()
+    for pattern, groups in (
+        (_DAY_SEP, (1, 3, 4)),
+        (_DAY_KO, (1, 2, 3)),
+        (_DAY_COMPACT, (1, 2, 3)),
+        (_MONTH_SEP, (1, 3, 0)),
+        (_MONTH_KO, (1, 2, 0)),
+        (_MONTH_COMPACT, (1, 2, 0)),
+    ):
+        found = pattern.match(value)
+        if found is None:
+            continue
+        year, month = int(found.group(groups[0])), int(found.group(groups[1]))
+        if pattern is _MONTH_COMPACT and year not in _MONTH_YEARS:
+            return None
+        try:
+            return date(year, month, int(found.group(groups[2])) if groups[2] else 1)
+        except ValueError:
+            return None
+    return None
+
+
+#: 날짜 뒤의 시각 — 플랫폼 `conversion._TIME` 과 같은 꼴(초 · 초 아래는 있어도 된다).
+_MOMENT_TIME = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$")
+
+
+def moment_of(text: str) -> datetime | None:
+    """날짜와 시각이 함께 적힌 값 → 그 시각. 날짜만 적힌 값과 시각으로 못 읽는 값은 None.
+
+    플랫폼이 날짜와 시각으로 읽는 모양과 같다 — ISO(`2026-03-02 09:05:00` ·
+    `2026-03-02T09:05`, 플랫폼 표 추론과 같은 `datetime.fromisoformat`)와 「2024.3.5 13:05」
+    처럼 날짜 표기 + 빈칸 + 시각(`conversion._moment_of`). 엑셀 리더가 날짜와 시각 셀을
+    `YYYY-MM-DD HH:MM:SS` 로 쓴다.
+
+    날짜만 적힌 값을 가르는 것은 쌍점이 아니라 날짜 표기(`platform_day`)다 — 플랫폼 표 추론도
+    날짜 표기를 먼저 보고 그다음 `fromisoformat` 을 본다. 그래서 쌍점 없는 ISO 날짜시각
+    (`20260302T090500` · `2026-03-01T00`)도 시각이다(SP ADR 0123 N11)."""
+    value = text.strip()
+    # 날짜와 시각은 늘 네 자리 해로 시작하고 숫자만으로는 안 된다(`fromisoformat` 도 숫자만이면
+    # 거절한다) — 숫자 · 글 열의 값마다 아래를 돌지 않게 먼저 거른다(큰 표의 초안).
+    if not value[:4].isdigit() or value.isdigit() or platform_day(value) is not None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        pass
+    head, _sep, tail = value.partition(" ")
+    day, clock = platform_day(head), _MOMENT_TIME.match(tail.strip())
+    if day is None or clock is None:
+        return None
+    try:
+        return datetime(
+            day.year,
+            day.month,
+            day.day,
+            int(clock.group(1)),
+            int(clock.group(2)),
+            int(clock.group(3) or 0),
+        )
+    except ValueError:  # 없는 시각(25:00)
         return None
 
 
@@ -1401,7 +1783,9 @@ def brief(report: str) -> str:
 # --------------------------------------------------------------------------
 
 #: 조사가 값을 세어 정한 종류 — 정의가 다르면 알린다. 글 · 긴 글 · 고를 값은 사람이 정한다.
-COUNTED_KINDS = frozenset({"number", "date", "bool", "url", "object_ref"})
+#: 날짜와 시각(측정일시)을 글 · 날짜로 적으면 기간 조건 · 축에 못 쓰거나 시각이 붙은 행이
+#: 막힌다(SP ADR 0123 K11).
+COUNTED_KINDS = frozenset({"number", "date", "datetime", "bool", "url", "object_ref"})
 KIND_WORDS = {
     "text": "글",
     "text_long": "긴 글",
@@ -1515,6 +1899,10 @@ def _report(
         f"대응: {mapping_path.name}",
         "",
     ]
+    # 수식 오류 칸은 빈칸으로 옮겼다 — 그 칸 · 행을 사람이 먼저 봐야 한다.
+    if table.formula_errors:
+        line = formula_error_line(table.formula_errors)[2:]
+        lines += ["표 모양(먼저 볼 것):", f"  {line}", ""]
     for result in results:
         head = (
             f"[{result.slug}] 객체 {len(result.objects)} · 식별자가 빈 행 {result.blank_keys}"

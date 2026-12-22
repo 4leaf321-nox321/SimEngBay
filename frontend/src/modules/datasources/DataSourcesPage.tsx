@@ -91,7 +91,9 @@ export default function DataSourcesPage() {
   const [removing, setRemoving] = useState<DataSource | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
   const [syncing, setSyncing] = useState<{ source: DataSource; result: SyncResult } | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  /** 계획을 받는 중인 소스 — 소스마다 따로. 하나만 들면 B 를 누르는 순간 아직 도는 A 의 단추가 다시
+   *  살아나 같은 계획을 두 번 보냈고, A 가 끝나면 B 의 단추가 B 가 도는 중에 살아났다. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<Error | null>(null)
   /** 동기화(계획 · 적용)를 돌릴 때마다 하나씩 — 펼쳐 둔 「최근 동기화」 가 다시 읽는다. 안 읽던
    *  때는 방금 돌린 것이 목록에 없어, 기록이 안 남은 줄 알았다(2026-10-08). */
@@ -100,14 +102,18 @@ export default function DataSourcesPage() {
   const sources = list.data ?? []
 
   async function plan(source: DataSource) {
-    setBusy(source.slug)
+    setBusy((now) => new Set(now).add(source.slug))
     setError(null)
     try {
       setSyncing({ source, result: await datasourceApi.sync(source.slug, false) })
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
-      setBusy(null)
+      setBusy((now) => {
+        const next = new Set(now)
+        next.delete(source.slug)
+        return next
+      })
       setRunsVersion((before) => before + 1)
     }
   }
@@ -194,7 +200,7 @@ export default function DataSourcesPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy === source.slug}
+                    disabled={busy.has(source.slug)}
                     onClick={() => plan(source)}
                   >
                     <RefreshCw className="mr-1 size-3.5" />

@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 import pytest
@@ -25,12 +26,12 @@ from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
 from app.modules.bundles import undo
 from app.modules.bundles.models import BundleRun
-from app.modules.objects import relations
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
-from app.modules.ontology.models import RelationType
+from app.shared import events
 from app.shared.errors import code
 from tests.api.conftest import Signed, bundle_import, finish_job, work_until
-from tests.api.test_relation_race import _blocked_or_done
+from tests.api.test_ontology import _link, _make_object, _make_relation, _make_type
+from tests.api.test_relation_race import _blocked_or_done, _held_add
 
 
 def _uniq(base: str) -> str:
@@ -956,6 +957,1186 @@ def test_덮어쓴_판을_되돌리면_사람이_고친_칸_표시도_돌아온�
     assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "담당자 값"
 
 
+# --- 계획도 적용과 같은 셈 (SP ADR 0123 E1) -------------------------------------------
+
+
+def test_참조를_새_객체로_고친_판도_확인한_계획대로_되돌린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """**계획을 확인하고 적용하는 길이 늘 「그 사이에 누군가 바꿨습니다」(JOBS-20)였다.**
+
+    판이 새 기업 C-9 를 만들고(앞 배치) 기존 툴 T-1 의 개발사 칸을 C-9 로 고쳤다(뒤 배치).
+    거꾸로 읽으면 T-1 을 먼저 되돌린다 — 적용은 그때 T-1 → C-9 참조가 사라져 C-9 를 지우는데,
+    계획은 아무것도 안 바꾸니 그 참조가 그대로 보여 C-9 를 「다른 객체의 칸 1건 이 이것을
+    가리켜 안 지웁니다」 로 적었다. 두 결과의 지문이 달라, 아무도 안 바꿨는데 매번 실패했다.
+    """
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "vendor": "C-1"}])
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": company,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "C-9", "label": "새 기업"}],
+                },
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "T-1", "label": "툴1", "vendor": "C-9"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    row = next(one for one in plan["result"]["rows"] if one["label"].endswith("새 기업"))
+    # 계획도 적용과 같은 셈이다 — T-1 을 되돌리면 C-9 를 가리키는 칸이 없다.
+    assert row["action"] == "delete", plan["result"]["rows"]
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    companies = {one["key"]: one["id"] for one in _rows(client, admin, company)}
+    assert set(companies) == {"C-1"}
+    t1 = next(one for one in _rows(client, admin, tool) if one["key"] == "T-1")
+    assert _detail(client, admin, tool, t1["id"])["properties"]["vendor"] == companies["C-1"]
+
+
+def test_되돌리기_계획은_해_보고_거둬_아무것도_남기지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """계획도 실제로 되돌려 보고 세이브포인트로 거둔다 — 그 사이 쓴 감사 기록 · 바깥 알림
+    (웹훅 · 지켜보기)이 남으면 일어나지 않은 되돌리기를 알리는 것이다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    loaded = _tools(
+        client,
+        admin,
+        tool,
+        [{"key": "T-1", "label": "툴1", "note": "두번째"}, {"key": "T-2", "label": "툴2"}],
+    )
+    ids = {one["key"]: uuid.UUID(one["id"]) for one in _rows(client, admin, tool)}
+
+    def undone() -> tuple[list[str], int]:
+        """(들은 되돌리기 알림, 남은 되돌리기 감사 기록 수)."""
+        written = db.scalar(
+            select(func.count())
+            .select_from(AuditEntry)
+            .where(
+                AuditEntry.reason == "묶음 한 판 되돌리기",
+                AuditEntry.target_id.in_(list(ids.values())),
+            )
+        )
+        return [one.action for one in heard if one.reason == "묶음 한 판 되돌리기"], int(
+            written or 0
+        )
+
+    heard: list[events.ChangeEvent] = []
+    events.register_listener(heard.extend)
+    try:
+        plan = _undo(client, admin, loaded["run_id"])
+        assert (plan["counts"]["update"], plan["counts"]["delete"]) == (1, 1), plan
+        assert undone() == ([], 0)
+        assert {one["key"] for one in _rows(client, admin, tool)} == {"T-1", "T-2"}
+        assert _detail(client, admin, tool, str(ids["T-1"]))["properties"]["note"] == "두번째"
+        # 적용이면 남고 알린다 — 위의 「없음」 이 듣는 자리가 없어서가 아니다.
+        assert _undo(client, admin, loaded["run_id"], apply=True)["applied"] is True
+        actions, written = undone()
+        assert {"object.update", "object.delete"} <= set(actions) and written == 2, actions
+    finally:
+        events._listeners.remove(heard.extend)
+
+
+def test_미리_본_것과_달라져_취소한_되돌리기는_아무것도_알리지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """계획을 본 뒤 T-1 이 수정되어 적용은 지문이 달라 취소된다 — T-2 를 지운 것까지 거둔다.
+    세이브포인트를 놓을 때 알림이 먼저 나가던 때는, 남아 있는 T-2 를 지켜보는 사람이 「삭제」
+    알림을 받았다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    loaded = _tools(
+        client, admin, tool, [{"key": "T-1", "label": "툴1"}, {"key": "T-2", "label": "툴2"}]
+    )
+    started = client.post(f"/api/bundles/runs/{loaded['run_id']}/undo", headers=admin.headers)
+    plan = finish_job(client, admin, started.json())
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    renamed = client.patch(
+        f"/api/objects/{tool}/{ids['T-1']}", json={"label": "바뀐 이름"}, headers=admin.headers
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    heard: list[events.ChangeEvent] = []
+
+    def listen(staged: list[events.ChangeEvent]) -> None:
+        heard.extend(staged)
+
+    events.register_listener(listen)
+    try:
+        applied = client.post(f"/api/jobs/{plan['id']}/apply", headers=admin.headers)
+        done = finish_job(client, admin, applied.json())
+    finally:
+        events._listeners.remove(listen)
+    assert done["status"] == "failed" and code("JOBS", 20) in done["error"], done
+    assert {one["key"] for one in _rows(client, admin, tool)} == {"T-1", "T-2"}
+    assert [one.action for one in heard if one.target_table == "objects"] == []
+
+
+def test_한_판이_같은_객체를_두_번_고쳤어도_확인한_계획대로_되돌린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """같은 판이 같은 객체를 두 배치에서 두 번 고쳤으면, 거꾸로 읽어 뒤의 고침을 먼저 되돌려야
+    앞의 고침이 「그 사이 바뀌지 않음」 이 된다 — 계획은 그것을 안 되돌려 앞 줄을 「그 뒤에
+    바뀌어 안 되돌립니다」 로 적었고, 적용은 되돌려 지문이 갈렸다(E1 과 같은 모양)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    twice = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "T-1", "label": "툴1", "note": "가운데"}],
+                },
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "T-1", "label": "툴1", "note": "마지막"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert twice["applied"] is True, twice
+
+    plan, done = _plan_then_apply(client, admin, twice["run_id"])
+    assert [one["action"] for one in plan["result"]["rows"]] == ["update", "update"], plan
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    t1 = _rows(client, admin, tool)[0]
+    assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "처음"
+
+
+def test_판이_만들고_또_고친_객체도_그_뒤_남이_고쳤으면_안_지운다(
+    client: TestClient, admin: Signed
+) -> None:
+    """같은 판이 툴을 만들고(앞 배치) 또 고쳤는데(뒤 배치), 그 뒤 사람이 툴의 이름을 고쳤다.
+    되돌리기가 고침 줄을 먼저 되돌리면 툴의 수정 시각이 지금이 되어, 만든 줄이 사람의 고침을
+    못 보고 툴을 지웠다 — 사람이 지은 이름이 함께 사라졌다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    ws = admin.workspace
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": ws,
+                    "rows": [{"key": "T-9", "label": "새 툴", "note": "처음"}],
+                },
+                {
+                    "type_slug": tool,
+                    "workspace_slug": ws,
+                    "rows": [{"key": "T-9", "label": "새 툴", "note": "나중"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    t9 = _rows(client, admin, tool)[0]
+    renamed = client.patch(
+        f"/api/objects/{tool}/{t9['id']}",
+        json={"label": "사람이 지은 이름"},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    rows = plan["result"]["rows"]
+    assert [one["action"] for one in rows] == ["update", "unchanged"], rows
+    assert "고쳐져" in rows[1]["message"], rows
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    kept = _detail(client, admin, tool, t9["id"])
+    assert (kept["label"], kept["properties"]["note"]) == ("사람이 지은 이름", "처음"), kept
+
+
+def _kept_with_vendor(
+    client: TestClient, admin: Signed, names: dict[str, str], batches: list[dict[str, Any]]
+) -> None:
+    """판이 기업 C-9 · 그것을 가리키는 툴 T-9 를 만들고(`batches`), 그 뒤 사람이 T-9 를 고친
+    뒤 되돌린다 — T-9 는 남으므로 C-9 도 남아 T-9 의 칸이 산 객체를 가리켜야 한다."""
+    tool, company = names["tool"], names["company"]
+    loaded = bundle_import(client, admin, {"objects": batches, "apply": True})
+    assert loaded["applied"] is True, loaded
+    t9 = next(one for one in _rows(client, admin, tool) if one["key"] == "T-9")
+    changed = client.patch(
+        f"/api/objects/{tool}/{t9['id']}",
+        json={"properties": {"note": "사람이 적음"}},
+        headers=admin.headers,
+    )
+    assert changed.status_code == 200, changed.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    rows = plan["result"]["rows"]
+    kept = [one for one in rows if one["label"].endswith("새 기업")]
+    assert [one["action"] for one in kept] == ["unchanged"], rows
+    assert "가리켜 안 지웁니다" in kept[0]["message"], rows
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    companies = {one["key"]: one["id"] for one in _rows(client, admin, company)}
+    assert "C-9" in companies, companies
+    assert _detail(client, admin, tool, t9["id"])["properties"]["vendor"] == companies["C-9"]
+
+
+def test_남기는_객체가_가리키는_같은_판의_객체는_안_지운다(
+    client: TestClient, admin: Signed
+) -> None:
+    """이 판이 만든 툴이 그 뒤 고쳐져 「그 뒤에 고쳐져 안 지웁니다」 로 남는데, 그 툴이
+    가리키는 같은 판의 기업은 「함께 지울 것」 끼리의 참조라며 지웠다 — 남은 툴의 개발사 칸이
+    지운 객체를 가리켰다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    ws = admin.workspace
+    _kept_with_vendor(
+        client,
+        admin,
+        names,
+        [
+            {
+                "type_slug": company,
+                "workspace_slug": ws,
+                "rows": [{"key": "C-9", "label": "새 기업"}],
+            },
+            {
+                "type_slug": tool,
+                "workspace_slug": ws,
+                "rows": [{"key": "T-9", "label": "새 툴", "vendor": "C-9"}],
+            },
+        ],
+    )
+
+
+def test_판이_뒤_배치에서_이은_참조도_남는_객체면_센다(
+    client: TestClient, admin: Signed
+) -> None:
+    """툴을 먼저 만들고(앞 배치) 기업을 만든 뒤(가운데) 툴의 칸을 그 기업으로 고친 판(뒤
+    배치) — 그 뒤 사람이 툴을 고쳐 툴의 고침 줄은 「그 뒤에 바뀌어 안 되돌립니다」 다. 기업을
+    볼 때 툴의 만든 줄은 아직 안 봤어도, 툴은 남으므로 그 칸을 센다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    ws = admin.workspace
+    _kept_with_vendor(
+        client,
+        admin,
+        names,
+        [
+            {
+                "type_slug": tool,
+                "workspace_slug": ws,
+                "rows": [{"key": "T-9", "label": "새 툴"}],
+            },
+            {
+                "type_slug": company,
+                "workspace_slug": ws,
+                "rows": [{"key": "C-9", "label": "새 기업"}],
+            },
+            {
+                "type_slug": tool,
+                "workspace_slug": ws,
+                "rows": [{"key": "T-9", "label": "새 툴", "vendor": "C-9"}],
+            },
+        ],
+    )
+
+
+def test_판_뒤에_사람이_앞_배치의_객체를_뒤_배치의_객체로_이었으면_둘_다_남긴다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판이 툴 T-9 를 만들고(앞 배치) 기업 C-9 를 만든 뒤(뒤 배치), 사람이 T-9 의 개발사를
+    C-9 로 수정했다 — 거꾸로 읽으면 C-9 의 줄이 T-9 의 만든 줄보다 먼저 온다. T-9 가 「그 뒤에
+    고쳐져」 남는 것을 그 만든 줄에서야 알던 때는 C-9 를 「함께 지울 것」 끼리의 참조로 보고
+    지웠고, 남은 T-9 의 개발사 칸이 지운 객체를 가리켰다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    ws = admin.workspace
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": ws,
+                    "rows": [{"key": "T-9", "label": "새 툴"}],
+                },
+                {
+                    "type_slug": company,
+                    "workspace_slug": ws,
+                    "rows": [{"key": "C-9", "label": "새 기업"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    t9 = next(one for one in _rows(client, admin, tool) if one["key"] == "T-9")
+    c9 = next(one for one in _rows(client, admin, company) if one["key"] == "C-9")
+    changed = client.patch(
+        f"/api/objects/{tool}/{t9['id']}",
+        json={"properties": {"vendor": c9["id"]}},
+        headers=admin.headers,
+    )
+    assert changed.status_code == 200, changed.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    company_row, tool_row = plan["result"]["rows"]
+    assert company_row["label"].endswith("새 기업"), plan["result"]["rows"]
+    assert company_row["action"] == "unchanged", company_row
+    assert "가리켜 안 지웁니다" in company_row["message"], company_row
+    assert tool_row["action"] == "unchanged" and "고쳐져" in tool_row["message"], tool_row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert {one["key"] for one in _rows(client, admin, company)} == {"C-1", "C-9"}
+    assert _detail(client, admin, tool, t9["id"])["properties"]["vendor"] == c9["id"]
+
+
+def _pointed_later(workspace: str, names: dict[str, str]) -> list[dict[str, Any]]:
+    """툴 T-9(개발사 C-1)를 만들고(앞) 기업 C-9 를 만든 뒤(가운데) T-9 의 개발사를 C-9 로
+    고치는(뒤) 배치들 — 만든 줄 차례로는 T-9 가 C-9 보다 앞인데 T-9 가 C-9 를 가리킨다."""
+    tool, company = names["tool"], names["company"]
+    return [
+        {
+            "type_slug": tool,
+            "workspace_slug": workspace,
+            "rows": [{"key": "T-9", "label": "새 툴", "vendor": "C-1"}],
+        },
+        {
+            "type_slug": company,
+            "workspace_slug": workspace,
+            "rows": [{"key": "C-9", "label": "새 기업"}],
+        },
+        {
+            "type_slug": tool,
+            "workspace_slug": workspace,
+            "rows": [{"key": "T-9", "label": "새 툴", "vendor": "C-9"}],
+        },
+    ]
+
+
+def test_고침_줄이_그대로여도_지울_객체가_가리키던_같은_판의_객체는_함께_지운다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판이 툴 T-9 를 만들고 기업 C-9 를 만든 뒤 T-9 의 개발사를 C-1 에서 C-9 로 고쳤는데,
+    그 뒤 C-1 이 삭제돼 T-9 의 고침 줄은 「그대로」 다(가리키던 객체를 찾을 수 없다). 그
+    고침 줄에서 T-9 를 「함께 지울 것」 에서 빼던 때는 C-9 를 「가리켜 안 지웁니다」 로
+    남기고, 아무도 안 고친 T-9 는 만든 줄이 지웠다 — 아무도 안 가리키는 C-9 만 틀린 까닭을
+    단 채 남았고, 이미 되돌린 판이라 다시 되돌릴 수도 없었다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    loaded = bundle_import(
+        client, admin, {"objects": _pointed_later(admin.workspace, names), "apply": True}
+    )
+    assert loaded["applied"] is True, loaded
+    c1 = next(one for one in _rows(client, admin, company) if one["key"] == "C-1")
+    gone = client.delete(f"/api/objects/{company}/{c1['id']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    rows = plan["result"]["rows"]
+    assert [one["action"] for one in rows] == ["unchanged", "delete", "delete"], rows
+    assert "찾을 수 없게 되어" in rows[0]["message"], rows
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert _rows(client, admin, tool) == []
+    assert _rows(client, admin, company) == []
+
+
+def test_막는_것으로만_남는_객체가_가리키는_같은_판의_객체도_다시_셈해_남긴다(
+    client: TestClient, admin: Signed
+) -> None:
+    """위와 같은 판인데 그 뒤 사람이 T-9 에서 다른 기업 C-2 로 관계도 연결했다 — T-9 는 그
+    관계에 막혀 남지만 그것은 T-9 의 만든 줄에 닿아서야 안다. 그보다 먼저 온 C-9 의 줄은 T-9 를
+    「함께 지울 것」 으로 보고 지운 뒤라, 그대로 두면 남은 T-9 의 개발사 칸이 지운 객체를
+    가리킨다. T-9 를 남을 것으로 알고 처음부터 다시 셈해 C-9 도 남긴다 — 배치 차례가 반대인
+    판(남는 툴의 만든 줄이 먼저 온다)과 같은 결과다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    other = client.post(
+        f"/api/objects/{company}",
+        json={"label": "다른 기업", "key": "C-2"},
+        headers=admin.headers,
+    )
+    assert other.status_code == 201, other.text
+    loaded = bundle_import(
+        client, admin, {"objects": _pointed_later(admin.workspace, names), "apply": True}
+    )
+    assert loaded["applied"] is True, loaded
+    found = {one["key"]: one["id"] for one in _rows(client, admin, company)}
+    t9 = next(one for one in _rows(client, admin, tool) if one["key"] == "T-9")
+    gone = client.delete(f"/api/objects/{company}/{found['C-1']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+    linked = _link(client, admin, tool, t9["id"], names["made_by"], found["C-2"])
+    assert linked.status_code == 201, linked.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    rows = plan["result"]["rows"]
+    assert [one["action"] for one in rows] == ["unchanged", "unchanged", "unchanged"], rows
+    assert rows[1]["label"].endswith("새 기업"), rows
+    assert "가리켜 안 지웁니다" in rows[1]["message"], rows
+    assert "관계 1건" in rows[2]["message"], rows
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert {one["key"] for one in _rows(client, admin, company)} == {"C-2", "C-9"}
+    assert _detail(client, admin, tool, t9["id"])["properties"]["vendor"] == found["C-9"]
+
+
+def test_다시_셀_만큼_다_셌는데도_남는_객체가_가리키면_그_줄을_오류로_둔다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """다시 세는 횟수에는 끝이 있다 — 셀 때마다 판 전체를 다시 되돌려 보기 때문이다. 다
+    셌는데도 남는 객체가 지운 객체를 가리키면 그 줄을 오류로 두고 아무것도 안 되돌린다. 남는
+    객체가 이 판이 만든 것이면 이름으로 말한다(위와 같은 판 — 다시 세지 않게 해 둔다)."""
+    monkeypatch.setattr(undo, "_RECOUNTS", 0)
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    other = client.post(
+        f"/api/objects/{company}",
+        json={"label": "다른 기업", "key": "C-2"},
+        headers=admin.headers,
+    )
+    assert other.status_code == 201, other.text
+    loaded = bundle_import(
+        client, admin, {"objects": _pointed_later(admin.workspace, names), "apply": True}
+    )
+    assert loaded["applied"] is True, loaded
+    found = {one["key"]: one["id"] for one in _rows(client, admin, company)}
+    t9 = next(one for one in _rows(client, admin, tool) if one["key"] == "T-9")
+    gone = client.delete(f"/api/objects/{company}/{found['C-1']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+    linked = _link(client, admin, tool, t9["id"], names["made_by"], found["C-2"])
+    assert linked.status_code == 201, linked.text
+
+    done = _undo(client, admin, loaded["run_id"], apply=True)
+    rows = done["rows"]
+    assert [one["action"] for one in rows] == ["unchanged", "error", "unchanged"], rows
+    assert rows[1]["label"].endswith("새 기업"), rows
+    assert f"남는 객체({tool}:새 툴)의 칸이 이것을 가리켜" in rows[1]["message"], rows
+    assert done["applied"] is False, done
+    assert {one["key"] for one in _rows(client, admin, company)} == {"C-2", "C-9"}
+    assert _detail(client, admin, tool, t9["id"])["properties"]["vendor"] == found["C-9"]
+
+
+def test_다시_셈해도_못_푸는_지운_객체는_그_줄을_오류로_둔다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """지운 객체를 남는 객체가 아직 가리키는데 다시 셈해 풀 수 없으면(가리키는 쪽이 이 판이
+    만든 객체가 아니다 — 줄의 판정상 생기지 않는 일이다) 끝없이 다시 세지 않고 그 줄을 오류로
+    두어 아무것도 안 되돌린다. 못 보는 객체일 수 있어 이름 없이 센다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    company = names["company"]
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": company,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "C-9", "label": "새 기업"}],
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    stranger = uuid.uuid4()
+    real = undo._dangling
+
+    def dangling(
+        db: Session, entries: list[Any], rows: list[Any]
+    ) -> dict[int, set[uuid.UUID]]:
+        found = real(db, entries, rows)
+        for index, row in enumerate(rows):
+            if row.action == "delete":
+                found.setdefault(index, set()).add(stranger)
+        return found
+
+    monkeypatch.setattr(undo, "_dangling", dangling)
+    done = _undo(client, admin, loaded["run_id"], apply=True)
+    [row] = done["rows"]
+    assert row["action"] == "error", row
+    assert "남는 객체(1건)의 칸이 이것을 가리켜 삭제하지 못합니다" in row["message"], row
+    assert done["applied"] is False, done
+    assert "C-9" in {one["key"] for one in _rows(client, admin, company)}
+
+
+def test_한_판_안에서_옮긴_별칭도_확인한_계획대로_되돌린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """한 판이 별칭 「Q」 를 T-1 에서 빼고(앞 배치) T-2 에 붙였다(뒤 배치). 거꾸로 읽으면
+    T-2 에서 먼저 떼므로 T-1 에 되살릴 때 「Q」 는 비어 있다 — 계획이 그 앞 줄의 일을 안 보면
+    「Q」 를 「다른 객체가 사용」 으로 빼고, 적용은 되살려 지문이 갈린다. 계획도 앞 줄을 실제로
+    되돌려 본다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(
+        client,
+        admin,
+        tool,
+        [
+            {"key": "T-1", "label": "툴1", "aliases": ["Q", "하나"]},
+            {"key": "T-2", "label": "툴2", "aliases": ["둘"]},
+        ],
+    )
+    moved = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": rows,
+                    "aliases_mode": "replace",
+                }
+                for rows in (
+                    [{"key": "T-1", "label": "툴1", "aliases": ["하나"]}],
+                    [{"key": "T-2", "label": "툴2", "aliases": ["둘", "Q"]}],
+                )
+            ],
+            "apply": True,
+        },
+    )
+    assert moved["applied"] is True, moved
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    assert _aliases_of(client, admin, tool, ids["T-2"]) == ["둘", "Q"]
+
+    plan, done = _plan_then_apply(client, admin, moved["run_id"])
+    assert {one["message"] for one in plan["result"]["rows"]} == {
+        "넣기 전 별칭으로 되돌립니다"
+    }
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is True, done["result"]
+    assert sorted(_aliases_of(client, admin, tool, ids["T-1"])) == ["Q", "하나"]
+    assert _aliases_of(client, admin, tool, ids["T-2"]) == ["둘"]
+
+
+# --- 되살릴 값이 겹치거나 사라진 것을 가리키면 (SP ADR 0123 E2) -------------------------
+
+
+def _serial(client: TestClient, admin: Signed, tool: str) -> None:
+    """툴에 **유일** 속성 「일련번호」 를 더한다."""
+    made = client.post(
+        f"/api/ontology/types/{tool}/properties",
+        json={"key": "serial", "label": "일련번호", "data_type": "text", "unique": True},
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+
+
+def test_그_사이_다른_객체가_가져간_유일_값은_되살리지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """**되돌리면 같은 유일 값의 객체가 둘이 됐다.**
+
+    판이 T-1 의 일련번호를 S0 → S1 로 고쳤고, 그 뒤 사람이 비어 있던 S0 로 T-2 를 만들었다.
+    되돌리기는 T-1 자신이 그 뒤 바뀌었는지만 보고 S0 를 그대로 써, 살아 있는 툴 둘이 같은
+    일련번호를 가졌다 — 그 뒤로는 둘 중 어느 쪽을 고쳐도 유일 검사에 걸렸다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _serial(client, admin, tool)
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "serial": "S0"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "serial": "S1"}])
+    taken = client.post(
+        f"/api/objects/{tool}",
+        json={"label": "툴2", "key": "T-2", "properties": {"serial": "S0"}},
+        headers=admin.headers,
+    )
+    assert taken.status_code == 201, taken.text
+
+    plan, done = _plan_then_apply(client, admin, moved["run_id"])
+    [row] = plan["result"]["rows"]
+    assert row["action"] == "unchanged", row
+    assert "다른 객체가 일련번호 S0 을(를)" in row["message"], row
+    # 임자는 말하지 않는다 — 되돌리는 사람이 못 보는 객체일 수 있다.
+    assert "툴2" not in row["message"], row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    ids = {one["key"]: one["id"] for one in _rows(client, admin, tool)}
+    assert _detail(client, admin, tool, ids["T-1"])["properties"]["serial"] == "S1"
+    assert _detail(client, admin, tool, ids["T-2"])["properties"]["serial"] == "S0"
+
+
+def test_그_사이_다른_객체가_가져간_식별자는_되살리지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판이 식별자를 T-1 → T-1N 으로 바꾼(`renamed_from`) 뒤 사람이 비어 있던 T-1 로 새 툴을
+    만들었다 — 되돌리면 식별자 T-1 인 툴이 둘이 됐다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    renamed = _tools(
+        client, admin, tool, [{"renamed_from": "T-1", "key": "T-1N", "label": "툴1"}]
+    )
+    taken = client.post(
+        f"/api/objects/{tool}", json={"label": "새 툴", "key": "T-1"}, headers=admin.headers
+    )
+    assert taken.status_code == 201, taken.text
+
+    plan, done = _plan_then_apply(client, admin, renamed["run_id"])
+    # 식별자 줄 다음에 옛 식별자를 남긴 별칭 줄 — 식별자가 안 돌아가니 그 별칭도 그대로다.
+    row, kept = plan["result"]["rows"]
+    assert row["action"] == "unchanged", row
+    assert "다른 객체가 식별자 T-1 을(를)" in row["message"], row
+    assert kept["action"] == "unchanged", kept
+    assert "옛 식별자를 남긴 별칭은 그대로 둡니다" in kept["message"], kept
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert sorted(one["key"] for one in _rows(client, admin, tool)) == ["T-1", "T-1N"]
+    t1n = next(one for one in _rows(client, admin, tool) if one["key"] == "T-1N")
+    assert _aliases_of(client, admin, tool, t1n["id"]) == ["T-1"]
+
+
+def test_한_판_안에서_비우고_다시_쓴_식별자는_확인한_계획대로_되돌린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """한 판이 T-1 을 T-1N 으로 바꾸고(앞 배치) 비운 T-1 로 새 툴을 만들었다(뒤 배치). 거꾸로
+    읽으면 새 툴을 먼저 지우므로 되살릴 때 T-1 은 비어 있다 — 겹침 검사도 앞 줄이 한 일을 보고
+    판정한다(계획도 실제로 되돌려 본다)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    ws = admin.workspace
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": ws,
+                    "rows": [{"renamed_from": "T-1", "key": "T-1N", "label": "툴1"}],
+                },
+                {
+                    "type_slug": tool,
+                    "workspace_slug": ws,
+                    "rows": [{"key": "T-1", "label": "새 툴"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    # 새 툴 지우기 · 식별자 되돌리기 · 옛 식별자를 남긴 별칭 빼기.
+    assert [one["action"] for one in plan["result"]["rows"]] == [
+        "delete",
+        "update",
+        "update",
+    ], plan
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    [t1] = _rows(client, admin, tool)
+    assert (t1["key"], t1["label"]) == ("T-1", "툴1"), t1
+    assert _aliases_of(client, admin, tool, t1["id"]) == []
+
+
+def test_그_사이_사라진_객체를_가리키던_참조는_되살리지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """판이 T-1 의 개발사를 한국사 → 미국사로 고친 뒤 아무도 안 가리키게 된 한국사를 삭제했다 —
+    되돌리면 개발사 칸이 지운 객체를 가리켰다(화면에는 빈 칸)."""
+    base, names = _world(admin.workspace)
+    base["objects"][0]["rows"].append({"key": "C-2", "label": "한국사"})
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, company = names["tool"], names["company"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "vendor": "C-2"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "vendor": "C-1"}])
+    companies = {one["key"]: one["id"] for one in _rows(client, admin, company)}
+    gone = client.delete(f"/api/objects/{company}/{companies['C-2']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+
+    plan, done = _plan_then_apply(client, admin, moved["run_id"])
+    [row] = plan["result"]["rows"]
+    assert row["action"] == "unchanged", row
+    assert "찾을 수 없게 되어" in row["message"] and "개발사" in row["message"], row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    t1 = _rows(client, admin, tool)[0]
+    assert _detail(client, admin, tool, t1["id"])["properties"]["vendor"] == companies["C-1"]
+
+
+# --- 병합된 객체 (SP ADR 0123 E3) ------------------------------------------------------
+
+
+def _duplicate(client: TestClient, admin: Signed, tool: str) -> str:
+    """담당자가 손으로 만든 중복 툴(별칭 「BT2041」) — 그 id."""
+    made = client.post(
+        f"/api/objects/{tool}",
+        json={"label": "손으로 만든 툴", "key": "T-9L"},
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+    duplicate = str(made.json()["id"])
+    _give(client, admin, tool, duplicate, ["BT2041"])
+    return duplicate
+
+
+def test_판이_만든_객체에_사람이_병합해_둔_중복이_있으면_안_지운다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판이 툴 T-9 를 만든 뒤 담당자가 손으로 만든 중복(별칭 「BT2041」)을 T-9 에 병합했다 —
+    병합은 별칭만 옮기고 T-9 의 행은 안 고쳐(채울 빈 칸이 없다) 수정 시각 · 가리키는 것으로는
+    안 보였고, 되돌리기는 T-9 를 「이 판이 만든 객체입니다 — 지웁니다」 로 지웠다. 옮겨 온
+    별칭이 함께 사라졌고 중복은 「병합된 객체」 라 되살릴 수도 없었다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    loaded = _tools(client, admin, tool, [{"key": "T-9", "label": "툴9"}])
+    [made] = _rows(client, admin, tool)
+    duplicate = _duplicate(client, admin, tool)
+    merged = client.post(
+        f"/api/objects/{tool}/{duplicate}/merge",
+        json={"into": made["id"]},
+        headers=admin.headers,
+    )
+    assert merged.status_code == 200, merged.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    [row] = plan["result"]["rows"]
+    assert row["action"] == "unchanged", row
+    assert "다른 객체 1건이 이 객체에 병합돼 있어 삭제하지 않습니다" in row["message"], row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert [one["id"] for one in _rows(client, admin, tool)] == [made["id"]]
+    assert "BT2041" in _aliases_of(client, admin, tool, made["id"])
+    loser = db.get(ObjectInstance, uuid.UUID(duplicate))
+    assert loser is not None and loser.merged_into_id == uuid.UUID(made["id"])
+
+
+def test_무덤의_병합은_되돌리기_계획에_까닭과_함께_선다(
+    client: TestClient, admin: Signed
+) -> None:
+    """허브 묶음이 같은 판에서 툴 T-9 를 만들고 무덤으로 담당자의 중복을 T-9 에 병합했다 —
+    무덤의 병합은 되돌릴 기록에 안 적혀 계획 어디에도 안 나왔고(안내는 「합치기는 그대로로
+    까닭과 함께」 를 약속했다), T-9 는 「이 판이 만든 객체입니다 — 지웁니다」 로 지웠다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    duplicate = _duplicate(client, admin, tool)
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "T-9", "label": "툴9"}],
+                }
+            ],
+            "tombstones": {
+                "objects": [{"type_slug": tool, "key": "T-9L", "merged_into": "T-9"}],
+                "relations": [],
+            },
+            "source": "hub",
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    [made] = _rows(client, admin, tool)
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    marker, kept = plan["result"]["rows"]
+    assert marker["action"] == "unchanged" and marker["object_id"] == duplicate, marker
+    assert f"{tool}:툴9 에 병합한 객체입니다" in marker["message"], marker
+    assert "되돌리지 않습니다" in marker["message"], marker
+    assert kept["action"] == "unchanged" and kept["object_id"] == made["id"], kept
+    assert "병합돼 있어 삭제하지 않습니다" in kept["message"], kept
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert [one["id"] for one in _rows(client, admin, tool)] == [made["id"]]
+    assert "BT2041" in _aliases_of(client, admin, tool, made["id"])
+
+
+def test_병합만_한_판은_되돌릴_수_있는_판으로_내밀지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """무덤의 병합을 되돌릴 기록에 표시 줄로 남기자 병합만 한 판도 목록에 남는다 — 그 줄을
+    「되돌릴 줄」 로 세면 목록이 「되돌리기」 를 내밀고, 눌러도 건너뜀뿐인 채 그 판이 되돌린
+    것이 됐다. 병합 표시 줄은 되돌리지 않는 줄이다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-9", "label": "툴9"}])
+    _duplicate(client, admin, tool)
+    merged = bundle_import(
+        client,
+        admin,
+        {
+            "tombstones": {
+                "objects": [{"type_slug": tool, "key": "T-9L", "merged_into": "T-9"}],
+                "relations": [],
+            },
+            "source": "hub",
+            "apply": True,
+        },
+    )
+    assert merged["applied"] is True and merged["run_id"], merged
+
+    listed = client.get("/api/bundles/runs", params={"limit": 100}, headers=admin.headers)
+    assert listed.status_code == 200, listed.text
+    [run] = [one for one in listed.json() if one["id"] == merged["run_id"]]
+    assert run["undoable"] is False, run
+
+
+# --- 그 뒤에 수정된 관계 (SP ADR 0123 E6) ----------------------------------------------
+
+
+def _relation_id(client: TestClient, who: Signed, slug: str, object_id: str) -> str:
+    [one] = [
+        row
+        for row in client.get(f"/api/objects/{slug}/{object_id}", headers=who.headers).json()[
+            "related"
+        ]
+        if row["outgoing"] is True
+    ]
+    return str(one["relation_id"])
+
+
+def test_판이_연결한_관계를_그_뒤_수정했으면_해제하지_않고_그_끝의_객체도_지우지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판이 툴 T-1 과 「T-1 → 미국사」 관계를 만들었고 담당자가 그 관계의 근거를 적었다. 만든
+    객체는 그 뒤 수정됐으면 안 지우는데 관계는 그 잣대가 없어, 되돌리기가 그 관계를 「이 판이
+    이은 선입니다 — 끊습니다」 로 삭제했고 남은 것이 없는 T-1 도 함께 지웠다. 남기는 관계는
+    막는 것으로 세야(되돌리기가 해제할 선에서 뺀다) 그 끝의 객체가 남는다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, made_by = names["tool"], names["made_by"]
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": "T-1", "label": "툴1"}],
+                }
+            ],
+            "relations": [
+                {
+                    "type_slug": tool,
+                    "rows": [{"src": "T-1", "relation": made_by, "dst": "C-1"}],
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    [t1] = _rows(client, admin, tool)
+    edge_id = _relation_id(client, admin, tool, t1["id"])
+    noted = client.patch(
+        f"/api/objects/{tool}/{t1['id']}/relations/{edge_id}",
+        json={"evidence_note": "담당자가 카탈로그로 확인"},
+        headers=admin.headers,
+    )
+    assert noted.status_code == 200, noted.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    edge_row, object_row = plan["result"]["rows"]
+    assert edge_row["action"] == "unchanged", edge_row
+    assert "그 뒤에 수정되어 해제하지 않습니다" in edge_row["message"], edge_row
+    assert object_row["action"] == "unchanged" and object_row["object_id"] == t1["id"], (
+        object_row
+    )
+    assert "관계 1건" in object_row["message"], object_row
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert [one["id"] for one in _rows(client, admin, tool)] == [t1["id"]]
+    note = db.scalar(
+        select(ObjectRelation.evidence_note).where(ObjectRelation.id == uuid.UUID(edge_id))
+    )
+    assert note == "담당자가 카탈로그로 확인"
+
+
+def test_뒤_판이_수정한_관계도_앞_판의_되돌리기가_해제하지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판 R 이 이은 관계의 근거를 뒤 판 R2 가 수정했다 — R 의 되돌리기가 그 관계를 삭제했고,
+    R2 의 되돌리기는 「선이 이미 없습니다」 가 됐다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, made_by = names["tool"], names["made_by"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    link = {"src": "T-1", "relation": made_by, "dst": "C-1"}
+    first = _links(client, admin, tool, [{**link, "evidence_note": "근거1"}])
+    second = _links(client, admin, tool, [{**link, "evidence_note": "근거2"}])
+
+    done = _undo(client, admin, first["run_id"], apply=True)
+    assert done["applied"] is True, done
+    [row] = done["rows"]
+    assert row["action"] == "unchanged", row
+    assert "그 뒤에 수정되어 해제하지 않습니다" in row["message"], row
+    # 뒤 판의 되돌리기는 그 관계를 앞 판의 근거로 돌린다.
+    again = _undo(client, admin, second["run_id"], apply=True)
+    assert again["applied"] is True, again
+    assert [one["action"] for one in again["rows"]] == ["update"], again["rows"]
+    note = db.scalar(
+        select(ObjectRelation.evidence_note).where(ObjectRelation.relation == made_by)
+    )
+    assert note == "근거1"
+
+
+def test_되돌리기가_해제한_관계는_무엇을_해제했는지_기록에_남긴다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """해제할 때의 감사 줄에 까닭만 적어, 해제한 관계의 양 끝 · 근거 · 기간이 어디에도 안
+    남았다(객체 이력에도 안 섰다)."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, made_by = names["tool"], names["made_by"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    loaded = _links(
+        client,
+        admin,
+        tool,
+        [{"src": "T-1", "relation": made_by, "dst": "C-1", "evidence_note": "카탈로그 3쪽"}],
+    )
+    [t1] = _rows(client, admin, tool)
+    edge_id = _relation_id(client, admin, tool, t1["id"])
+
+    done = _undo(client, admin, loaded["run_id"], apply=True)
+    assert done["applied"] is True, done
+    changes = db.scalar(
+        select(AuditEntry.changes).where(
+            AuditEntry.action == "object.relation.remove",
+            AuditEntry.target_id == uuid.UUID(edge_id),
+        )
+    )
+    db.rollback()
+    assert changes is not None
+    assert (changes["src"], changes["relation"]) == (t1["id"], made_by), changes
+    assert changes["removed"]["evidence_note"] == "카탈로그 3쪽", changes
+    history = client.get(f"/api/objects/{tool}/{t1['id']}/history", headers=admin.headers)
+    assert history.status_code == 200, history.text
+    assert any(one["action"] == "object.relation.remove" for one in history.json())
+
+
+def test_판이_연결한_원_표_관계도_그_뒤_수정했으면_해제하지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """원 표(부서)와 잇는 관계는 수정 시각이 없다 — 판 뒤의 수정 기록으로 본다. 수정하지 않은
+    관계는 해제하고, 무엇을 해제했는지 남긴다(예전에는 기록 없이 지웠다)."""
+    dept = _make_type(
+        client, admin, "dept", label="부서", kind_class="system", system_source="workspace"
+    )
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    kind = _make_relation(
+        client, admin, "owned_by", label="담당", src_type_slugs=[part], dst_type_slugs=[dept]
+    )
+    bolts = {
+        key: _make_object(client, admin, part, label=f"볼트{key}", key=key)
+        for key in ("P-1", "P-2")
+    }
+    loaded = _links(
+        client,
+        admin,
+        part,
+        [{"src": key, "relation": kind, "dst": admin.workspace} for key in bolts],
+    )
+    held = {
+        key: db.scalar(select(ObjectLink.id).where(ObjectLink.src_id == uuid.UUID(one["id"])))
+        for key, one in bolts.items()
+    }
+    db.rollback()
+    noted = client.patch(
+        f"/api/objects/{part}/{bolts['P-1']['id']}/relations/{held['P-1']}",
+        json={"evidence_note": "조직도로 확인"},
+        headers=admin.headers,
+    )
+    assert noted.status_code == 200, noted.text
+
+    plan, done = _plan_then_apply(client, admin, loaded["run_id"])
+    rows = plan["result"]["rows"]
+    assert sorted(one["action"] for one in rows) == ["delete", "unchanged"], rows
+    [kept] = [one for one in rows if one["action"] == "unchanged"]
+    assert "그 뒤에 수정되어 해제하지 않습니다" in kept["message"], kept
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    # 남은 것은 담당자가 근거를 적은 P-1 의 관계다.
+    left = list(db.scalars(select(ObjectLink.id).where(ObjectLink.relation == kind)))
+    assert left == [held["P-1"]]
+    removed = db.scalar(
+        select(AuditEntry.changes).where(
+            AuditEntry.action == "object.relation.remove", AuditEntry.target_id == held["P-2"]
+        )
+    )
+    db.rollback()
+    assert removed is not None and removed["src"] == bolts["P-2"]["id"], removed
+
+
+# --- 관계 기간을 넓혀 되돌리면 「하나만」 을 본다 (SP ADR 0123 E7) ------------------------
+
+JUL = "2026-07-01"
+
+
+def _suppliers(client: TestClient, admin: Signed, cardinality: str) -> dict[str, Any]:
+    """부품 A · 공급사 P1 · P2 와 「공급」(유효 기간) — 판 전 A → P1 은 끝없이."""
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    vendor = _make_type(client, admin, label="공급사", key_policy="required")
+    kind = _make_relation(
+        client,
+        admin,
+        "supplied_by",
+        label="공급",
+        cardinality=cardinality,
+        effectivity=True,
+        src_type_slugs=[part],
+        dst_type_slugs=[vendor],
+    )
+    made = {"A": _make_object(client, admin, part, label="부품A", key="A")}
+    for key in ("P1", "P2"):
+        made[key] = _make_object(client, admin, vendor, label=f"공급사{key}", key=key)
+    _links(client, admin, part, [{"src": "A", "relation": kind, "dst": "P1"}])
+    return {"part": part, "kind": kind, "made": made}
+
+
+def _periods(db: Session, kind: str) -> set[tuple[str, date | None, date | None]]:
+    """그 관계의 선마다 (도착 id, 시작일, 끝날)."""
+    rows = db.execute(
+        select(
+            ObjectRelation.dst_object_id, ObjectRelation.valid_from, ObjectRelation.valid_to
+        ).where(ObjectRelation.relation == kind)
+    ).all()
+    db.rollback()
+    return {(str(dst), start, end) for dst, start, end in rows}
+
+
+def test_관계_기간을_되돌리면_하나만인_관계가_같은_때에_둘이_되는_줄은_오류다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """「공급」 은 부품마다 같은 때에 하나다. 판이 A → P1 의 비어 있던 끝날을 7월 1일로 닫은 뒤
+    담당자가 A → P2 를 7월 1일부터로 연결했다(끝날은 그날을 빼므로 통과한다). 판을 되돌리면 P1
+    의 끝날이 다시 비어 7월 1일 뒤 A 의 공급사가 둘이 됐는데, 계획은 「넣기 전 값으로
+    되돌립니다」 라고만 했다 — 같은 두 객체 사이의 겹침만 보고 개수 제약은 안 봤다."""
+    w = _suppliers(client, admin, "many_to_one")
+    part, kind, made = w["part"], w["kind"], w["made"]
+    closed = _links(
+        client, admin, part, [{"src": "A", "relation": kind, "dst": "P1", "valid_to": JUL}]
+    )
+    linked = _link(
+        client, admin, part, made["A"]["id"], kind, made["P2"]["id"], valid_from=JUL
+    )
+    assert linked.status_code == 201, linked.text
+
+    plan = _undo(client, admin, closed["run_id"])
+    assert plan["ok"] is False, plan["rows"]
+    [row] = plan["rows"]
+    assert row["action"] == "error" and "하나만" in row["message"], row
+    assert "되돌리면 2026-07-01 부터 끝없이 둘이 됩니다" in row["message"], row
+    done = _undo(client, admin, closed["run_id"], apply=True)
+    assert done["applied"] is False, done
+    assert _periods(db, kind) == {
+        (made["P1"]["id"], None, date(2026, 7, 1)),
+        (made["P2"]["id"], date(2026, 7, 1), None),
+    }
+
+
+def test_기간을_되돌릴_때_이_되돌리기가_해제할_관계는_개수_제약에_안_센다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판이 A → P2(7월부터)를 연결하고 A → P1 의 끝날을 7월로 닫았다(그때는 「여럿」
+    이었다). 그 뒤 「하나만」 으로 조였어도, 되돌리기는 P2 를 해제하므로 P1 의 기간을 되돌릴 수
+    있다 — 거꾸로 읽으면 P1 의 줄이 먼저 와 P2 가 아직 있다."""
+    w = _suppliers(client, admin, "many_to_many")
+    part, kind, made = w["part"], w["kind"], w["made"]
+    switched = bundle_import(
+        client,
+        admin,
+        {
+            "relations": [
+                {
+                    "type_slug": part,
+                    "rows": [{"src": "A", "relation": kind, "dst": "P2", "valid_from": JUL}],
+                },
+                {
+                    "type_slug": part,
+                    "rows": [{"src": "A", "relation": kind, "dst": "P1", "valid_to": JUL}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert switched["applied"] is True, switched
+    _tighten(client, admin, kind)
+
+    plan, done = _plan_then_apply(client, admin, switched["run_id"])
+    assert plan["result"]["ok"] is True, plan["result"]["rows"]
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+    assert _periods(db, kind) == {(made["P1"]["id"], None, None)}
+
+
+@pytest.mark.parametrize(
+    ("current", "restore", "widened"),
+    [
+        # 닫은 끝날을 다시 연다 — 그날부터 끝없이.
+        ((None, "2026-07-01"), (None, None), [("2026-07-01", None)]),
+        # 좁히기는 아무것도 새로 덮지 않는다.
+        ((None, None), (None, "2026-07-01"), []),
+        (("2026-03-01", "2026-09-01"), ("2026-04-01", "2026-05-01"), []),
+        # 양쪽으로 넓힌다.
+        (
+            ("2026-03-01", "2026-07-01"),
+            ("2026-01-01", None),
+            [("2026-01-01", "2026-03-01"), ("2026-07-01", None)],
+        ),
+        # 통째로 옮긴다 — 되돌릴 기간 전부.
+        (
+            ("2026-03-01", "2026-04-01"),
+            ("2026-01-01", "2026-02-01"),
+            [("2026-01-01", "2026-02-01")],
+        ),
+        (
+            ("2026-01-01", "2026-02-01"),
+            ("2026-03-01", "2026-04-01"),
+            [("2026-03-01", "2026-04-01")],
+        ),
+    ],
+)
+def test_기간을_되돌리면_새로_덮는_때만_센다(
+    current: tuple[str | None, str | None],
+    restore: tuple[str | None, str | None],
+    widened: list[tuple[str | None, str | None]],
+) -> None:
+    def day(raw: str | None) -> date | None:
+        return date.fromisoformat(raw) if raw else None
+
+    def span(pair: tuple[str | None, str | None]) -> tuple[date | None, date | None]:
+        return day(pair[0]), day(pair[1])
+
+    assert undo._widened(span(current), span(restore)) == [span(one) for one in widened]
+
+
 # --- 되돌리는 틈의 저장 · 같은 판의 적용 둘 (SP ADR 0123 E9) --------------------------------
 #
 # 적용은 객체 · 선의 줄을 잠그고 다시 읽은 뒤 판정하고 쓴다(`undo._get`), 판 행은 잠그고
@@ -1146,18 +2327,6 @@ def _emptied(client: TestClient, admin: Signed) -> tuple[dict[str, str], str, st
     return names, run_id, t1, str(c3)
 
 
-def _held_add(other: Session, slug: str, src: str, dst: str) -> None:
-    """화면의 관계 추가와 같은 길(제한 쪽 끝을 잠그고 세어 넣는다)을 다른 세션에서 —
-    **커밋하지 않는다**. 그 세션이 끝을 쥔 채로 두고 되돌리기를 돌려, 되돌리기도 끝을 잠그고
-    세는지 본다."""
-    kind = other.scalar(select(RelationType).where(RelationType.slug == slug))
-    assert kind is not None
-    src_id, dst_id = uuid.UUID(src), uuid.UUID(dst)
-    relations.require_cardinality(other, kind, src_id, dst_id)
-    other.add(ObjectRelation(src_object_id=src_id, dst_object_id=dst_id, relation=slug))
-    other.flush()
-
-
 def test_다시_잇는_틈에_화면이_같은_끝에_맺은_선을_기다렸다가_보고_다시_잇지_않는다(
     client: TestClient, admin: Signed, db: Session
 ) -> None:
@@ -1171,7 +2340,7 @@ def test_다시_잇는_틈에_화면이_같은_끝에_맺은_선을_기다렸다
 
     other = SessionLocal()
     try:
-        _held_add(other, owner, t1, c3)
+        _held_add(other, admin, owner, t1, c3)
         waited = _run_while_held(db, job_id, other.commit)
     finally:
         other.rollback()
@@ -1227,10 +2396,50 @@ def test_되돌리기가_다시_이은_끝에_화면이_맺으면_되돌리기�
     assert _edges(client, admin, tool, t1) == {"미국사"}
 
 
+def test_기간을_넓혀_되돌리는_틈에_화면이_같은_때로_맺은_선을_기다렸다가_보고_되돌리지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """판이 A → P1 의 끝날을 7월 1일로 닫았다. 되돌리면 그날부터 다시 열린다 — 그 틈에 화면이
+    A → P2 를 7월 1일부터로 맺는 중(커밋 전)이면, 적용은 A 를 잠그려 기다렸다가 P2 를 보고 그
+    줄을 오류로 둔다. 안 잠그던 때는 커밋 전 선을 못 보고 기간을 되돌려 7월 뒤 A 의 공급사가
+    둘이 됐다."""
+    w = _suppliers(client, admin, "many_to_one")
+    part, kind, made = w["part"], w["kind"], w["made"]
+    closed = _links(
+        client, admin, part, [{"src": "A", "relation": kind, "dst": "P1", "valid_to": JUL}]
+    )
+    job_id = _start_undo(client, admin, closed["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        _held_add(
+            other,
+            admin,
+            kind,
+            made["A"]["id"],
+            made["P2"]["id"],
+            valid_from=date.fromisoformat(JUL),
+        )
+        waited = _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    assert waited, "적용이 기간을 넓힐 선의 끝을 잠그려 기다려야 한다"
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is False, done["result"]
+    [row] = done["result"]["rows"]
+    assert row["action"] == "error" and "하나만" in row["message"], row
+    assert _periods(db, kind) == {
+        (made["P1"]["id"], None, date(2026, 7, 1)),
+        (made["P2"]["id"], date(2026, 7, 1), None),
+    }
+
+
 def test_되돌리기_계획은_다시_이을_선의_끝을_잠그지_않고_적용은_잠근다(
     client: TestClient, admin: Signed, db: Session
 ) -> None:
-    """계획은 아무것도 쓰지 않아 끝을 잠그지 않는다 — 적용이 다시 세며 잠근다(관계 파일의
+    """계획은 해 보고 거둘 뿐이라 끝을 잠그지 않는다 — 적용이 다시 세며 잠근다(관계 파일의
     미리 보기와 같다). 다른 연결이 T-1 줄을 공유 잠금(`FOR SHARE` — 선을 넣는 외래 키의 `KEY
     SHARE` 와는 안 부딪고 끝 잠금과만 부딪는다)으로 쥔 채, 잠금을 1초만 기다리게 해서 본다."""
     _names, run_id, t1, _c3 = _emptied(client, admin)
@@ -1258,15 +2467,21 @@ def test_되돌리기_계획은_다시_이을_선의_끝을_잠그지_않고_적
         holder.close()
 
 
-def test_되돌리기_적용은_고칠_객체도_끝과_한_id_차례로_먼저_잠가_다른_쓰기와_교착하지_않는다(
-    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("apply", [True, False], ids=["적용", "계획"])
+def test_되돌리기는_고칠_객체도_끝과_한_id_차례로_먼저_잠가_다른_쓰기와_교착하지_않는다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    apply: bool,
 ) -> None:
     """한 판이 툴 Y 의 이름을 고치고(객체 줄) 툴 X 의 소속을 미국사 → 한국사로 맞췄다(id 는
     Y < X). 소속을 「하나만」 으로 조인 뒤 되돌리면 적용은 다시 이을 선의 끝 X 를 줄을 돌기
     전에 잠근다. 이 판이 고친 Y 를 줄마다(`_object` — 기록의 역순, 선의 줄 뒤) 잡으면, 여러
     줄을 **id 차례로 한 문장에** 잡는 다른 쓰기(관계 파일 적용 · 일괄 수정 · 병합)가 그 틈에
     Y 를 쥔 채 X 를 기다리고 되돌리기는 Y 줄에서 Y 를 기다려 교착한다. 이제 적용은 Y 도 X 와
-    한 id 차례로 먼저 잡아, 그 쓰기는 되돌리기의 커밋을 기다렸다가 둘 다 잡는다.
+    한 id 차례로 먼저 잡아, 그 쓰기는 되돌리기의 커밋을 기다렸다가 둘 다 잡는다. 계획도 실제로
+    되돌려 보므로(SP ADR 0123 E1) 고친 객체의 줄은 같은 차례로 먼저 잡는다.
 
     되돌리기를 줄을 돌기 전 자리(`_hold_made_lines` — 끝을 잠근 뒤)에 세워 두고 다른 쓰기를
     보낸다 — 그 쓰기가 잠금을 기다리는 것을 DB 에서 본 뒤에 되돌리기를 푼다."""
@@ -1332,7 +2547,7 @@ def test_되돌리기_적용은_고칠_객체도_끝과_한_id_차례로_먼저_
             run = work.get(BundleRun, run_id)
             assert user is not None and run is not None
             try:
-                results["undo"] = undo.run_undo(work, user, run, apply=True).applied
+                results["undo"] = undo.run_undo(work, user, run, apply=apply).ok
                 work.commit()
             except Exception as caught:  # 무엇이 났나를 아래에서 말한다(교착 등)
                 work.rollback()
@@ -1375,6 +2590,7 @@ def test_되돌리기_적용은_고칠_객체도_끝과_한_id_차례로_먼저_
     assert results["undo"] is True, repr(results["undo"])
     assert results["other"] == [y_id, x_id], repr(results["other"])
     assert waited, "다른 쓰기가 되돌리기가 쥔 줄을 기다려야 한다"
-    assert _edges(client, admin, tool, str(x_id)) == {"미국사"}
+    assert _edges(client, admin, tool, str(x_id)) == {"미국사" if apply else "한국사"}
     labels = {one["key"]: one["label"] for one in _rows(client, admin, tool)}
-    assert labels[y_key] == ("툴1" if y_key == "T-1" else "툴2"), labels
+    old = "툴1" if y_key == "T-1" else "툴2"
+    assert labels[y_key] == (old if apply else "바뀐 이름"), labels

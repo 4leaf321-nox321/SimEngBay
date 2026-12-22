@@ -142,6 +142,26 @@ def removed(
     _add(db, table, target_id, "delete", before, {}, label)
 
 
+def merged(
+    db: Session, target_id: uuid.UUID, *, into: uuid.UUID, into_label: str, label: str = ""
+) -> None:
+    """이 판이 객체를 다른 객체에 **병합했다**(무덤의 `merged_into`) — **되돌리지 않는다.**
+
+    병합은 참조를 옮긴 것이라 자동으로 풀면 어느 참조가 원래 어느 쪽 것이었는지 알 수 없다.
+    그래도 적는 이유: 되돌리기 계획이 그 병합을 까닭과 함께 「그대로」 로 보여 주게(안내 ·
+    MCP `bundle_undo` 가 약속한 줄이다). 안 적던 때는 계획 어디에도 병합이 안 나와, 되돌린
+    사람은 그 판이 한 일이 다 돌아간 줄 알았다(SP ADR 0123 E3)."""
+    _add(
+        db,
+        "objects",
+        target_id,
+        "merge",
+        {},
+        {"merged_into": str(into), "into_label": into_label[:300]},
+        label,
+    )
+
+
 def _add(
     db: Session,
     table: str,

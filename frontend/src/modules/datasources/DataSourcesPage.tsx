@@ -196,6 +196,7 @@ export default function DataSourcesPage() {
                     {source.last_run_at && ` · ${shownDateTime(source.last_run_at)}`}
                   </span>
                 )}
+                <CollectState source={source} />
                 <span className="ml-auto flex gap-1">
                   <Button
                     size="sm"
@@ -298,6 +299,52 @@ export default function DataSourcesPage() {
   )
 }
 
+/** 수집 지연 — 정해진 간격의 이만큼 배를 넘도록 실행되지 않았다(용어집 「수집 지연」). */
+const STALE_FACTOR = 3
+
+/**
+ * 「이 원천의 자료가 언제까지 들어왔나」 와 그 상태 — **최종 수집 시각**(적용까지 성공한 마지막
+ * 실행)은 「최종 실행」 과 다르다. 실행이 실패해도 최종 실행은 옮겨 가므로, 그것만 보면 사흘째
+ * 실패하는 소스가 「방금 돌았다」 로 보인다. 상태 말은 용어집대로: 수집 실패(활성인데 마지막
+ * 실행이 실패) · 수집 지연(활성 · 간격이 있는데 간격의 3배를 넘도록 안 돌았다 — 수집 실패면
+ * 그것만 말한다).
+ */
+function CollectState({ source, now = Date.now() }: { source: DataSource; now?: number }) {
+  const failing = source.is_active && source.last_status === 'failed'
+  const since = Date.parse(source.last_run_at ?? source.created_at)
+  const stale =
+    !failing &&
+    source.is_active &&
+    source.interval_minutes > 0 &&
+    Number.isFinite(since) &&
+    now - since > STALE_FACTOR * source.interval_minutes * 60_000
+  return (
+    <>
+      {failing && <span className="text-destructive text-xs font-medium">수집 실패</span>}
+      {stale && (
+        <span
+          className="text-xs font-medium text-amber-700 dark:text-amber-400"
+          title={`정해진 간격(${source.interval_minutes}분)의 ${STALE_FACTOR}배를 넘도록 실행되지 않았습니다 — 타이머 · 워커를 확인하세요`}
+        >
+          수집 지연
+        </span>
+      )}
+      <span className="text-muted-foreground text-xs">
+        {source.last_success_at
+          ? `최종 수집 시각 ${shownDateTime(source.last_success_at)}`
+          : '아직 수집한 적 없음'}
+      </span>
+    </>
+  )
+}
+
+/** 실행이 받기에서 실패한 종류 — 무엇을 할지까지 말한다(ADR 0060). */
+const ERROR_KIND_TEXT: Record<'connect' | 'auth' | 'source', string> = {
+  connect: '연결 오류 — 정기 간격보다 짧게(15 → 30 → 60분 뒤) 다시 시도합니다',
+  auth: '인증 거절 — 데이터 소스를 수정해 비밀(토큰 · 비밀번호)을 다시 입력하세요',
+  source: '주소 · 응답 오류 — 주소 · 엔터티 설정을 확인하세요',
+}
+
 /** 최근 동기화 기록. `version` 이 바뀌면(이 화면에서 동기화를 돌렸으면) 다시 읽는다. */
 function Runs({ source, version }: { source: DataSource; version: number }) {
   const runs = useResource(() => datasourceApi.runs(source.slug), [source.slug, version])
@@ -340,6 +387,9 @@ function Runs({ source, version }: { source: DataSource; version: number }) {
           <span className="text-muted-foreground">
             행 {run.rows_seen} · {countsText(run.counts)}
           </span>
+          {run.status === 'failed' && run.error_kind && ERROR_KIND_TEXT[run.error_kind] && (
+            <span className="text-destructive">{ERROR_KIND_TEXT[run.error_kind]}</span>
+          )}
           {run.errors.length > 0 && (
             <button
               type="button"

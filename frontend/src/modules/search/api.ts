@@ -62,11 +62,14 @@ export interface SearchPost {
 
 export interface SearchResult {
   q: string
-  /** 줄로 볼 수 있는 수 — 섞어 볼 때는 기록을 뺀 수. */
+  /** 쪽을 넘겨 닿는 수 — 섞어 볼 때는 기록 · 부서 · 계정을 뺀 수. */
   total: number
   types: SearchTypeCount[]
   /** 섞어 볼 때 줄에 안 섞은 기록의 수 — 그 타입을 고르면 나온다. */
   records?: number
+  /** 부서 · 계정(투영 타입)에서 걸린 수 — 섞어 볼 때 첫 쪽에만 타입마다 다섯까지 얹고, `total` 에는
+   *  안 든다(`total` 은 쪽을 넘겨 닿는 수). */
+  projected?: number
   items: SearchHit[]
   limit: number
   offset: number

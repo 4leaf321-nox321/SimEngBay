@@ -119,6 +119,9 @@ export default function SearchPage() {
   }, [q, type, known])
   /** 타입 단추 · 「전체」 의 수 — 안 좁힌 결과가 있으면 그것, 아직이면 지금 결과. */
   const counted = known ? overview.result : data
+  /** 섞어 볼 때 걸린 것 전부 — 쪽을 넘겨 닿는 객체 줄(`total`)과 첫 쪽에 얹는 부서 · 계정
+   *  (`projected`). 기록은 따로 말한다. */
+  const everything = (one: SearchResult) => one.total + (one.projected ?? 0)
 
   function go(next: { q?: string; type?: string | null; offset?: number }) {
     const copy = new URLSearchParams()
@@ -175,7 +178,7 @@ export default function SearchPage() {
             size="sm"
             onClick={() => go({ type: null, offset: 0 })}
           >
-            전체 {counted.total}
+            전체 {everything(counted)}
           </Button>
           {counted.types.map((one) => (
             <Button
@@ -292,10 +295,10 @@ export default function SearchPage() {
           onChange={(next) => go({ offset: next })}
         />
       )}
-      {data && !type && data.total > data.items.length && (
+      {data && !type && everything(data) > data.items.length && (
         <p className="text-muted-foreground mt-3 text-sm">
-          {data.total.toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서 타입을
-          골라 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
+          {everything(data).toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서
+          타입을 선택해 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
         </p>
       )}
 

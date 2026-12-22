@@ -63549,6 +63549,11 @@
             "title": "Records",
             "default": 0
           },
+          "projected": {
+            "type": "integer",
+            "title": "Projected",
+            "default": 0
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/app__modules__search__schemas__SearchHitOut"

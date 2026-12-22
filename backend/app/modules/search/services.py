@@ -108,11 +108,15 @@ class TypeCount:
 @dataclass
 class Result:
     total: int = 0
-    """줄로 볼 수 있는 수 — 섞어 볼 때는 기록을 뺀 수."""
+    """**쪽을 넘겨 닿는** 줄의 수 — 섞어 볼 때는 기록(`records`)과 투영 타입(`projected`)을 뺀
+    수다. 좁혔으면 그 타입(인터페이스면 구현 타입들)의 수."""
     types: list[TypeCount] = field(default_factory=list)
     hits: list[Hit] = field(default_factory=list)
     records: int = 0
     """섞어 볼 때 줄에 안 섞은 기록의 수 — 그 타입으로 좁히면 나온다."""
+    projected: int = 0
+    """섞어 볼 때 **첫 쪽에만 몇 개씩**(`SYSTEM_PEEK`) 얹은 투영 타입(부서 · 계정 같은 원 표)의
+    수 — 쪽 넘기기로는 닿지 않고, 그 타입으로 좁히면 원 표가 쪽을 넘겨 다 나온다."""
 
 
 def _seen(user: User) -> tuple[Any, ...]:
@@ -295,8 +299,19 @@ def search(
     elif type_slug:
         found.types = [one for one in found.types if one.type_slug == type_slug]
     mixed = not type_slug
-    found.total = sum(one.count for one in found.types if not (mixed and one.usage == "log"))
+    # **`total` 은 쪽을 넘겨 닿는 수다.** 섞어 볼 때 쪽을 넘기는 것은 객체 줄뿐이다 — 기록은
+    # 안 섞고(`records`), 투영 타입(부서 · 계정)은 첫 쪽에만 타입마다 다섯까지
+    # 얹는다(`projected`). 예전에는 투영 타입의 수까지 `total` 에 넣어, 「계정」 이 30건
+    # 걸리면 쪽 수가 그만큼 늘었고 뒤쪽은 빈 쪽이었다 — `total` 로 쪽을 넘기는 쪽(MCP · 키트)은
+    # 없는 줄을 찾아 끝까지 물었다(SP ADR 0105 3.7).
+    projected = {slug for slug, one in types.items() if mixed and _projection(one) is not None}
+    found.total = sum(
+        one.count
+        for one in found.types
+        if not (mixed and (one.usage == "log" or one.type_slug in projected))
+    )
     found.records = sum(one.count for one in found.types if mixed and one.usage == "log")
+    found.projected = sum(one.count for one in found.types if one.type_slug in projected)
 
     target = types.get(type_slug) if type_slug else None
     if type_slug and target is None and among is None:

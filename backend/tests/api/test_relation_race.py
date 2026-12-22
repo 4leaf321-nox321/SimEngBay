@@ -9,15 +9,14 @@
 (`_race`). 잠그면 둘째는 첫째를 기다렸다가 그 선을 보고 409, 안 잠그면 둘째는 커밋 전 선을 못
 보고 그대로 넣는다(201). 시각에 기대지 않는다 — 기다리는 것을 DB 에서 본다.
 
-`_race` · `_blocked_or_done` 은 SP 에서는 식별자 잠금(ADR 0105) 시험에 있다 — 그것을 아직
-들이지 않아 여기 둔다. `_held_add` 는 SP 에서 묶음 되돌리기의 다시 잇기 잠금(ADR 0123 N4)
-시험이 쓴다 — 그 고침을 들일 때 함께 쓴다.
+`_race` · `_blocked_or_done` 은 식별자 잠금(SP ADR 0105 2.1) 시험(`test_object_key_race`)의
+것을 쓴다 — SP 와 같은 자리. `_held_add` 는 묶음 되돌리기의 다시 잇기 잠금(SP ADR 0123 N4 ·
+E7) 시험이 쓴다.
 """
 
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -43,73 +42,11 @@ from app.modules.workspaces.models import Workspace
 from app.shared import audit
 from app.shared.errors import code
 from tests.api.conftest import Signed
+from tests.api.test_object_key_race import _blocked_or_done, _race
 from tests.api.test_ontology import _link, _make_object, _make_relation, _make_type
 
 ONLY_ONE = code("OBJECTS", 23)
 ONLY_ONE_DST = code("OBJECTS", 24)
-
-
-def _blocked_or_done(db: Session, worker: threading.Thread, seconds: float = 15.0) -> bool:
-    """둘째가 **잠금을 기다리거나 끝날 때까지** — 기다렸으면 참.
-
-    `pg_stat_activity` 는 트랜잭션 안에서 한 번 찍은 값을 계속 주므로 물을 때마다 끝낸다."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if not worker.is_alive():
-            return False
-        waiting = db.scalar(
-            text(
-                "SELECT count(*) FROM pg_stat_activity "
-                "WHERE datname = current_database() AND wait_event_type = 'Lock' "
-                "AND pid <> pg_backend_pid()"
-            )
-        )
-        db.rollback()
-        if waiting:
-            return True
-        time.sleep(0.05)
-    raise AssertionError("둘째 요청이 잠금에도 안 닿고 끝나지도 않았다")
-
-
-def _race(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Session,
-    pause_at: tuple[Any, str],
-    first: Callable[[], httpx.Response],
-    second: Callable[[], httpx.Response],
-    *,
-    when: Callable[..., bool] = lambda *_a, **_kw: True,
-) -> tuple[httpx.Response, httpx.Response, bool]:
-    """첫 요청을 `pause_at`(커밋 직전에 부르는 함수)에서 세워 두고 둘째를 보낸다 — (첫째의 답,
-    둘째의 답, 둘째가 기다렸나)."""
-    owner, name = pause_at
-    original = getattr(owner, name)
-    gate, entered = threading.Event(), threading.Event()
-    seen: list[int] = []
-
-    def pausing(*args: Any, **kwargs: Any) -> Any:
-        if when(*args, **kwargs) and not seen:
-            seen.append(1)
-            entered.set()
-            assert gate.wait(30), "첫 요청을 풀지 않았다"
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(owner, name, pausing)
-    got: dict[str, httpx.Response] = {}
-    one = threading.Thread(target=lambda: got.__setitem__("first", first()))
-    two = threading.Thread(target=lambda: got.__setitem__("second", second()))
-    one.start()
-    try:
-        assert entered.wait(30), "첫 요청이 세울 자리에 안 닿았다"
-        two.start()
-        waited = _blocked_or_done(db, two)
-    finally:
-        gate.set()
-        one.join(timeout=30)
-        if two.is_alive() or two.ident is not None:
-            two.join(timeout=30)
-    assert not one.is_alive() and not two.is_alive(), "요청이 끝나지 않았다"
-    return got["first"], got["second"], waited
 
 
 def _adding(*_args: Any, **kwargs: Any) -> bool:

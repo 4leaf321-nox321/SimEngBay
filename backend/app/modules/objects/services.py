@@ -36,7 +36,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.accounts.models import User
-from app.modules.objects import system
+from app.modules.objects import system, uniqueindex
 from app.modules.objects.models import (
     ObjectAlias,
     ObjectInstance,
@@ -334,10 +334,11 @@ def require_unique_properties(
         value = values.get(key)
         if value is None or value == "" or value == []:
             continue
+        # 타입 · 칸 키는 글자로 박은 식이다 — 큰 타입의 유일 칸 색인(`uniqueindex`)과 글자
+        # 그대로 같아야 플래너가 그것을 탄다(없으면 200만 건 타입에서 한 번에 0.9 ~ 2.9초,
+        # SP ADR 0105 2.1).
         stmt = select(ObjectInstance.id).where(
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.properties[key].astext == stored_text(value),
+            uniqueindex.in_type(object_type.id), uniqueindex.equals(key, stored_text(value))
         )
         if object_type.key_scope == "workspace":
             if owner_workspace_id is None:

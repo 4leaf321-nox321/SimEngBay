@@ -55,9 +55,9 @@
 - **되돌리면 다른 객체와 겹치거나 사라진 것을 가리키는 줄은 안 되돌린다.** 판이 비운 식별자 ·
   유일 값을 그 뒤 다른 객체가 가져갔으면 되살리면 같은 값이 둘이 되고, 판 전 참조가 그 사이
   삭제 · 병합된 객체를 가리키면 되살리면 빈 칸이 된다 — 그 줄은 「그대로」 로 이유를 적는다
-  (이력 되돌리기와 같은 검사, SP ADR 0123 E2). SP 는 적용이 그 값을 쓰는 타입을 먼저 잠그는데
-  (`keylock`, SP ADR 0105) 이 저장소에는 그 잠금이 없다 — 본 뒤 쓰기까지의 틈에 같은 값으로
-  만든 객체와는 겹칠 수 있다(화면의 만들기와 같은 처지).
+  (이력 되돌리기와 같은 검사, SP ADR 0123 E2). 적용은 그 값을 쓰는 타입을 먼저 잠근다
+  (`keylock.hold_types`, SP ADR 0105 2.1) — 본 뒤 쓰기까지의 틈에 같은 값으로 만들기 ·
+  고치기가 끼지 못한다.
 - **줄은 잠그고 다시 읽은 뒤 판정하고 쓴다**(`_get`) — 「그 사이 바뀌었나」 를 본 뒤 쓰기까지의
   몇 ms 틈에 커밋된 화면 저장을 판 전 값으로 덮지 않게. 이 판이 만들거나 고친 객체의 줄은
   **줄을 돌기 전에 한 id 차례로** 잡고(적용은 개수 제약을 셀 끝도 함께) 선의 줄은 그 뒤에
@@ -80,7 +80,7 @@ from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
 from app.modules.bundles import journal
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
-from app.modules.objects import aliases, bulk, humanedits, lifecycle
+from app.modules.objects import aliases, bulk, humanedits, keylock, lifecycle
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import keys as key_history
 from app.modules.objects import links as link_rule
@@ -276,6 +276,14 @@ def run_undo(
     # 실제로 되돌려 보므로(아래) 객체 · 선의 줄은 같은 차례로 잡는다 — 끝은 안 잠근다(거둘
     # 선 때문에 이 판과 상관없는 객체의 관계 추가를 세우지 않게, 관계 파일의 미리 보기와 같다).
     # 세이브포인트 **밖에서** — 거두는 세이브포인트가 잠금까지 풀지 않게.
+    if apply:
+        # **되살릴 식별자 · 유일 값의 타입을 그보다 먼저 잠근다**(혼자 쓰기, 번호 차례 — 줄
+        # 잠금보다 먼저, `keylock` 의 차례, SP ADR 0123 E2 · 0105 2.1). 줄마다 「지금 다른
+        # 객체가 쓰나」(`_taken_back`)를 본 뒤 쓰기까지 그 값으로 만들기 · 고치기가 끼지
+        # 못하게. 계획은 안 잠근다 — 거둘 쓰기로 그 타입의 만들기를 몇 분씩 세우지 않는다(묶음
+        # 가져오기의 미리 보기와 같다). 적용이 다시 본다. 판 행은 위에서 먼저 잠갔다 — 이
+        # 되돌리기 말고는 아무도 안 고치므로 자문 잠금보다 먼저여도 서로 안 기다린다.
+        keylock.hold_types(db, _guarded_types(db, entries, ctx))
     ctx.held = _hold_counted_ends(db, entries, ctx, ends=apply)
     _hold_made_lines(db, entries)
     # **남길 것을 먼저 가른다** — 그 뒤에 수정된 선(`_edited_since`, SP ADR 0123 E6), 그 뒤에
@@ -949,6 +957,52 @@ def _ref_refusal(
             + ", ".join(gone),
         )
     return None
+
+
+def _guarded_types(
+    db: Session, entries: list[BundleUndoEntry], ctx: _Context
+) -> list[ObjectType]:
+    """적용이 혼자 쓰기로 잡을 타입(`keylock`) — 되돌리면 **식별자 · 유일 값이 바뀌는** 객체의
+    타입만. 값을 안 바꾸는 타입까지 잡으면 되돌리는 몇 분 동안 그 타입의 만들기가 괜히 줄을
+    선다."""
+    restoring = [
+        one
+        for one in entries
+        if one.table_name == "objects"
+        and one.action == "update"
+        and {"key", "properties", "owner_workspace_id"} & set(one.before)
+    ]
+    type_of: dict[uuid.UUID, uuid.UUID] = {}
+    for part in chunks(sorted({one.target_id for one in restoring}), CHUNK):
+        type_of.update(
+            (found.id, found.type_id)
+            for found in db.execute(
+                select(ObjectInstance.id, ObjectInstance.type_id).where(
+                    any_of(ObjectInstance.id, part)
+                )
+            )
+        )
+    wanted: dict[uuid.UUID, ObjectType] = {}
+    for entry in restoring:
+        type_id = type_of.get(entry.target_id)
+        object_type = ctx.types.get(type_id) if type_id is not None else None
+        if object_type is None or object_type.id in wanted:
+            continue
+        unique = {one.key for one in ctx.defs_of(db, object_type.id) if one.unique}
+        then, was = entry.before.get("properties"), entry.after.get("properties")
+        if (
+            "key" in entry.before
+            or ("owner_workspace_id" in entry.before and object_type.key_scope == "workspace")
+            or (
+                isinstance(then, dict)
+                and any(
+                    then.get(one) != (was if isinstance(was, dict) else {}).get(one)
+                    for one in unique
+                )
+            )
+        ):
+            wanted[object_type.id] = object_type
+    return list(wanted.values())
 
 
 def _wrong_kind(defs: list[PropertyDef], properties: Any) -> str:

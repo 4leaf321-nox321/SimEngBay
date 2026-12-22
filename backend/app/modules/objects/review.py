@@ -56,6 +56,7 @@ from app.modules.objects import (
     bulk,
     bulkedit,
     display,
+    keylock,
     lifecycle,
     misses,
     quality,
@@ -1034,6 +1035,9 @@ def apply_duplicate(db: Session, user: User, item: Item, value: str, in_job: boo
         raise Conflict(code("REVIEW", 6), "타입이 없습니다.")
     managed.require_objects_editable(object_type, what="병합하지")
     merged = 0
+    # 부서를 넘는 병합에서 채우지 않은 칸(`lifecycle._unfilled`, SP ADR 0123 G9) — 결과의 말에
+    # 함께 싣는다.
+    unfilled: list[dict[str, str]] = []
     for loser in [one for one in members.values() if one.id != winner.id]:
         try:
             # 병합 화면과 같은 문턱 — 지는 쪽도 고칠 수 있어야 한다(`merge_into` 는 이긴 쪽을
@@ -1043,16 +1047,30 @@ def apply_duplicate(db: Session, user: User, item: Item, value: str, in_job: boo
             )
             # **병합은 스스로 커밋한다** — 앞의 것이 들어간 뒤 뒤의 것이 막히면 들어간 수를
             # 말한다.
-            lifecycle.merge_into(db, user, loser, object_type, winner, inline=not in_job)
+            done = lifecycle.merge_into(
+                db, user, loser, object_type, winner, inline=not in_job
+            )
         except AppError as refused:
             if not merged:
                 raise
             db.rollback()
+            note = _unfilled_note(unfilled)
             return Applied(
-                rows=merged, message=f"{merged}개만 병합 — 나머지는 막힘: {refused.message}"
+                rows=merged,
+                message=f"{merged}개만 병합 — 나머지는 막힘: {refused.message}"
+                + (f" {note}" if note else ""),
             )
         merged += 1
-    return Applied(rows=merged)
+        unfilled += list(done.get("unfilled") or [])
+    return Applied(rows=merged, message=_unfilled_note(unfilled))
+
+
+def _unfilled_note(unfilled: list[dict[str, str]]) -> str:
+    """병합이 채우지 않은 칸을 한 줄로 — 「채우지 않은 칸: 시리얼(이긴 쪽의 부서에 …)」."""
+    if not unfilled:
+        return ""
+    shown = " · ".join(f"{one['label']}({one['reason']})" for one in unfilled)
+    return f"채우지 않은 칸: {shown}"
 
 
 def undo_ignore_only(
@@ -1778,6 +1796,13 @@ def apply_broken_ref(
             raise Conflict(code("REVIEW", 7), "그 칸에 지정할 수 없는 객체입니다.")
         new, label = str(target.id), target.label
     key = str(item.payload["key"])
+    unique_of = db.get(ObjectType, uuid.UUID(str(item.payload["type_id"])))
+    if unique_of is not None and any(
+        one.key == key and one.unique for one in properties_of(db, unique_of.id)
+    ):
+        # 유일 칸이면 확인(`_refuse_taken`)과 쓰기 사이에 같은 값이 끼지 못하게 타입을 혼자
+        # 쓰기로 잡는다(`keylock`, SP ADR 0105 2.1) — 줄을 읽기 전에.
+        keylock.hold_type(db, unique_of)
     # 잠그고 읽는다 — 계획도 잠근 뒤의 값으로 세우고, 쓰기 전에 다른 저장이 끼지 못한다.
     rows = _ref_rows(db, user, item)
     object_type, definition, changes = _ref_changes(
@@ -1833,6 +1858,10 @@ def undo_broken_ref(
     refusal = managed.objects_refusal(object_type)
     if refusal:
         return False, refusal
+    if apply:
+        # 그때 값으로 되돌리는 칸이 유일 칸일 수 있다 — 확인과 쓰기 사이에 같은 값이 끼지
+        # 못하게 줄을 읽기 전에 타입을 혼자 쓰기로(`keylock`, 고칠 때와 같다, SP ADR 0105 2.1).
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     entries = bulkedit.batch_entries(db, batch_id)
     stmt = select(ObjectInstance).where(
         ObjectInstance.id.in_([one.target_id for one in entries if one.target_id]),

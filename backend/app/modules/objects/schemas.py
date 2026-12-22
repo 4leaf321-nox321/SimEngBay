@@ -723,12 +723,25 @@ class MergeRequest(BaseModel):
     """이긴 쪽. 같은 타입이어야 한다."""
 
 
+class MergeUnfilledOut(BaseModel):
+    """병합이 채우지 않은 이긴 쪽의 빈 칸 하나 — 값은 싣지 않는다(읽는 사람이 진 쪽(남의 부서
+    것일 수 있다)을 못 볼 수 있다). 진 쪽의 값은 지운 진 쪽에 남는다(SP ADR 0123 G9)."""
+
+    key: str
+    label: str
+    reason: str
+    """「이긴 쪽의 부서에 같은 값이 이미 있습니다」 등."""
+
+
 class MergeResultOut(BaseModel):
     into: uuid.UUID
     property_refs: int
     relations_moved: int
     relations_dropped: int
     """겹쳐서 버린 관계 — 두 겹으로 남기면 병합이 아니라 복제다."""
+    unfilled: list[MergeUnfilledOut] = []
+    """채우지 않은 칸 — 범위가 부서인 타입을 부서를 넘어 병합할 때, 진 쪽의 유일 값으로 이긴 쪽
+    빈 칸을 채우면 이긴 쪽 부서에 같은 값이 둘이 되는 칸. 병합은 막지 않는다."""
 
 
 # --- 이력 -------------------------------------------------------------------

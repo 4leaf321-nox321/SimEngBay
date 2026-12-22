@@ -40,7 +40,16 @@ from sqlalchemy.orm import Session, load_only
 
 from app.modules.accounts.models import User
 from app.modules.bundles import journal
-from app.modules.objects import aliases, edges, humanedits, lineage, links, system
+from app.modules.objects import (
+    aliases,
+    edges,
+    humanedits,
+    keylock,
+    lineage,
+    links,
+    system,
+    uniqueindex,
+)
 from app.modules.objects import keys as key_history
 from app.modules.objects import relations as rel
 from app.modules.objects.models import (
@@ -1042,16 +1051,13 @@ def _read_index(
         if not wanted_values:
             continue
         hits: dict[str, list[tuple[uuid.UUID, uuid.UUID | None]]] = {}
+        # 타입 · 칸 키를 글자로 박은 식 — 큰 타입의 유일 칸 색인(`uniqueindex`)을 탄다.
+        stored = uniqueindex.value_of(definition.key)
         for batch in chunks(sorted(wanted_values)):
             for object_id, workspace_id, value in db.execute(
-                select(
-                    ObjectInstance.id,
-                    ObjectInstance.owner_workspace_id,
-                    ObjectInstance.properties[definition.key].astext,
-                ).where(
-                    ObjectInstance.type_id == object_type.id,
-                    ObjectInstance.deleted_at.is_(None),
-                    ObjectInstance.properties[definition.key].astext.in_(batch),
+                select(ObjectInstance.id, ObjectInstance.owner_workspace_id, stored).where(
+                    uniqueindex.in_type(object_type.id),
+                    uniqueindex.among(definition.key, batch),
                 )
             ):
                 hits.setdefault(str(value), []).append((object_id, workspace_id))
@@ -1808,6 +1814,7 @@ def apply_objects(
     on_progress: Progress = None,
     before_apply: Callable[[Plan], None] | None = None,
     commit: bool = True,
+    lock: bool = True,
 ) -> Plan:
     """계획을 다시 세우고, 오류가 없을 때만 **한 트랜잭션으로** 넣는다.
 
@@ -1819,7 +1826,16 @@ def apply_objects(
     있다. 그때 옛 계획대로 넣으면 그 사람의 변경이 조용히 덮인다. `before_apply` 는
     그 새 계획을 **쓰기 전에** 보는 자리다 — 워커가 미리 본 지문과 견준다. 끝에서
     커밋하므로, 쓰고 난 뒤에 견주면 늦다.
+
+    **계획을 다시 세우기 전에 타입을 혼자 쓰기로 잡는다**(`keylock`, SP ADR 0105 2.1) —
+    계획이 본 「없음」 과 넣기 사이에 같은 식별자 · 유일 값이 끼지 못하게. 시간이 다 돼 다시
+    보낸 행으로 넣기 둘이 함께 들면, 둘째는 첫째가 끝난 뒤에 계획을 세워 첫째가 만든 것을
+    「그대로」 로 본다.
+    `lock=False` 는 **되돌릴 미리 보기**(묶음 가져오기의 미리 보기 — 바깥이 롤백한다)만 쓴다 —
+    남지 않을 쓰기로 그 타입의 만들기 · 고치기를 몇 분씩 세우지 않는다.
     """
+    if lock:
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     plan = plan_objects(
         db,
         user,

@@ -52,6 +52,7 @@ from app.modules.objects import (
     history,
     home,
     humanedits,
+    keylock,
     lifecycle,
     lineage,
     linked,
@@ -2514,6 +2515,13 @@ def bulk_edit(
     _not_bulk_editable(object_type)
     managed.require_objects_editable(object_type)
     ids = bulkedit.ids_of(payload.ids)
+    if payload.apply and bulkedit.writes_unique(
+        object_type, properties_of(db, object_type.id), payload.field
+    ):
+        # 유일 칸 · 부서를 옮기는(범위가 부서인 타입) 일괄 수정은 **줄을 잠그기 전에** 타입을
+        # 혼자 쓰기로 잡는다(`keylock`, SP ADR 0105 2.1) — 확인과 쓰기 사이에 같은 값이 끼지
+        # 못하게.
+        keylock.hold_type(db, object_type)
     # 적용할 때는 잠그고 읽는다 — 계획도 잠근 뒤의 값으로 세워야 「이미 그 값」 이 맞다.
     rows = _editable_rows(db, user, object_type, ids, lock=payload.apply)
     planned = bulkedit.plan(
@@ -2579,6 +2587,12 @@ def bulk_edit_undo(
     _not_bulk_editable(object_type)
     managed.require_objects_editable(object_type)
     entries = bulkedit.batch_entries(db, batch_id)
+    if payload.apply:
+        # 되돌리기도 유일 칸 값 · 부서를 그때 값으로 다시 쓴다 — **줄을 잠그기 전에** 타입을
+        # 혼자 쓰기로 잡는다(`keylock`, 일괄 수정과 같다). 안 잡으면 되살리는 값과 함께 온
+        # 만들기가 둘 다 「없다」 를 보고 같은 값이 둘 생겼다(SP ADR 0105 2.1). 지킬 값이 없는
+        # 타입은 안 잡는다.
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     rows = _editable_rows(
         db,
         user,
@@ -3566,11 +3580,21 @@ def create_object(
     key = normalize_key(object_type, payload.key)
     require_no_nul("이름", payload.label)
     require_no_nul("설명", payload.description)
-    require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
     require_year_order(payload.valid_from_year, payload.valid_to_year)
 
     defs = properties_of(db, object_type.id)
     properties = validate_properties(defs, payload.properties, apply_defaults=True)
+    # **확인하기 전에 그 값을 잠근다**(`keylock`) — 안 잠그면 함께 온 두 요청(시간이 다 돼 다시
+    # 보낸 AI)이 둘 다 「없다」 를 보고 같은 식별자의 객체 둘을 만들었다(SP ADR 0105 2.1).
+    keylock.hold_values(
+        db,
+        object_type,
+        owner_workspace_id=owner_workspace_id,
+        key=key,
+        defs=defs,
+        values=properties,
+    )
+    require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
     require_refs_exist(db, defs, properties, user=user)
     require_unique_properties(
         db, object_type, defs, properties, owner_workspace_id=owner_workspace_id
@@ -3608,6 +3632,41 @@ def create_object(
     )
 
 
+def _hold_patch_values(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    object_id: uuid.UUID,
+    payload: ObjectPatchRequest,
+) -> None:
+    """고치기가 쓰려는 식별자 · 유일 값을 잠근다 — 줄을 잠그기 **전에**(`keylock` 의 차례).
+
+    틀린 값은 여기서 거절하지 않는다 — 뒤의 검사가 지금까지와 같은 차례 · 같은 말로 거절한다
+    (못 찾음 · 권한 · 값). 범위가 부서인 타입만 그 객체의 부서를 먼저 (줄은 잠그지 않고)
+    읽는다 — **타입을 함께 쓰기로 잡은 뒤에**. 먼저 읽으면 그사이 일괄 부서 옮기기가 객체를
+    다른 부서로 옮겨, 옛 부서의 값을 잠그고 새 부서에서 검사했다(새 부서의 같은 값 만들기와
+    서로 안 막혀 같은 값이 둘, SP ADR 0105 2.1)."""
+    if payload.key is None and payload.properties is None:
+        return
+    key: str | None = None
+    if payload.key is not None:
+        try:
+            key = normalize_key(object_type, payload.key)
+        except AppError:
+            key = None
+    defs = properties_of(db, object_type.id) if payload.properties else []
+    values = keylock.cleaned_unique(defs, payload.properties or {})
+    if key is None and not values:
+        return
+    owner: uuid.UUID | None = None
+    if object_type.key_scope == "workspace":
+        keylock.hold_type_shared(db, object_type)
+        owner = _visible(db, user, object_type, object_id).owner_workspace_id
+    keylock.hold_values(
+        db, object_type, owner_workspace_id=owner, key=key, defs=defs, values=values
+    )
+
+
 @router.patch("/{type_slug}/{object_id}", response_model=ObjectOut)
 def update_object(
     type_slug: str,
@@ -3620,6 +3679,8 @@ def update_object(
     읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고
     고친다."""
     object_type = _type(db, type_slug)
+    # 식별자 · 유일 값을 바꾸면 **줄을 잠그기 전에** 그 값을 잠근다(`keylock` 의 차례).
+    _hold_patch_values(db, user, object_type, object_id, payload)
     # **잠그고 읽는다** — 읽은 값에 병합해 통째로 쓰므로, 안 잠그면 함께 온 저장이 서로의 칸을
     # 지운다(`_visible`).
     row = _visible(db, user, object_type, object_id, lock=True)
@@ -4361,6 +4422,9 @@ def restore_object(
     """그 시점의 값으로 **고친다** — 저장과 같은 검증을 거쳐서. 그때 가리키던 것이
     지워졌거나 규칙이 바뀌었으면 막고 이유를 말한다."""
     object_type = _type(db, type_slug)
+    # 그때의 식별자 · 유일 값을 다시 쓴다 — 값은 줄을 잠근 뒤에야 알지만 잠금은 줄보다 먼저라
+    # (`keylock` 의 차례), 타입을 혼자 쓰기로 잡는다(되돌리기는 드물고 짧다).
+    keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     # 고치기와 같다 — 지금 값에서 그때 값을 되짚고(`history_of`) 통째로 쓰므로 잠그고 읽는다.
     row = _visible(db, user, object_type, object_id, lock=True)
     access.require_edit(db, user, object_type, row, code_value=code("OBJECTS", 16))

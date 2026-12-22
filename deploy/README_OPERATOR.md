@@ -255,6 +255,14 @@ max(4 GB, 1/5) — 을 남기고 나머지를 묶음 상한으로 쓴다. 상한
 - 지금 상한 · 쓰는 양: `sudo ./deploy.sh status` 의 「워커 묶음」 줄, `systemctl status <slug>-workers.slice`.
 - 사람이 정하려면(기억한다): `sudo WORKER_CPU_PERCENT=1200 WORKER_MEMORY_MAX=40G ./deploy.sh update`.
   비우려면 `/etc/platform-instances/<slug>.conf` 의 그 줄을 비우고 update.
+- **웹(앱 유닛 `<slug>`)도 메모리 상한을 든다**(v0.47.0, SP ADR 0105 §3.3) — `MemoryMax=50%`(서버 물리 메모리의
+  절반) · `OOMPolicy=continue` · `OOMScoreAdjust=200`. 해석 워커(묶음) · 데이터 작업 워커(제 `MemoryMax`)는 이미
+  막혀 있었고 웹만 없었다 — 웹 하나가 폭주하면 서버 전체의 OOM killer 가 같은 서버의 **PostgreSQL** 을 고를 수
+  있었다. 이제 넘치면 uvicorn 작업 프로세스 하나만 죽고 uvicorn 이 다시 띄운다(나머지 요청은 계속 받는다). 평소 웹이
+  쓰는 양보다 한참 위라 정상 동작은 닿지 않는다. 바꾸려면 유닛 파일이 아니라 드롭인으로(update 가 유닛 파일을 다시
+  쓴다): `sudo systemctl edit <slug>` → `[Service]` 아래 `MemoryMax=8G`(끄기 `MemoryMax=infinity`) →
+  `sudo systemctl restart <slug>`. 확인 `systemctl show <slug> -p MemoryMax -p OOMPolicy`, 걸린 흔적
+  `journalctl -u <slug> | grep -i oom`. cgroup v2(우분투 22.04 이상)에서 먹는다.
 
 **취소한 작업의 솔버가 남아 돌던 것**(v0.15.0 까지) — 작업을 멈추면 단계 실행기만 멈추고 그것이 띄운
 CalculiX · gmsh 가 고아로 남아 계속 돌았다(메모리를 먹는다). 이제 그룹째 멈춘다. 옛 판에서 남은 것은

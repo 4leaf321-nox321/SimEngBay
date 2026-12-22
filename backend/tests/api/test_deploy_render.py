@@ -767,6 +767,44 @@ def test_데이터_워커는_해석_묶음_밖에서_제_칸을_쓴다(bundle: P
     assert "MemoryMax=52429M" in read(etc, "systemd/system/testplatform-workers.slice")
 
 
+def _directives(unit: str) -> dict[str, str]:
+    """유닛의 `키=값` 줄(주석 · 이어지는 ExecStart 줄은 뺀다) — 같은 키가 두 번이면 뒤의 것."""
+    out: dict[str, str] = {}
+    for line in unit.splitlines():
+        if line.startswith(("#", " ")) or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out[key] = value
+    return out
+
+
+def test_웹도_메모리_상한을_유닛에_들고_넘쳐도_그_유닛만_죽는다(
+    bundle: Path, tmp_path: Path
+) -> None:
+    """SP ADR 0105 §3.3 — 해석 워커(묶음) · 데이터 작업 워커(제 MemoryMax)는 이미 막혀 있었고
+    웹만 상한이 없었다. 단독 운영은 PostgreSQL 이 같은 서버라, 웹 하나가 폭주하면 서버 전체의
+    OOM killer 가 DB 를 고를 수 있었다. 유닛(cgroup) 안에서 넘치면 그 유닛 안의 것만 죽는다.
+    비율(%)이라 서버 크기와 상관없이 렌더 그대로 쓰이고, 바꾸는 것은 드롭인
+    (`systemctl edit`)이라 다음 배포가 되돌리지 않는다."""
+    etc = tmp_path / "etc"
+    render(bundle, etc, HOST_CPUS="16", HOST_MEM_MB="65536")
+    app_text = read(etc, "systemd/system/testplatform.service")
+    app = _directives(app_text)
+    assert app.get("MemoryMax") == "50%"
+    # 웹은 uvicorn 이 죽은 작업 프로세스 하나를 다시 띄운다 — 유닛째 멈추면 화면이 끊긴다.
+    assert app.get("OOMPolicy") == "continue"
+    assert "MemoryHigh" not in app  # 웹은 늦추지 않는다
+    assert 0 < int(app.get("OOMScoreAdjust", "0")) < 500  # DB 보다 먼저, 해석 워커보다 나중
+    # 바꾸는 길을 유닛이 스스로 말한다 — 유닛 파일을 고치면 다음 update 가 되돌린다.
+    assert "systemctl edit" in app_text
+    assert "@@" not in app_text
+    # 해석 워커 · 데이터 작업 워커의 칸은 그대로다.
+    worker = _directives(read(etc, "systemd/system/testplatform-worker@.service"))
+    assert worker.get("Slice") == "testplatform-workers.slice"
+    assert worker.get("OOMScoreAdjust") == "500"
+    assert "MemoryMax=3276M" in read(etc, "systemd/system/testplatform-dataworker.service")
+
+
 def test_작은_서버의_데이터_워커는_1G_를_받는다(bundle: Path, tmp_path: Path) -> None:
     etc = tmp_path / "etc"
     render(bundle, etc, HOST_CPUS="4", HOST_MEM_MB="8192")

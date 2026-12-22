@@ -39,6 +39,20 @@ Restart=on-failure
 RestartSec=10
 TimeoutStopSec=30
 
+# 메모리 상한 — 넘치면 이 유닛 안의 것만 죽는다(SP ADR 0105 §3.3). 해석 워커는 묶음
+# (<slug>-workers.slice)이, 데이터 작업 워커는 제 MemoryMax 가 이미 막는데 웹만 상한이 없었다 — 웹
+# 하나가 폭주하면 서버 전체의 OOM killer 가 같은 서버의 **PostgreSQL** 을 고를 수 있었다(단독 운영).
+# 50% 는 이 서버 물리 메모리의 절반 — 평소 웹이 쓰는 양보다 한참 위라 정상 동작은 닿지 않는다.
+# 웹은 늦추지 않는다(MemoryHigh 없음 — 화면이 느려질 뿐 원인이 안 보인다). **OOMPolicy=continue** —
+# 커널이 uvicorn 작업 프로세스 하나를 죽여도 유닛은 그대로 두고, uvicorn 이 그 하나를 다시 띄운다
+# (나머지는 계속 받는다). OOMScoreAdjust 는 해석 워커(500)보다 낮게, 서버 전체가 모자란 날에도 커널이
+# DB 보다 웹을 먼저 고르게. 바꾸려면 드롭인으로:
+#   sudo systemctl edit <slug>   →  [Service] 아래 MemoryMax=…  (이 파일은 deploy.sh update 가 다시 쓴다)
+#   끄기는 MemoryMax=infinity
+MemoryMax=50%
+OOMPolicy=continue
+OOMScoreAdjust=200
+
 # 가벼운 하드닝 — Apptainer 가 이미 rootless·네임스페이스 격리다.
 # **ProtectHome 은 끈다**: 설치 폴더가 /home/<operator> 아래에 있어서,
 # 켜면 자기 .env 와 filestore 를 못 읽는다.

@@ -376,18 +376,50 @@ fi
 # **이 검사가 이 스크립트의 절반이다.** 표 이름을 손으로 적지 않고 카탈로그에
 # 물어본다 — 도메인이 자기 경로 컬럼을 더해도 여기를 안 고쳐도 되고, 컬럼 이름을
 # 잘못 적어 검사가 조용히 아무것도 안 보는 일이 없다.
-CHECKED=0; MISSING=0
+#
+# **표마다 뿌리가 다르다.** 해석 산출물(`simulation_artifacts`)의 경로는 filestore 가 아니라 작업
+# 폴더(`WORK_DIR`, 비우면 filestore/simulations) 아래의 것이다.
+# **지운 것은 행만 남는다**(`deleted_at`) — 작업은 지울 때 폴더를 지우고, 첨부 파일은 고아 정리가
+# 지운다. 둘을 모르고 세면 멀쩡한 복구가 「파일이 없습니다」 로 끝나고, 진짜 빠진 파일이 그 수에
+# 묻힌다(2026-12-23 v0.36.0 → v0.47.0 연습).
+CHECKED=0; MISSING=0; MISSING_LIST=""; UNSEEN=0
+env_value() { sed -n "s|^$1=||p" "$ENV_FILE" | tail -n1 | tr -d "\"'\r"; }
+STORE_IN_APP="$(env_value FILESTORE_DIR)"; STORE_IN_APP="${STORE_IN_APP:-/data/filestore}"
+WORK_IN_APP="$(env_value WORK_DIR)"
+STORE_IN_APP="${STORE_IN_APP%/}"; WORK_IN_APP="${WORK_IN_APP%/}"
 if [[ -n "$CHECK_ROOT" ]]; then
     info "가리키는 파일이 있는지 확인"
-    while IFS='.' read -r table column; do
+    # .env 의 경로는 앱이 보는 것이라, filestore 아래의 몫만 떼어 되돌린 폴더에 붙인다.
+    case "$WORK_IN_APP" in
+        "")                 WORK_ROOT="$CHECK_ROOT/simulations" ;;
+        "$STORE_IN_APP")    WORK_ROOT="$CHECK_ROOT" ;;
+        "$STORE_IN_APP"/*)  WORK_ROOT="$CHECK_ROOT/${WORK_IN_APP#"$STORE_IN_APP"/}" ;;
+        *)                  WORK_ROOT="" ;;   # filestore 밖 — 백업에 없다
+    esac
+    while IFS='.' read -r table column deletable; do
         [[ -n "$table" && -n "$column" ]] || continue
+        root="$CHECK_ROOT"
+        query="SELECT \"$column\" FROM \"$table\" WHERE \"$column\" IS NOT NULL"
+        [[ -z "$deletable" ]] || query="$query AND deleted_at IS NULL"
+        if [[ "$table" == "simulation_artifacts" ]]; then
+            root="$WORK_ROOT"
+            query="$query AND simulation_id IN (SELECT id FROM simulations WHERE deleted_at IS NULL)"
+        fi
         while read -r rel; do
             [[ -n "$rel" ]] || continue
+            if [[ -z "$root" ]]; then UNSEEN=$((UNSEEN + 1)); continue; fi
             CHECKED=$((CHECKED + 1))
-            [[ -f "$CHECK_ROOT/$rel" ]] || MISSING=$((MISSING + 1))
-        done < <(psql_ "SELECT \"$column\" FROM \"$table\" WHERE \"$column\" IS NOT NULL" "$DB_NAME")
-    done < <(psql_ "SELECT table_name || '.' || column_name
-                    FROM information_schema.columns
+            [[ -f "$root/$rel" ]] && continue
+            MISSING=$((MISSING + 1))
+            [[ $MISSING -gt 5 ]] || MISSING_LIST+="    $root/$rel"$'\n'
+        done < <(psql_ "$query" "$DB_NAME")
+    done < <(psql_ "SELECT table_name || '.' || column_name || '.'
+                           || CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns d
+                                                WHERE d.table_schema='public'
+                                                  AND d.table_name=c.table_name
+                                                  AND d.column_name='deleted_at')
+                                   THEN 'deleted_at' ELSE '' END
+                    FROM information_schema.columns c
                     WHERE table_schema='public'
                       AND column_name IN ('relative_path','storage_path','source_path')
                     ORDER BY 1" "$DB_NAME")
@@ -403,16 +435,19 @@ kept_note() {
 }
 
 echo
+if [[ $UNSEEN -gt 0 ]]; then
+    warn "해석 산출물 $UNSEEN 개는 못 봤습니다 — 작업 폴더(WORK_DIR=$WORK_IN_APP)가 첨부 폴더 밖이라 이 백업에 들어 있지 않습니다. 그 폴더는 따로 챙기세요."
+fi
 if [[ -z "$CHECK_ROOT" ]]; then
     warn "첨부를 안 봤습니다 — DB 만 되돌린 상태입니다."
-elif [[ $CHECKED -eq 0 ]]; then
+elif [[ $CHECKED -eq 0 && $UNSEEN -eq 0 ]]; then
     # **0개를 「전부 있다」 로 적으면 안 된다.** 가리키는 파일이 없는 것과 검사가
     # 아무것도 못 찾은 것은 다르고, 뒤엣것은 검사가 고장난 것이다.
     warn "DB 가 가리키는 파일이 하나도 없습니다 — 첨부가 없는 설치이거나, 검사가 표를 못 찾았습니다."
 elif [[ $MISSING -gt 0 ]]; then
     kept_note
-    err "DB 가 가리키는 파일 $MISSING 개가 없습니다 (확인한 것 $CHECKED 개).
-
+    err "DB 가 가리키는 파일 $MISSING 개가 없습니다 (확인한 것 $CHECKED 개). 앞의 몇 개:
+$MISSING_LIST
 **DB 와 첨부의 시점이 어긋났습니다.** 이 상태로 앱을 띄우면 화면은 멀쩡하고
 그 첨부를 열 때만 터집니다. 같은 백업 폴더의 filestore/ 를 함께 되돌리세요."
 else

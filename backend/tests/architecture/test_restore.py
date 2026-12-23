@@ -139,7 +139,15 @@ elif "to_regclass" in sql:
 elif "alembic_version LIMIT 1" in sql:
     print(state.get("alembic", "0107") or "")
 elif "information_schema.columns" in sql:
-    print("")
+    for one in state.get("paths", {}):
+        print(one + (".deleted_at" if one.startswith("attachments.") else "."))
+elif sql.startswith('SELECT "relative_path" FROM'):
+    # 행 하나 = 경로, 또는 {"path", "deleted"} — 지운 것은 그 조건을 건 물음에만 빠진다.
+    for one in state["paths"][re.search(r'FROM "([^"]+)"', sql).group(1) + ".relative_path"]:
+        one = {"path": one, "deleted": False} if isinstance(one, str) else one
+        if one["deleted"] and "deleted_at IS NULL" in sql:
+            continue
+        print(one["path"])
 """
 
 #: 가짜 pg_restore — `-l` 은 목록을, 아니면 받은 DB 를 적고 정해 둔 오류로 끝난다.
@@ -640,3 +648,68 @@ def test_정렬_값을_못_읽으면_아무것도_안_바꾼다(box: Box) -> Non
     assert done.returncode != 0
     assert "정렬을 읽지 못했습니다" in done.stderr
     assert not any("CREATE DATABASE" in one for one in box.lines())
+
+
+# --- DB 가 가리키는 파일 ----------------------------------------------------------
+
+ATTACHMENTS = "attachments.relative_path"
+ARTIFACTS = "simulation_artifacts.relative_path"
+
+
+def _artifact(box: Box, folder: str = "simulations") -> str:
+    """백업의 작업 폴더에 산출물 하나를 두고 DB 에 적히는 경로를 돌려준다."""
+    path = box.backup / "filestore" / folder / "c0" / "job1" / "model.frd"
+    path.parent.mkdir(parents=True)
+    path.write_text("x", encoding="utf-8")
+    return "c0/job1/model.frd"
+
+
+def _work_dir(box: Box, value: str) -> None:
+    env = box.backup / "env" / ".env"
+    env.write_text(env.read_text(encoding="utf-8") + f"WORK_DIR={value}\n", encoding="utf-8")
+
+
+def test_해석_산출물은_작업_폴더에서_찾고_지운_것은_세지_않는다(box: Box) -> None:
+    """첨부는 filestore 바로 아래, 산출물은 `simulations/` 아래다. 지운 작업 · 지운
+    첨부는 행만 남고 파일은 없다."""
+    gone = {"path": "d1/gone/model.frd", "deleted": True}
+    paths = {ATTACHMENTS: ["ab/cd/f1", gone], ARTIFACTS: [_artifact(box), gone]}
+    box.tune(paths=paths)
+    done = box.run("-d", f"{SOURCE}_restore_check")
+    assert done.returncode == 0, done.stderr
+    assert "가리키는 파일 2 개가 전부 있습니다" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("table", "said"),
+    [
+        pytest.param(ATTACHMENTS, "filestore/ab/cd/lost", id="첨부"),
+        pytest.param(ARTIFACTS, "filestore/simulations/ab/cd/lost", id="산출물"),
+    ],
+)
+def test_진짜_빠진_파일은_어느_것인지_적고_실패한다(box: Box, table: str, said: str) -> None:
+    paths = {ATTACHMENTS: ["ab/cd/f1"], ARTIFACTS: [_artifact(box)]}
+    paths[table].append("ab/cd/lost")
+    box.tune(paths=paths)
+    done = box.run("-d", f"{SOURCE}_restore_check")
+    assert done.returncode != 0
+    assert "파일 1 개가 없습니다 (확인한 것 3 개)" in done.stderr
+    assert said in done.stderr
+
+
+def test_작업_폴더를_filestore_안에서_옮겼으면_그_자리에서_찾는다(box: Box) -> None:
+    _work_dir(box, "/data/filestore/jobs/")
+    box.tune(paths={ARTIFACTS: [_artifact(box, "jobs")]})
+    done = box.run("-d", f"{SOURCE}_restore_check")
+    assert done.returncode == 0, done.stderr
+    assert "가리키는 파일 1 개가 전부 있습니다" in done.stdout
+
+
+def test_작업_폴더가_filestore_밖이면_못_봤다고_알린다(box: Box) -> None:
+    """백업에 없는 것을 「전부 있다」 로도 「시점이 어긋났다」 로도 말하지 않는다."""
+    _work_dir(box, "/scratch/jobs")
+    box.tune(paths={ATTACHMENTS: ["ab/cd/f1"], ARTIFACTS: ["c0/job1/model.frd"]})
+    done = box.run("-d", f"{SOURCE}_restore_check")
+    assert done.returncode == 0, done.stderr
+    assert "해석 산출물 1 개는 못 봤습니다" in done.stderr
+    assert "가리키는 파일 1 개가 전부 있습니다" in done.stdout

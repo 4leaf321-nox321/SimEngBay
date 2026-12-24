@@ -283,10 +283,13 @@ class Slide:
     3D 절점(중간면 ± 두께/2)을 모두 솔리드 면에 묶어, 두께만큼 떨어진 절점들이 **강체 회전을
     잡았다**(셸모델_시트받침조립 자유-자유 2.62 · 5.04 · 12.8 Hz). `*EQUATION` 은 원래 쉘 절점
     (펼친 절점의 평균 = 중간면)에 걸려 강체 운동과 맞는다."""
+    equations: tuple[tuple[int, dict[tuple[int, int], float]], ...] = ()
+    """(종 절점, 식 Σ c u = 0) — `rows` 로 못 적는 식(쉘끼리 — `bonding.sheet_equations`). 덱은
+    자리만 두고 `lever.apply` 가 덱의 구속과 함께 넣는다."""
 
     @property
     def slave_nodes(self) -> frozenset[int]:
-        return frozenset(row[0] for row in self.rows)
+        return frozenset({row[0] for row in self.rows} | {row[0] for row in self.equations})
 
     def lines(self) -> list[str]:
         """`*EQUATION` — 첫 항(종속)은 법선 성분이 가장 큰 자유도다(계수가 0 에 가까우면

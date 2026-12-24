@@ -98,6 +98,10 @@ PINBALL_RATIO = 0.5
 #: 하고, 설계 틈새(핸드폰 부품 0.05 ~ 0.2 mm)보다 작아야 한다. CompCore 가 그 두 바디의 틈을
 #: 알렸으면 그보다 작게 줄인다(`GAP_SHARE`).
 AUTO_RATIO = 0.02
+#: 쉘 절점이 상대 쉘의 삼각형 밖으로 이만큼(크기에 견줌) 넘게 비켜나면 겹친 자리가 아니다.
+SHEET_ASIDE = 0.02
+#: 두 쉘의 면이 이 각(도) 안에서 나란해야 겹친 자리다 — 모서리가 닿은 T 자를 거른다.
+SHEET_TILT = 20.0
 #: CompCore 가 알린 틈이 있으면 자동 묶음의 반경을 그 틈 x 이것 아래로 — 후보는 두 배 반경에서
 #: 고르므로(`_automatic`) 그래도 틈보다 작다.
 GAP_SHARE = 0.4
@@ -1010,6 +1014,131 @@ def slide_rows(
             shape = (la, lb, lc)
         rows.append((node, unit, tuple(zip(ring[: len(shape)], shape, strict=True))))
     return rows
+
+
+def sheet_equations(
+    nodes: dict[int, tuple[float, float, float]],
+    slaves: set[int],
+    slave_rings: list[list[int]],
+    rings: list[list[int]],
+    radius: float,
+    *,
+    sliding: bool,
+) -> list[tuple[int, dict[tuple[int, int], float]]]:
+    """쉘끼리의 묶음 — 종 절점마다 **두 중간면의 간격 d 를 둔 채** 묶는 식(Σ c u = 0).
+
+    주 쪽 중간면의 자리 x_p 에서 법선이 도는 만큼 간격이 옆으로 옮겨 간다:
+
+        u종 = Σ N_a u_a - d Σ ∇N_a (n · u_a)
+
+    (n 은 주 면의 법선, ∇ 는 면을 따른 기울기 — 얇은 판의 법선은 면과 함께 돈다.) 강체 운동을
+    그대로 만족하고, 겹친 판 둘이 두께가 합쳐진 판처럼 휜다. 병진만 묶으면(d 를 버리면) 두 판이
+    서로 미끄러져 두 장을 포갠 만큼만 단단하다. `sliding` 이면 법선 성분만 묶는다.
+
+    **주 면 위에 곧게 내려앉고, 제 면이 주 면과 나란한 절점만** 묶는다 — 겹친 자리 밖과 면에
+    선 판의 모서리는 뺀다."""
+    facing: dict[int, list[tuple[float, float, float]]] = {}
+    for ring in slave_rings:
+        a, b, c = (nodes[one] for one in ring[:3])
+        for node in ring:
+            facing.setdefault(node, []).append(_unit_normal(a, b, c))
+    parallel = math.cos(math.radians(SHEET_TILT))
+    out: list[tuple[int, dict[tuple[int, int], float]]] = []
+    by_ring = {tuple(ring[:3]): ring for ring in rings}
+    for node, _, masters in slide_rows(nodes, slaves, rings, radius):
+        ring = by_ring[tuple(one for one, _ in masters[:3])]
+        found = _on_sheet(nodes, nodes[node], ring)
+        if found is None:
+            continue
+        values, slopes, normal, gap = found
+        if not any(
+            abs(sum(p * q for p, q in zip(one, normal, strict=True))) >= parallel
+            for one in facing.get(node, [])
+        ):
+            continue
+        ways = [normal] if sliding else [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        for way in ways:
+            equation: dict[tuple[int, int], float] = {}
+            for axis in range(3):
+                if abs(way[axis]) > 1e-12:
+                    equation[(node, axis + 1)] = way[axis]
+            for master, value, slope in zip(ring, values, slopes, strict=False):
+                tilt = gap * sum(way[k] * slope[k] for k in range(3))
+                for axis in range(3):
+                    weight = -value * way[axis] + tilt * normal[axis]
+                    if abs(weight) > 1e-12:
+                        equation[(master, axis + 1)] = weight
+            out.append((node, equation))
+    return out
+
+
+def _unit_normal(
+    a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """삼각형의 단위 법선(넓이가 0 이면 0)."""
+    u = [b[k] - a[k] for k in range(3)]
+    v = [c[k] - a[k] for k in range(3)]
+    cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    size = math.sqrt(sum(one * one for one in cross)) or 1.0
+    return (cross[0] / size, cross[1] / size, cross[2] / size)
+
+
+def _on_sheet(
+    nodes: dict[int, tuple[float, float, float]],
+    point: tuple[float, float, float],
+    ring: list[int],
+) -> tuple[list[float], list[list[float]], tuple[float, float, float], float] | None:
+    """점을 삼각형 쉘(꼭짓점 셋 · 중간 절점 셋)에 내린 자리 — (형상함수, 면을 따른 기울기, 단위
+    법선, 법선 쪽 간격). 그 삼각형 밖으로 비켜나면 `None`."""
+    a, b, c = (nodes[one] for one in ring[:3])
+    _, (la, lb, lc) = _closest(point, a, b, c)
+    u = [b[k] - a[k] for k in range(3)]
+    v = [c[k] - a[k] for k in range(3)]
+    if len(ring) >= 6:
+        values = [
+            la * (2 * la - 1),
+            lb * (2 * lb - 1),
+            lc * (2 * lc - 1),
+            4 * la * lb,
+            4 * lb * lc,
+            4 * lc * la,
+        ]
+        first = [1 - 4 * la, 4 * lb - 1, 0.0, 4 * (la - lb), 4 * lc, -4 * lc]
+        second = [1 - 4 * la, 0.0, 4 * lc - 1, -4 * lb, 4 * lb, 4 * (la - lc)]
+        spots = [nodes[one] for one in ring[:6]]
+        u = [sum(w * p[k] for w, p in zip(first, spots, strict=True)) for k in range(3)]
+        v = [sum(w * p[k] for w, p in zip(second, spots, strict=True)) for k in range(3)]
+    else:
+        values, first, second = [la, lb, lc], [-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0]
+        spots = [a, b, c]
+    here = [sum(w * p[k] for w, p in zip(values, spots, strict=True)) for k in range(3)]
+    cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+    area = math.sqrt(sum(one * one for one in cross))
+    if area == 0:
+        return None
+    normal = (cross[0] / area, cross[1] / area, cross[2] / area)
+    away = [point[k] - here[k] for k in range(3)]
+    gap = sum(away[k] * normal[k] for k in range(3))
+    aside = math.sqrt(sum((away[k] - gap * normal[k]) ** 2 for k in range(3)))
+    if aside > SHEET_ASIDE * math.sqrt(area):
+        return None
+    # 면의 기울기 — 접선 u · v 의 쌍대 벡터로(∇N = N,1 u* + N,2 v*).
+    uu, uv, vv = (
+        sum(p * q for p, q in zip(one, two, strict=True))
+        for one, two in ((u, u), (u, v), (v, v))
+    )
+    det = uu * vv - uv * uv
+    along = [(vv * u[k] - uv * v[k]) / det for k in range(3)]
+    across = [(uu * v[k] - uv * u[k]) / det for k in range(3)]
+    slopes = [
+        [p * along[k] + q * across[k] for k in range(3)]
+        for p, q in zip(first, second, strict=True)
+    ]
+    return values, slopes, normal, gap
 
 
 def near_nodes(

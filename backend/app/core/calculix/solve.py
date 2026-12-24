@@ -439,7 +439,13 @@ def _moment_hint(workdir: Path) -> str:
         text = (workdir / "model.inp").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    return f". {deck_writer.MOMENT_RIGID_NOTE}" if "NSET=MOMENT" in text else ""
+    if "NSET=MOMENT" in text:
+        return f". {deck_writer.MOMENT_RIGID_NOTE}"
+    # 강체 파트의 면에 건 모멘트 — 그 강체의 회전 절점에 바로 걸었다(면을 다시 안 묶는다).
+    rotators = set(re.findall(r"ROT NODE=(\d+)", text)) if "NLGEOM" in text.upper() else set()
+    loads = re.findall(r"^\*CLOAD[^\n]*\n((?:[^*\n][^\n]*\n)+)", text, re.MULTILINE)
+    held = {line.split(",")[0].strip() for block in loads for line in block.splitlines()}
+    return f". {deck_writer.RIGID_PART_NOTE}" if rotators & held else ""
 
 
 def _judged(workdir: Path, done: Any) -> None:

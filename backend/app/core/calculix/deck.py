@@ -367,24 +367,6 @@ def _bound(rigid: tuple[RigidBody, ...] | list[RigidBody]) -> set[int]:
     return {node for body in rigid for node in body.nodes}
 
 
-def _on_rigid(
-    load: condition_model.Load,
-    load_nodes: dict[str, set[int]],
-    rigid: tuple[RigidBody, ...] | list[RigidBody],
-) -> condition_model.Note | None:
-    """강체 파트의 면에 건 하중이면 거절한다 — Ansys 도 그 하중을 받지 않는다(실측
-    2026-10-04: 강체 면의 힘 · 압력이 `UnderDefined`)."""
-    members = load_nodes.get(load.region) or set()
-    owner = next((body for body in rigid if members and members <= body.nodes), None)
-    if owner is None:
-        return None
-    return condition_model.Note(
-        f"하중 「{load.name}」({load.kind})",
-        f"강체 파트 「{owner.part}」 의 면에 건 하중은 아직 못 겁니다 — 그 파트를 변형체로 "
-        "두세요.",
-    )
-
-
 def _finish(
     lines: list[str],
     rigid: tuple[RigidBody, ...] | list[RigidBody],
@@ -857,7 +839,6 @@ def write_static(
                 length_mm,
                 rotators=plan.moment_rotators,
             ),
-            rigid_refusal=lambda one: _on_rigid(one, load_nodes, rigid),
             offsets=lambda pull, spins, rows: _case_offsets(
                 plan, pull, spins, rows, nodes, solids, body_of, materials, shells
             ),
@@ -897,7 +878,6 @@ def write_static(
                 length_mm,
                 rotators=plan.moment_rotators,
             ),
-            rigid_refusal=lambda one: _on_rigid(one, load_nodes, rigid),
             offsets=lambda pull, spins, rows: _case_offsets(
                 plan, pull, spins, rows, nodes, solids, body_of, materials, shells
             ),
@@ -934,10 +914,6 @@ def write_static(
     for load in cases[0].loads:
         if load.kind == "bolt_pretension":
             continue  # 단면 · 단계를 위에서 세웠다(`_bolt_blocks`).
-        refused = _on_rigid(load, load_nodes, rigid)
-        if refused is not None:
-            plan.refused.append(refused)
-            continue
         rows, why = _load_rows(
             load,
             load_faces,
@@ -1043,7 +1019,6 @@ def _history_steps(
     average_force: float | None,
     plastic: bool,
     load: Any,
-    rigid_refusal: Any,
     offsets: Any,
 ) -> list[str]:
     """**하중 단계**(CompCore ② — `history`) — 단계마다 `*STEP`, 하중은 모두 총 시각 배율표
@@ -1059,10 +1034,6 @@ def _history_steps(
     for index, one in enumerate(loads, start=1):
         if one.kind == "bolt_pretension":
             continue  # 단면 · 조임 · 잠금은 위에서 세웠다(`_bolt_blocks`).
-        refused = rigid_refusal(one)
-        if refused is not None:
-            plan.refused.append(refused)
-            continue
         rows, why = load(one)
         if why is not None:
             plan.refused.append(why)
@@ -1921,7 +1892,6 @@ def _staged_steps(
     substeps: int | None,
     average_force: float | None,
     load: Any,
-    rigid_refusal: Any,
     offsets: Any,
     plastic: bool = False,
 ) -> list[str]:
@@ -1951,10 +1921,6 @@ def _staged_steps(
         spins: list[Spin] = []
         for one in case.loads:
             if one.kind == "bolt_pretension":
-                continue
-            refused = rigid_refusal(one)
-            if refused is not None:
-                plan.refused.append(refused)
                 continue
             rows, why = load(one)
             if why is not None:
@@ -2488,10 +2454,6 @@ def write_harmonic(
             plan.refused.append(
                 condition_model.Note(f"하중 「{load.name}」({load.kind})", refusal)
             )
-            continue
-        refused = _on_rigid(load, load_nodes, rigid)
-        if refused is not None:
-            plan.refused.append(refused)
             continue
         # **가진 프로파일**(CompCore 2026-11-17) — 주파수별 배율은 `*AMPLITUDE`(가로축이
         # 주파수,
@@ -3185,6 +3147,13 @@ MOMENT_RIGID_NOTE = (
 )
 
 
+#: 강체 파트의 면에 건 모멘트(큰 변형) — 한계는 같고 묶는 일만 없다.
+RIGID_PART_NOTE = (
+    "강체 파트에 건 모멘트입니다. 파트가 약 40° 넘게 돌면 CalculiX는 풀지 못합니다"
+    "(ccx 2.21 강체 구속식의 한계)."
+)
+
+
 def _moment_bodies(
     given: condition_model.Conditions,
     load_nodes: dict[str, set[int]],
@@ -3211,7 +3180,16 @@ def _moment_bodies(
     for load in given.all_loads:
         if load.kind != "moment" or (load.name, load.region) in plan.moment_rotators:
             continue
-        free = (load_nodes.get(load.region) or set()) - taken
+        members = load_nodes.get(load.region) or set()
+        owner = next((one for one in rigid if members and members <= one.nodes), None)
+        if owner is not None:
+            # **이미 강체다** — 그 강체의 회전 절점에 건다(면을 다시 묶지 않는다).
+            plan.moment_rotators[(load.name, load.region)] = owner.rot
+            plan.skipped.append(
+                condition_model.Note(f"하중 「{load.name}」(moment)", RIGID_PART_NOTE)
+            )
+            continue
+        free = members - taken
         if len(free) < 3:
             plan.skipped.append(
                 condition_model.Note(

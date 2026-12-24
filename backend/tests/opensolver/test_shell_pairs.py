@@ -235,6 +235,18 @@ def test_모서리가_닿은_T_자는_까닭을_말하며_멈춘다(ready: None,
         _solve(tmp_path, _spec(recipe="modal", modes=4))
 
 
+def test_솔리드에_덧댄_판은_두께를_합친_한_장처럼_떤다(ready: None, tmp_path: Path) -> None:
+    """2 mm 솔리드 보에 1 mm 쉘 판을 덧댔다 — 중간면은 면에서 0.5 mm 떨어져 있다. 전에는 병진만
+    묶어 그 간극의 몫이 빠졌다: 굽힘 1차가 3 mm 한 장 1574 Hz 자리에서 1250 Hz(강성 -37 %)."""
+    _plates(tmp_path / "one", {"판": _flat(0, 100, 0, 3.0, 2.0)}, None)
+    _plates(
+        tmp_path / "two", {"판": _flat(0, 100, 2.5, 1.0, 3.0)}, "bonded", block=(100.0, 2.0)
+    )
+    one, two = _modes(tmp_path / "one"), _modes(tmp_path / "two")
+    assert max(two[:6]) < 1
+    assert two[6:8] == pytest.approx(one[6:8], rel=0.01)
+
+
 CUBE = (20.0, 10.0)
 PRESSED = {
     "name": "누름",

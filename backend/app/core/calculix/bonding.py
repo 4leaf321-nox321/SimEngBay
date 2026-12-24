@@ -1016,6 +1016,23 @@ def slide_rows(
     return rows
 
 
+def widest_gap(
+    nodes: dict[int, tuple[float, float, float]],
+    rows: list[tuple[int, tuple[float, float, float], tuple[tuple[int, float], ...]]],
+) -> float:
+    """`slide_rows` 의 종 절점이 투영한 자리에서 **가장 멀리 떨어진 거리**(mm)."""
+    return max(
+        (
+            math.dist(
+                nodes[node],
+                [sum(weight * nodes[one][k] for one, weight in masters) for k in range(3)],
+            )
+            for node, _, masters in rows
+        ),
+        default=0.0,
+    )
+
+
 def sheet_equations(
     nodes: dict[int, tuple[float, float, float]],
     slaves: set[int],

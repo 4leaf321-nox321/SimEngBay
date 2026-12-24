@@ -1548,6 +1548,8 @@ def _shell_sections(
     return made
 
 
+#: 쉘 중간면이 솔리드 면에서 두께의 이만큼 안이면 면 위에 있는 것이다(간극이 없다).
+SHELL_FLUSH = 1e-3
 #: 쉘 겉면이 상대 면을 두께의 절반의 이만큼 넘게 파고들어 시작하면 접촉 쌍으로 풀지 않는다.
 SHELL_OVERLAP = 0.02
 GLUED_SHEETS = (
@@ -1565,7 +1567,7 @@ def _ties(
     modal: bool = False,
     paired: bool = False,
 ) -> tuple[
-    list[deck_writer.Tie | deck_writer.Slide],
+    list[deck_writer.Tie | deck_writer.Slide | deck_writer.Lever],
     list[deck_writer.RigidBody],
     set[str],
     list[condition_model.Note],
@@ -1593,7 +1595,7 @@ def _ties(
     found = match_regions(topology, mesh.faces, wanted_regions=wanted)
     lookup = element_faces(mesh)
     thickest = max(one.thickness for one in shells)
-    made: list[deck_writer.Tie | deck_writer.Slide] = []
+    made: list[deck_writer.Tie | deck_writer.Slide | deck_writer.Lever] = []
     held = list(rigid)
     handled: set[str] = set()
     notes: list[condition_model.Note] = []
@@ -1673,16 +1675,32 @@ def _ties(
         # 절점(중간면 ± 두께/2)을 모두 솔리드 면에 묶어 강체 회전을 잡았다
         # (`deck.Slide.bonded`). 쉘 절점을 솔리드 면에 투영한 자리의 형상함수로 x · y · z 를
         # 묶는다. 반경은 두께만큼(중간면이 면에서 떨어져 그린 모델도 있다).
+        #
+        # **중간면이 면에서 떨어져 있으면 간극을 둔 채 묶는다**(`deck.Lever`, 2026-12-25) —
+        # 병진만 묶으면 덧댄 판이 면 위에 납작 붙은 것으로 휘어, 두께 절반만큼 떨어진 몫의
+        # 강성이 말없이 빠졌다.
         rings = [ring for face in solid for ring in mesh.face_rings.get(face, [])]
-        made.append(
-            deck_writer.Slide(
-                contact=pair.name,
-                name=f"GLUE{index}",
-                rows=tuple(bonding.slide_rows(mesh.nodes, slaves, rings, thickest)),
-                tolerance=thickest,
-                bonded=True,
+        rows = bonding.slide_rows(mesh.nodes, slaves, rings, thickest)
+        if bonding.widest_gap(mesh.nodes, rows) > SHELL_FLUSH * thickest:
+            made.append(
+                deck_writer.Lever(
+                    contact=pair.name,
+                    name=f"GLUE{index}",
+                    slave_nodes=frozenset(row[0] for row in rows),
+                    master_faces=masters,
+                    tolerance=thickest,
+                )
             )
-        )
+        else:
+            made.append(
+                deck_writer.Slide(
+                    contact=pair.name,
+                    name=f"GLUE{index}",
+                    rows=tuple(rows),
+                    tolerance=thickest,
+                    bonded=True,
+                )
+            )
         if pair.kind in ("frictional", "rough", "frictionless"):
             notes.append(
                 condition_model.Note(

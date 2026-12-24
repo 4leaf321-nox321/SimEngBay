@@ -234,6 +234,10 @@ def test_강체_여럿의_회전은_한_강체로_합쳐_건다() -> None:
     slide = _turn("둘 다", cs="global", components=(0.0, 0.0, 1.0), rotations=(0.0,) * 3)
     plan = _static(condition_model.Conditions(constraints=[slide]), held=held, **model)
     assert plan.text.count("*RIGID BODY") == 2
+    # 자유로운 성분이 있으면 원격점 하나를 따라 함께 간다(Ansys 와 같은 규칙).
+    loose = _turn("둘 다", cs="global", components=(0.0, 0.0, None), rotations=(0.0,) * 3)
+    plan = _static(condition_model.Conditions(constraints=[loose]), held=held, **model)
+    assert plan.text.count("*RIGID BODY") == 1
 
 
 def test_합친_강체의_두_구속은_반력을_가르지_않는다() -> None:

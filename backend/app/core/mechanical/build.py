@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -81,6 +82,9 @@ TOPOLOGY_NAME = "topology.json"
 
 #: 앞선 해석의 덱 — 뒤 덱이 이것을 이어받는다(선응력 · 모드 중첩). 솔브가 먼저 푼다.
 UPSTREAM_NAME = "upstream.dat"
+#: 랜덤 진동의 선응력을 만드는 앞 정적의 덱 — `upstream.dat`(모달)보다 먼저 푼다
+#: (`solve.mapdl`).
+LEAD_NAME = "lead.dat"
 
 #: **이 작업이 자유-자유인가**를 뒤 단계에 넘기는 자리. 스펙만 보면 알 수 없다 — 구속이
 #: CAD 조건에만 있을 수 있고(`conditions_from="cad"`), 그때 결과가 「자유-자유」 로 적히면
@@ -224,12 +228,17 @@ def build(
         plan: HarmonicPlan | None = None
         statics: StaticPlan | None = None
         shaking: random_model.RandomPlan | None = None
+        stressing: Any = None
+        """랜덤 진동의 앞 정적(선응력) — 덱이 셋이 된다(`LEAD_NAME`)."""
         if isinstance(spec, RandomSpec):
             # **랜덤 진동도 모달이 앞에 선다**(2026-11-18) — Mechanical 의 Random Vibration 이
             # 그 모드로 PSD 응답을 쌓는다. CalculiX 경로와 같은 계약(모든 고정 지지를 흔든다 ·
             # 무관한 가진은 더한다 · 대역은 PSD 표).
             shaking = _random_plan(spec, given_conditions, constrained)
-            upstream = _add_modal_for_harmonic(app, spec)
+            if given_conditions.prestressed:
+                # 선응력이면 정적 → 선응력 모달 → 랜덤 — 하중 · 구속은 정적에 건다.
+                stressing, statics = _add_prestress(app, given_conditions)
+            upstream = _add_modal_for_harmonic(app, spec, stressing)
             _limit_range(upstream, mode_search.mode_search(spec, given_conditions))
             analysis = _add_random(app, upstream, shaking)
         elif isinstance(spec, HarmonicSpec):
@@ -293,21 +302,7 @@ def build(
             # 앞 정적 케이스면 그 큰 변형 · 초기 부단계도 건다(`_lead_plan`).
             upstream = None
             if given_conditions.prestressed:
-                statics = _lead_plan(given_conditions)
-                nonlinear = statics is not None and (
-                    statics.large_deflection
-                    or any(
-                        one.kind in NONLINEAR_CONTACT_KINDS
-                        for one in given_conditions.contacts
-                    )
-                )
-                upstream = _add_static(
-                    app,
-                    restart=True,
-                    large_deflection=statics.large_deflection if statics is not None else None,
-                    substeps=statics.substeps if statics is not None and nonlinear else None,
-                    steps=_static_steps(given_conditions),
-                )
+                upstream, statics = _add_prestress(app, given_conditions)
             analysis = _add_modal(
                 app, spec, constrained=constrained, given=given_conditions, upstream=upstream
             )
@@ -345,22 +340,40 @@ def build(
             plastic=isinstance(spec, StaticSpec) and materials.plastic_line(given) is not None,
         )
         _guard_solver_units(analysis, system)
-        places: dict[str, Any] = {}
+        places: dict[str, Any] = Places()
         # **구속은 앞선 해석에 건다** — 모드 중첩의 모드는 모달에서 나오고, 선응력의 응력은
         # 정적에서 나온다. 뒤 해석에 걸면 앞이 자유-자유로 풀려 **엉뚱한 모드로 응답을
         # 쌓는다.**
         # CAD 조건이든 스펙 구속이든 같은 자리여야 한다.
-        held = upstream if upstream is not None else analysis
+        held = stressing or (upstream if upstream is not None else analysis)
         if given_conditions.constraints or given_conditions.contacts:
             regions, places, flipped, remote_tags = _apply_given_conditions(
-                app, given_conditions, system, view or {}, modelled, held, rigid_ids
+                app,
+                given_conditions,
+                system,
+                view or {},
+                modelled,
+                held,
+                rigid_ids,
+                static=not isinstance(spec, HarmonicSpec),
+                large_deflection=statics is not None and statics.large_deflection,
             )
         else:
             flipped = set()
             remote_tags = {}
             regions = _apply_constraints(app, spec, workdir, active, held)
         if isinstance(spec, RandomSpec):
-            pass  # 흔드는 것은 PSD 하중뿐이다(`_add_random`) — 다른 하중은 쓰지 않는다.
+            # 흔드는 것은 PSD 하중뿐이다(`_add_random`) — 다른 하중은 선응력을 만든다.
+            if stressing is not None:
+                _apply_loads(
+                    app,
+                    given_conditions,
+                    system,
+                    places,
+                    stressing,
+                    flipped,
+                    steps=_static_steps(given_conditions),
+                )
         elif isinstance(spec, HarmonicSpec):
             # **조화 응답의 하중은 흔드는 힘이다** — 앞선 모달이 아니라 조화 쪽에 건다.
             # (모달에 걸면 덱에 `sfedele,all` 만 남아 응답이 전부 0 으로 나온다 — 실측.)
@@ -396,6 +409,16 @@ def build(
                     failure, "solver_failed", "앞선 해석의 입력 파일을 쓰지 못했습니다"
                 ) from failure
             artifacts_extra = [ArtifactSpec("dat", upstream_dat)]
+            if stressing is not None:
+                lead_dat = workdir / LEAD_NAME
+                try:
+                    stressing.WriteInputFile(str(lead_dat))
+                except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+                    raise _translated(
+                        failure, "solver_failed", "앞 정적 해석의 입력 파일을 쓰지 못했습니다"
+                    ) from failure
+                _check_input_complete(lead_dat)
+                artifacts_extra.append(ArtifactSpec("dat", lead_dat))
         else:
             artifacts_extra = []
         try:
@@ -538,7 +561,11 @@ def build(
                     if plan is not None
                     else {}
                 ),
-                **({"prestressed": True} if upstream is not None else {}),
+                **(
+                    {"prestressed": True}
+                    if upstream is not None and given_conditions.prestressed
+                    else {}
+                ),
                 **(
                     {"frequency_range_hz": searched.label, "range_from": searched.source}
                     if searched is not None
@@ -1099,10 +1126,9 @@ def _limit_range(analysis: Any, searched: mode_search.ModeSearch | None) -> None
 #: Mechanical 의 PSD G 가속도 방향 — 축만 받는다(`NormalOrientationType`).
 PSD_AXES = {(1, 0, 0): "XAxis", (0, 1, 0): "YAxis", (0, 0, 1): "ZAxis"}
 
-#: Ansys 경로가 선응력을 받는 해석 — **모달만**. 랜덤 진동의 선응력은 아직 못 잇는다
-#: (CalculiX 는 받는다 — `conditions.PRESTRESS_RECIPES`).
-PRESTRESS_RECIPES = ("modal",)
-RANDOM_PRESTRESS = "랜덤 진동: 선응력은 아직 Ansys 경로로 못 겁니다 — CalculiX 로 돌리세요."
+#: Ansys 경로가 선응력을 받는 해석 — CalculiX 와 같다(`conditions.PRESTRESS_RECIPES`). 랜덤은
+#: 정적 → 선응력 모달 → 랜덤의 덱 셋으로 푼다(`LEAD_NAME`).
+PRESTRESS_RECIPES = ("modal", "random")
 
 
 def unsupported(given: condition_model.Conditions, recipe: str) -> list[str]:
@@ -1110,20 +1136,18 @@ def unsupported(given: condition_model.Conditions, recipe: str) -> list[str]:
     (`services.conditions_gap`, CalculiX 의 `deck.unsupported` 와 같은 자리). 전에는
     모델링에서야 멈춰 DOE 면 점마다 같은 말을 했다. 자리 · 방향처럼 값을 봐야 아는 것은
     모델링이 말한다."""
-    out: list[str] = []
-    if recipe == "random" and given.prestressed and recipe not in PRESTRESS_RECIPES:
-        out.append(RANDOM_PRESTRESS)
-    # 조화가 받지 않는 하중(중력 · 볼트 · 회전 속도 — Mechanical 은 중력 · 회전 속도를
-    # 「invalid object」 로 못 푼다, 실측)은 두 솔버 모두 조건 층이 막는다
-    # (`conditions.HARMONIC_REFUSED`).
-    return out
+    # 랜덤의 선응력도 받는다(정적 → 선응력 모달 → 랜덤, v0.48.0). 조화가 받지 않는
+    # 하중(중력 · 볼트 · 회전 속도 — Mechanical 은 중력 · 회전 속도를 「invalid object」 로
+    # 못 푼다, 실측)은 두 솔버 모두 조건 층이 막는다(`conditions.HARMONIC_REFUSED`).
+    # 그래서 지금 종류부터 못 거는 것은 없다.
+    return []
 
 
 def _random_plan(
     spec: RandomSpec, given: condition_model.Conditions, constrained: bool
 ) -> random_model.RandomPlan:
     """랜덤 진동 설정(가진 · 대역 · 감쇠비) — CalculiX 와 같은 셈(`random_vibration.plan`).
-    Ansys 경로가 못 거는 것은 까닭을 달아 멈춘다: 고정 지지 없음 · 축이 아닌 방향 · 선응력."""
+    Ansys 경로가 못 거는 것은 까닭을 달아 멈춘다: 고정 지지 없음 · 축이 아닌 방향."""
     shaking, refused = random_model.plan(given, damping_ratio=spec.damping_ratio)
     if refused or shaking is None:
         raise StageFailure(
@@ -1134,9 +1158,6 @@ def _random_plan(
         raise StageFailure(
             "internal", "랜덤 진동: 고정 지지가 없습니다 — 가속도 PSD 는 지지부를 흔듭니다."
         )
-    if given.prestressed and "random" not in PRESTRESS_RECIPES:
-        # 작업을 만들 때 먼저 막는다(`unsupported`) — 여기는 그 길을 안 탄 작업의 마지막 둑.
-        raise StageFailure("internal", RANDOM_PRESTRESS)
     for one in shaking.shakes:
         if _psd_axis(one.direction) is None:
             raise StageFailure(
@@ -1228,14 +1249,49 @@ def localized_random_deck(text: str, system: units.UnitSystem) -> str:
     return "\n".join(out) + "\n"
 
 
-def _add_modal_for_harmonic(app: Any, spec: HarmonicSpec | RandomSpec) -> Any:
+def _add_modal_for_harmonic(
+    app: Any, spec: HarmonicSpec | RandomSpec, stressing: Any = None
+) -> Any:
     """조화 응답이 쓸 모드를 먼저 푼다 — **모드 중첩**은 그 모드로 응답을 쌓는다.
 
-    구속 · 접촉은 이 해석에 걸린다(모드가 거기서 나온다). 하중은 조화 쪽이다.
+    구속 · 접촉은 이 해석에 걸린다(모드가 거기서 나온다). 하중은 조화 쪽이다. `stressing` 이
+    있으면(랜덤의 선응력) 그 정적의 응력을 안고 푼다 — 구속 · 접촉도 그 정적에 걸린다.
     """
     modal = app.Model.AddModalAnalysis()
     modal.AnalysisSettings.MaximumModesToFind = spec.modes
+    if stressing is not None:
+        _link_prestress(modal, stressing)
     return modal
+
+
+def _link_prestress(modal: Any, static: Any) -> None:
+    """모달이 그 정적 해석의 응력을 안고 풀게 한다(`PreStressICEnvironment`, 실측
+    2026-10-02)."""
+    try:
+        initial = next(iter(modal.InitialConditions))
+        initial.PreStressICEnvironment = static
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(failure, "internal", "선응력 링크를 걸지 못했습니다") from failure
+
+
+def _add_prestress(
+    app: Any, given: condition_model.Conditions
+) -> tuple[Any, StaticPlan | None]:
+    """선응력을 만드는 앞 정적 해석 — 모달 · 랜덤이 같은 것을 쓴다. 판 2 의 앞 정적 케이스면
+    그 큰 변형 · 초기 부단계도 건다(`_lead_plan`)."""
+    statics = _lead_plan(given)
+    nonlinear = statics is not None and (
+        statics.large_deflection
+        or any(one.kind in NONLINEAR_CONTACT_KINDS for one in given.contacts)
+    )
+    static = _add_static(
+        app,
+        restart=True,
+        large_deflection=statics.large_deflection if statics is not None else None,
+        substeps=statics.substeps if statics is not None and nonlinear else None,
+        steps=_static_steps(given),
+    )
+    return static, statics
 
 
 def _add_harmonic(app: Any, spec: HarmonicSpec, modal: Any, plan: HarmonicPlan) -> Any:
@@ -1433,13 +1489,8 @@ def _add_modal(
         0 if constrained or not rigid_inside else RIGID_BODY_MODES
     )
     _limit_range(analysis, searched)
-    if upstream is None:
-        return analysis
-    try:
-        initial = next(iter(analysis.InitialConditions))
-        initial.PreStressICEnvironment = upstream
-    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
-        raise _translated(failure, "internal", "선응력 링크를 걸지 못했습니다") from failure
+    if upstream is not None:
+        _link_prestress(analysis, upstream)
     return analysis
 
 
@@ -1510,6 +1561,81 @@ def _apply_loads(
             ) from failure
 
 
+#: 강체 파트의 면에 걸 수 있는 하중 — 힘 · 압력은 원격 힘(면의 중심), 모멘트는 그대로
+#: (Mechanical 의 Moment 는 원래 원격점에 건다).
+RIGID_LOADS = ("force", "pressure", "moment")
+#: 압력 단위 → N/mm²(면적은 형상의 mm²).
+_PRESSURE_UNITS = {"mpa": 1.0, "n/mm^2": 1.0, "pa": 1e-6}
+
+
+class Places(dict[str, Any]):
+    """영역 이름 → 자리. `rigid` 는 **강체 파트의 면**인 하중 자리 → 그 면들(하중을 원격 힘으로
+    바꾼다, `_on_rigid_face`)."""
+
+    rigid: dict[str, list[FaceRecord]]
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__(*args)
+        self.rigid = {}
+
+
+def rigid_load_problem(
+    load: condition_model.Load,
+    faces: list[FaceRecord],
+    *,
+    recipe_static: bool,
+    large_deflection: bool,
+) -> str:
+    """강체 면의 하중을 원격 힘 · 모멘트로 못 옮기는 까닭 — 옮길 수 있으면 빈 글자.
+
+    강체에서는 면에 퍼진 힘이 그 합력 · 합모멘트와 같다. 힘은 면 넓이에 고르게 퍼지므로 합력이
+    넓이 중심에 선다. 압력은 평면일 때만 합력(넓이 x 압력, 법선 반대)이 넓이 중심에 선다."""
+    if not recipe_static:
+        return "강체 파트의 면에 건 흔드는 하중은 아직 못 겁니다 — 그 파트를 변형체로 두세요."
+    if load.kind not in RIGID_LOADS:
+        return (
+            "강체 파트의 면에는 힘 · 압력 · 모멘트만 걸 수 있습니다 — 그 파트를 변형체로"
+            " 두세요."
+        )
+    if load.kind == "pressure":
+        if large_deflection:
+            return (
+                "큰 변형에서 강체 면의 압력은 면을 따라 돌아야 해 원격 힘으로 못 옮깁니다 —"
+                " 그 파트를 변형체로 두세요."
+            )
+        first = faces[0].normal
+        if any(one.is_cylinder or one.normal is None for one in faces) or any(
+            math.dist(one.normal or (), first or ()) > 1e-6 for one in faces
+        ):
+            return (
+                "강체 파트의 압력은 한 방향을 보는 평면에만 걸 수 있습니다 — 그 파트를"
+                " 변형체로 두세요."
+            )
+        if (load.unit or "MPa").replace(" ", "").lower() not in _PRESSURE_UNITS:
+            return f"압력 단위 「{load.unit}」 를 모릅니다."
+    return ""
+
+
+def rigid_resultant(
+    load: condition_model.Load, faces: list[FaceRecord]
+) -> tuple[condition_model.Load, tuple[float, float, float]]:
+    """강체 면의 힘 · 압력 → (원격 힘, 거는 점 mm). 압력은 면 안쪽으로 미는 합력이다."""
+    area = sum(one.area for one in faces)
+    x, y, z = (sum(one.centroid[axis] * one.area for one in faces) / area for axis in range(3))
+    if load.kind == "pressure":
+        normal = faces[0].normal
+        assert normal is not None  # `rigid_load_problem` 이 먼저 막는다
+        per = _PRESSURE_UNITS[(load.unit or "MPa").replace(" ", "").lower()]
+        load = replace(
+            load,
+            kind="force",
+            magnitude=(load.magnitude or 0.0) * per * area,
+            unit="N",
+            direction=(-normal[0], -normal[1], -normal[2]),
+        )
+    return load, (x, y, z)
+
+
 def _make_load(
     app: Any,
     static: Any,
@@ -1528,7 +1654,9 @@ def _make_load(
     maker = _LOAD_MAKERS.get(load.kind)
     if maker is None:  # pragma: no cover - 조건 층이 먼저 막는다
         raise StageFailure("internal", f"못 거는 하중입니다: {load.kind}")
-    made = getattr(static, maker)()
+    faces = getattr(places, "rigid", {}).get(load.region)
+    remote = bool(faces) and load.kind in ("force", "pressure")
+    made = static.AddRemoteForce() if remote else getattr(static, maker)()
     if load.region:
         place = places.get(load.region)
         if place is None:
@@ -1548,6 +1676,12 @@ def _make_load(
         if load.kind == "pressure" and load.region in (flipped or set()):
             # 법선이 뒤집힌 쉘 면 — 부호를 크기에 실어 표(주파수별 배율)와 함께 간다.
             moved = replace(moved, magnitude=-(moved.magnitude or 0.0))
+        if remote:
+            moved, spot = rigid_resultant(moved, faces or [])
+            for axis, value in zip(
+                ("XCoordinate", "YCoordinate", "ZCoordinate"), spot, strict=True
+            ):
+                setattr(made, axis, quantity(f"{value:.12g} [mm]"))
         _load_magnitude(made, moved, system, quantity, steps, scale)
     if load.kind == "bolt_pretension" and load.cs not in condition_model.GLOBAL_FRAMES:
         # **바디에 건 예압은 좌표계가 단면이다** — Z 축이 볼트 축, 원점이 단면 자리.
@@ -2369,7 +2503,10 @@ def _apply_given_conditions(
     bodies: list[Any],
     analysis: Any,
     rigid_ids: set[int] | None = None,
-) -> tuple[list[str], dict[str, Any], set[str], dict[str, str]]:
+    *,
+    static: bool = True,
+    large_deflection: bool = False,
+) -> tuple[list[str], Places, set[str], dict[str, str]]:
     """**CAD 가 보낸 구속 · 접촉을 건다** — 종류마다 Mechanical 의 짝으로.
 
     매핑표는 우리 것이다(CompCore 는 솔버를 모른다). 칸 이름은 **실측으로 쟀다**
@@ -2388,7 +2525,7 @@ def _apply_given_conditions(
     bolted_bodies = _bolted_bodies(given, topology)
     wanted = [one for one in wanted if one not in bolted_bodies]
     if not wanted and not bolted_bodies:
-        return [], {}, set(), {}
+        return [], Places(), set(), {}
 
     # 파트 이름은 **남은 파트로만** 짝짓는다 — 뺀 파트 · 쉘 파트도 CAD 바디 목록에 남아
     # 있어, 부피가 비슷하면 남은 파트의 바디를 가로채 제 면을 「다른 파트의 면」 으로 막는다
@@ -2408,7 +2545,9 @@ def _apply_given_conditions(
             details={"failures": [one.region for one in matched.failures]},
         )
 
-    places = {name: _named_selection(app, name, matched.faces[name]) for name in wanted}
+    places = Places(
+        {name: _named_selection(app, name, matched.faces[name]) for name in wanted}
+    )
     names = _part_names(bodies, kept_parts, system)
     for region, part in bolted_bodies.items():
         # **바디에 건 볼트 예압 — 그 바디를 고른다**(바디 짝짓기, 물성과 같은 규칙). 단면은
@@ -2426,15 +2565,27 @@ def _apply_given_conditions(
     rigid_of = _rigid_owner(bodies, matched.faces, rigid_ids or set())
     on_sheet = _sheet_regions(bodies, matched.faces)
     flipped = _flipped_pressures(given, topology, records, matched.faces, on_sheet)
+    owner = _face_owner(bodies)
+    record_of = {one.id: one for one in records}
     for load in given.all_loads:
         if load.region and load.region in rigid_of:
-            # 실측(2026-10-04): 강체 면의 힘 · 압력은 `UnderDefined` — 솔브에서 늦게 죽는다.
-            raise StageFailure(
-                "internal",
-                f"하중 「{load.name}」({load.kind}): 강체 파트의 면에 건 하중은 아직 못 "
-                "겁니다 — 그 파트를 변형체로 두세요.",
+            # 실측(2026-10-04): 강체 면에 바로 건 힘 · 압력은 `UnderDefined` — 원격 힘으로 바꿔
+            # 건다(`_make_load`). 못 바꾸는 것은 여기서 멈춘다(솔브에서 늦게 죽는다).
+            ids = [int(one) for one in matched.faces[load.region]]
+            on = [record_of[one] for one in ids]
+            why = (
+                "강체 파트 여럿에 걸친 하중은 아직 못 겁니다 — 파트마다 나눠 거세요."
+                if len({owner.get(one) for one in ids}) > 1
+                else rigid_load_problem(
+                    load,
+                    on,
+                    recipe_static=static,
+                    large_deflection=large_deflection,
+                )
             )
-    owner = _face_owner(bodies)
+            if why:
+                raise StageFailure("internal", f"하중 「{load.name}」({load.kind}): {why}")
+            places.rigid[load.region] = on
 
     def pieces(region: str) -> list[Any]:
         """**강체 파트 여럿에 걸친 그룹은 파트마다 나눈다** — 굽힘 시험의 「지지 롤러」 ·
@@ -2457,11 +2608,29 @@ def _apply_given_conditions(
     # 원격 변위마다 이름표(ASCII) → 영역. 입력 파일에서 그 원격점 절점을 찾는다
     # (`_write_remote_reaction_nodes`).
     remote_tags: dict[str, str] = {}
+    # 접촉을 선언했으면 자동 접촉(강체끼리의 조인트까지)은 아래에서 지운다.
+    ties = _Ties() if given.contacts else _automatic_ties(app)
     for constraint in given.constraints:
         if constraint.region in rigid_of:
             constraint = _on_rigid(constraint)
-        for place in pieces(constraint.region):
+        parts = pieces(constraint.region)
+        together = len(parts) > 1 and condition_model.moves_together(constraint)
+        if together:
+            # 원격점 하나가 강체 여럿을 **함께** 나른다 — 첫 강체에 원격 변위를 걸고 나머지는
+            # 그 강체에 묶는다.
+            ids = list(
+                dict.fromkeys(owner[int(one)] for one in matched.faces[constraint.region])
+            )
+            for number, part in zip(ids[1:], parts[1:], strict=True):
+                if ties.join(number, ids[0]):
+                    _tie_rigid(app, f"{constraint.name} {number}-{ids[0]}", part, parts[0])
+            parts = parts[:1]
+        for place in parts:
             support = _one_constraint(analysis, constraint, place, system, frames)
+            if together and constraint.location != "cs_origin":
+                on = [record_of[int(one)] for one in matched.faces[constraint.region]]
+                spot = group_center(on, _frame_of(given, constraint.cs), system.length_mm)
+                _place_remote(support, spot, constraint.name)
             if constraint.kind == "remote_displacement":
                 tag = f"{REMOTE_TAG}{len(remote_tags) + 1}"
                 try:
@@ -2484,11 +2653,21 @@ def _apply_given_conditions(
     for contact in given.contacts:
         source_name, target_name = contact.source, contact.target
         if contact.source in rigid_of and contact.target in rigid_of:
-            raise StageFailure(
-                "internal",
-                f"접촉 「{contact.name}」: 강체 파트끼리의 접촉은 아직 못 겁니다 — 한쪽을 "
-                "변형체로 두세요.",
+            why = _rigid_pair_problem(
+                contact,
+                {owner[int(one)] for one in matched.faces[contact.source]},
+                {owner[int(one)] for one in matched.faces[contact.target]},
             )
+            if why:
+                raise StageFailure("internal", f"접촉 「{contact.name}」: {why}")
+            if ties.join(
+                owner[int(matched.faces[contact.source][0])],
+                owner[int(matched.faces[contact.target][0])],
+            ):
+                _tie_rigid(app, contact.name, places[source_name], places[target_name])
+            applied.append(f"rigid_tie:{contact.name}")
+            logger.info("접촉 %s — 강체끼리라 고정 조인트로 묶었습니다", contact.name)
+            continue
         if contact.source in rigid_of:
             # **강체는 대상면(target)이어야 한다** — 실측(2026-10-04): 강체가 접촉면(source)
             # 이면 `UnderDefined`. 본딩 · 마찰은 두 면을 바꿔도 같은 접촉이다.
@@ -2539,6 +2718,108 @@ def _rigid_owner(
         for name, ids in faces.items()
         if ids and all(owner.get(int(one)) in rigid_ids for one in ids)
     }
+
+
+class _Ties:
+    """강체끼리 묶은 짝 — 이미 한 덩이인 두 강체를 또 묶으면 중복 구속이라 하나만 짓는다."""
+
+    def __init__(self) -> None:
+        self._root: dict[int, int] = {}
+
+    def _find(self, one: int) -> int:
+        while self._root.get(one, one) != one:
+            one = self._root[one]
+        return one
+
+    def join(self, first: int, second: int) -> bool:
+        """처음 묶는 짝이면 참."""
+        a, b = self._find(first), self._find(second)
+        if a == b:
+            return False
+        self._root[a] = b
+        return True
+
+
+def _rigid_pair_problem(
+    contact: condition_model.Contact, first: set[int], second: set[int]
+) -> str:
+    """강체끼리의 접촉을 고정 조인트로 못 바꾸는 까닭 — 바꿀 수 있으면 빈 글자. 떨어지거나
+    미끄러질 수 있는 접촉은 묶으면 다른 모델이다."""
+    if contact.kind != "bonded":
+        return (
+            "강체 파트끼리는 본딩만 걸 수 있습니다(한 덩이로 묶습니다) — 한쪽을 변형체로"
+            " 두세요."
+        )
+    if len(first) > 1 or len(second) > 1:
+        return "강체 파트 여럿에 걸친 본딩은 아직 못 겁니다 — 파트마다 나눠 거세요."
+    return ""
+
+
+#: 강체끼리의 자동 본딩을 대신하는 고정 조인트의 이름 머리 — CAD 가 접촉을 선언했으면 자동
+#: 접촉과 함께 지운다(`_clear_automatic_contacts`).
+AUTO_TIE = "SEB auto tie"
+
+
+def _automatic_ties(app: Any) -> _Ties:
+    """자동 접촉을 대신한 고정 조인트(`_orient_contacts`)가 이미 묶은 짝 — 이름에 적혀 있다."""
+    ties = _Ties()
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    for joint in _global("DataModel").GetObjectsByType(enums.DataModelObjectCategory.Joint):
+        name = str(joint.Name)
+        if name.startswith(AUTO_TIE):
+            first, second = name[len(AUTO_TIE) :].strip().split("-")
+            ties.join(int(first), int(second))
+    return ties
+
+
+def _tie_rigid(app: Any, name: str, source: Any, target: Any) -> None:
+    """강체 둘을 **고정 조인트**로 묶는다 — 강체끼리의 본딩은 한 덩이로 움직이는 것과 같다.
+    접촉으로는 못 건다(강체는 대상면이어야 해 `UnderDefined`, 실측 2026-10-04)."""
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    try:
+        joint = app.Model.Connections.AddJoint()
+        joint.ConnectionType = enums.JointScopingType.BodyToBody
+        joint.Type = enums.JointType.Fixed
+        joint.ReferenceLocation = target
+        joint.MobileLocation = source
+        joint.Name = name
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"강체끼리의 접촉 「{name}」 을 묶지 못했습니다"
+        ) from failure
+
+
+def group_center(
+    faces: list[FaceRecord], frame: condition_model.Frame | None, length_mm: float
+) -> tuple[float, float, float]:
+    """면 그룹의 넓이 중심(mm) — `frame` 이 있으면 그 계의 좌표다(원격점의 자리 칸은 고른 계로
+    읽힌다)."""
+    area = sum(one.area for one in faces)
+    spot = [sum(one.centroid[axis] * one.area for one in faces) / area for axis in range(3)]
+    if frame is not None:
+        away = [value - at * length_mm for value, at in zip(spot, frame.origin, strict=True)]
+        spot = [
+            sum(a * b for a, b in zip(away, axis, strict=True))
+            for axis in (frame.x_axis, frame.y_axis, frame.z_axis)
+        ]
+    return spot[0], spot[1], spot[2]
+
+
+def _frame_of(given: condition_model.Conditions, name: str) -> condition_model.Frame | None:
+    return next((one for one in given.frames if one.name == name), None)
+
+
+def _place_remote(support: Any, spot: tuple[float, float, float], name: str) -> None:
+    quantity = _global("Quantity")
+    try:
+        for axis, value in zip(
+            ("XCoordinate", "YCoordinate", "ZCoordinate"), spot, strict=True
+        ):
+            setattr(support, axis, quantity(f"{value:.12g} [mm]"))
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"구속 「{name}」 의 원격점 자리를 놓지 못했습니다"
+        ) from failure
 
 
 def _on_rigid(constraint: condition_model.Constraint) -> condition_model.Constraint:
@@ -2932,9 +3213,11 @@ def _flipped_pressures(
 def _orient_contacts(app: Any, bodies: list[Any], rigid_ids: set[int]) -> None:
     """형상을 읽을 때 생긴 자동 접촉을 **강체가 대상면(target)이 되게** 돌린다.
 
-    실측(2026-10-04): 강체가 접촉면(source)이면 `UnderDefined` 다. 강체끼리면 잇지 못한다 —
-    그 사실을 말하고 멈춘다(떨어진 강체가 강체 모드로 나오면 이유를 찾을 수 없다).
+    실측(2026-10-04): 강체가 접촉면(source)이면 `UnderDefined` 다. 강체끼리면 고정 조인트로
+    바꾼다(자동 접촉은 늘 접착이다) — 이름 머리가 `AUTO_TIE` 라, CAD 가 접촉을 선언했으면 자동
+    접촉과 함께 지워진다. 여기서 선언을 보지 않는 까닭은 이 모델이 형상 캐시에 남기 때문이다.
     """
+    ties = _Ties()
     enums = _global("Ansys").Mechanical.DataModel.Enums
     owner: dict[int, int] = {}
     for body in bodies:
@@ -2953,11 +3236,17 @@ def _orient_contacts(app: Any, bodies: list[Any], rigid_ids: set[int]) -> None:
             continue
         source, target = region.SourceLocation, region.TargetLocation
         if rigid(source) and rigid(target):
-            raise StageFailure(
-                "internal",
-                "강체 파트끼리 맞닿아 있습니다 — 강체끼리는 아직 잇지 못합니다. 한쪽을 "
-                "변형체로 두세요.",
-            )
+            pairs = {(owner[int(a)], owner[int(b)]) for a in source.Ids for b in target.Ids}
+            if len(pairs) > 1:
+                raise StageFailure(
+                    "internal",
+                    "강체 파트 여럿이 한 자동 접촉에 묶였습니다 — 접촉을 파트마다 거세요.",
+                )
+            [(first, second)] = pairs
+            if ties.join(first, second):
+                _tie_rigid(app, f"{AUTO_TIE} {first}-{second}", source, target)
+            region.Delete()
+            continue
         if rigid(source):
             region.SourceLocation = target
             region.TargetLocation = source
@@ -3012,8 +3301,6 @@ def _build_frames(
     축을 되읽어 맞는지 본다**(`_check_axes`) — 틀린 좌표계는 성분을 딴 방향으로 걸고 그 사실은
     결과를 봐도 모른다. 각만 되읽어서는 차례가 틀린 것을 못 잡았다.
     """
-    import math
-
     if not given.frames:
         return {}
     axis_type = _global("Ansys").Mechanical.DataModel.Enums.CoordinateSystemAxisType
@@ -3202,6 +3489,13 @@ def _clear_automatic_contacts(app: Any) -> int:
             )
     for one in found:
         one.Delete()
+    for joint in list(
+        _global("DataModel").GetObjectsByType(enums.DataModelObjectCategory.Joint)
+    ):
+        # 강체끼리의 자동 접촉을 대신한 고정 조인트도 자동 접촉이다(`_orient_contacts`).
+        if str(joint.Name).startswith(AUTO_TIE):
+            joint.Delete()
+            found.append(joint)
     return len(found)
 
 

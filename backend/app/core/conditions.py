@@ -84,7 +84,7 @@ QUIET_LOADS = ("modal", "random")
 LOAD_KINDS = (*_INERT_IN_MODAL, "psd_acceleration")
 
 #: **선응력을 받는 해석** — 같은 하중의 정적을 앞에 풀고 그 응력을 안고 모드를 뽑는다. 솔버가
-#: 더 좁힐 수 있다(Ansys 는 모달만 — `mechanical.build.PRESTRESS_RECIPES`).
+#: 더 좁힐 수 있다(`mechanical.build.PRESTRESS_RECIPES` — 지금은 두 솔버가 같다).
 PRESTRESS_RECIPES = ("modal", "random")
 #: 조화 응답의 선응력은 **두 솔버 모두 받지 않는다** — 전에는 말없이 무시했다(CompCore 와 정함
 #: 2026-11-27: CompCore 는 조화에 그 칸을 내지 않고, 우리는 실려 오면 막는다).
@@ -1910,3 +1910,15 @@ def in_global(load: Load, frames: list[Frame]) -> Load | str:
     if frame is None:
         return f"좌표계 「{load.cs}」 가 없습니다."
     return replace(load, direction=_rotated(load.direction, frame), cs="global")
+
+
+def moves_together(constraint: Constraint) -> bool:
+    """강체 여럿에 걸친 원격 변위를 **한 덩이로 묶어야** 하나 — 강체마다 따로 걸면(`pieces`)
+    다른 모델이 되는가. 원격점은 하나라 자유로운 성분도 함께 움직여야 하고, 회전은 그 점 하나를
+    축으로 한다. 여섯 성분이 다 정해졌고 회전이 0 이거나 축이 좌표계 원점(강체마다 같은
+    점)이면 따로 걸어도 같다."""
+    if constraint.kind != "remote_displacement":
+        return False
+    if any(one is None for one in (*constraint.components, *constraint.rotations)):
+        return True
+    return constraint.location != "cs_origin" and any(constraint.rotations)

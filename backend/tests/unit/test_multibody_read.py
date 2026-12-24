@@ -475,19 +475,17 @@ def test_솔버가_받지_않는_종류는_까닭과_함께_막는다(monkeypatc
         assert multibody.beyond(_read(folder, case=case), "ansys") == [], folder
 
 
-def test_Mechanical_대조는_움직이는_파트가_바닥인_조인트와_부싱을_막는다() -> None:
-    """Mechanical 은 바닥을 Reference 쪽에만 둔다 — 두 끝을 바꿔 짓는 것(반력의 부호 · 틀)은
-    아직 실측하지 않아 작업을 만들기 전에 까닭과 함께 막는다(`GROUND_BASE_ONLY`). Exudyn 은
-    그대로 받는다. 스프링-댐퍼는 두 끝이 대칭이라 막지 않는다(짓기가 바꾼다)."""
+def test_Mechanical_대조는_움직이는_파트가_바닥인_부싱만_막는다() -> None:
+    """조인트는 두 끝을 바꿔 짓는다(v0.48.0 — `ansys_map.patch`). 부싱은 도는 base 가 받는
+    토크가 두 솔버에서 갈려 작업을 만들기 전에 까닭과 함께 막는다(`GROUND_BASE_ONLY`). Exudyn
+    은 그대로 받는다. 스프링-댐퍼는 두 끝이 대칭이라 막지 않는다(짓기가 바꾼다)."""
     tail = (
         "은(는) Mechanical 대조가 아직 받지 않습니다. 바닥을 기준 파트로 적거나 솔버"
         " \u2018exudyn\u2019 으로 푸십시오."
     )
     swapped = _changed(_joint(base="막대", action="ground"))
     assert _whys(swapped) == []
-    assert [(one.kind, one.what, one.why) for one in multibody.beyond(swapped, "ansys")] == [
-        ("joint", "조인트 「피벗」", f"움직이는 파트가 바닥(ground)인 회전 조인트{tail}")
-    ]
+    assert multibody.beyond(swapped, "ansys") == []
     assert multibody.beyond(swapped, "exudyn") == []
 
     def bushing_to_ground(payload: dict[str, Any]) -> None:

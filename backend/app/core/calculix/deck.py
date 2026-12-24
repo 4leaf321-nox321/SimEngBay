@@ -418,10 +418,10 @@ def _seat_rigid(
     회전이 0 으로 막혔으면 기준점이 어디든 답이 같아 무게중심 그대로 둔다. 회전이 있거나
     자유면 이동 성분은 원격점의 것이다 — 무게중심에 두면 엉뚱한 축으로 돈다.
 
-    강체 파트 여럿에 걸친 원격 변위가 회전을 주거나 원격점을 좌표계 원점에 세우면, 그 파트들은
-    원격점 하나를 축으로 함께 돈다 — 합친 강체 하나가 그 움직임이고 큰 회전에서도 맞다.
-    회전이 0 · 자유뿐이고 원격점이 그룹 중심이면 전처럼 파트마다 따로 묶는다(Ansys 경로도
-    파트마다 나눈다).
+    강체 파트 여럿에 걸친 원격 변위가 회전을 주거나 **자유로운 성분이 있으면** 그 파트들은
+    원격점 하나를 따라 함께 움직인다(`conditions.moves_together`, Ansys 경로와 같다) — 합친
+    강체 하나가 그 움직임이고 큰 회전에서도 맞다. 여섯 성분이 다 정해졌고 회전이 0 이면
+    파트마다 따로 묶어도 답이 같다.
     """
     made = list(rigid)
     if not made:
@@ -430,10 +430,7 @@ def _seat_rigid(
         owners = _owners(held_nodes.get(rule.region) or set(), made)
         if rule.kind != "remote_displacement" or len(owners) < 2:
             continue
-        turns = rule.rotations[:3]
-        if any(one not in (None, 0) for one in turns) or (
-            rule.location == "cs_origin" and any(one is None for one in turns)
-        ):
+        if condition_model.moves_together(rule) or any(rule.rotations[:3]):
             joined = owners[0]
             for other in owners[1:]:
                 joined = join_rigid(joined, other)

@@ -35,6 +35,8 @@ M-4a 부터 **솔버마다 받는 묶음이 따로다**(`multibody.read.SOLVERS`
 전부와 처음 속도, Mechanical 대조는 M-4b 에 조인트 다섯 · 회전 구동 셋 · 바디 외력 · 외부
 토크(사용자 결정 U2), M-4c 에 미끄럼 구동 · 스프링-댐퍼 · 부싱 · 처음 속도까지 넓혀 지금은
 둘이 같다. 솔버가 받지 않는 종류는 작업을 만들기 전에 까닭과 함께 막는다(`read.beyond`).
+움직이는 쪽이 바닥인 부싱을 Mechanical 대조가 막는 것(`read.GROUND_BASE_ONLY`)은 종류가 아니라
+값이라 표에 싣지 않는다.
 """
 
 from __future__ import annotations

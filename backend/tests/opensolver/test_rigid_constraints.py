@@ -400,6 +400,52 @@ def test_강체_여럿은_원격점_하나를_축으로_함께_돈다(
     assert (result["max_von_mises"] or 0.0) < 0.05
 
 
+def test_강체_여럿은_자유로운_성분도_원격점_하나를_따라_간다(
+    ready: None, tmp_path: Path
+) -> None:
+    """떨어진 두 강체를 z 만 자유로운 원격 변위 하나로 묶고 막대가 없는 쪽을 100 N 으로 민다 —
+    힘이 원격점을 지나 막대로 간다: δ = FL/EA = 0.03 mm. 파트마다 따로 묶으면 민 강체는 잡아
+    주는 것이 없다."""
+    _stack(
+        tmp_path,
+        {"막대": (0, 60), "가까이": (60, 70), "멀리": (100, 110)},
+        rigid=("가까이", "멀리"),
+        groups={"둘": ("가까이 위", "멀리 아래")},
+        contacts=[
+            {"name": "붙임", "type": "bonded", "source": "막대 위", "target": "가까이 아래"}
+        ],
+        constraints=[
+            FIXED,
+            _held(
+                "함께",
+                "둘",
+                "remote_displacement",
+                behavior="rigid",
+                x=0,
+                y=0,
+                rx=0,
+                ry=0,
+                rz=0,
+            ),
+        ],
+        loads=[
+            {
+                "name": "밀기",
+                "type": "force",
+                "on": "멀리 위",
+                "magnitude": 100,
+                "unit": "N",
+                "direction": [0, 0, -1],
+            }
+        ],
+    )
+    _, result = _solve(tmp_path)
+    want = -100 * 60 / (E * AREA)
+    for height in (60, 110):
+        assert _face(tmp_path, height)[2] == pytest.approx(want, rel=0.01)
+    assert result["reactions"]["막대 아래"] == pytest.approx([0, 0, 100], abs=0.1)
+
+
 # --- 강체 면의 하중 ---------------------------------------------------------------
 
 

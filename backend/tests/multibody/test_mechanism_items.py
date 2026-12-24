@@ -790,3 +790,97 @@ def test_미끄럼_구동을_조인트_객체에_넣으면_팔_토크가_빠진�
     1.1 — 31 %)."""
     arrays, _ = exudyn_adapter.solve(_rotating_rail(), undo=frozenset({"split_slide"}))
     assert _arm_torque_error(arrays) > 10.0
+
+
+# --- action 이 바닥인 조인트 --------------------------------------------------------------
+#
+# 픽스처의 조인트는 모두 base 가 바닥이다. 두 끝을 바꾸고 구동 값의 부호를 뒤집으면 **같은
+# 운동**이라, 반력을 손으로 되돌리면 같은 손셈(`measure_*`)이 판정이 된다.
+
+
+def swapped(view: dict[str, Any]) -> None:
+    """바닥에 건 조인트의 두 끝을 바꾼다(점 파일의 보기) — action 의 base 에 대한 운동이
+    거꾸로라 그 조인트의 구동 값도 뒤집는다."""
+    conditions = view["conditions"]
+    turned = set()
+    for row in conditions["joints"]:
+        if row["base"] == "ground":
+            row["base"], row["action"] = row["action"], "ground"
+            turned.add(row["name"])
+    assert turned
+    for row in conditions["drivers"]:
+        if row["joint"] in turned:
+            row["value"] = -row["value"]
+
+
+def turned_back(deck: dict[str, Any], arrays: dict[str, Any], meta: dict[str, Any]) -> Run:
+    """action 이 바닥인 풀이 → base 가 바닥인 같은 기구의 풀이 꼴(손셈이 읽는 꼴).
+
+    계약(CompCore ADR 0014 의 12)의 반력은 조인트가 action 에 거는 힘 F 의 base 틀 성분, 모멘트
+    M 은 action 쪽 점 둘레다. 바닥(점 p_g)이 받는 (F, M) 의 반작용이 파트가 받는 것이고, 그것을
+    파트 쪽 점 p_b 둘레로 옮긴다: F' = -F, M' = -M + (p_b - p_g) x F(전역 → 바닥 틀)."""
+    back = json.loads(json.dumps(deck))
+    out = dict(arrays)
+    for index, joint in enumerate(deck["joints"]):
+        if joint["action"] != "ground":
+            continue
+        back["joints"][index].update(base="ground", action=joint["base"])
+        number = next(
+            k for k, one in enumerate(deck["bodies"]) if one["name"] == joint["base"]
+        )
+        frame = np.asarray(joint["axes"], dtype=float).T
+        origin = np.asarray(joint["origin"], dtype=float)
+        turn = np.asarray(arrays[f"body.{number}.rotation"], dtype=float).reshape(-1, 3, 3)
+        place = np.asarray(arrays[f"body.{number}.position"], dtype=float) + turn @ (
+            origin - np.asarray(deck["bodies"][number]["center"], dtype=float)
+        )
+        force = np.einsum("nij,nj->ni", turn @ frame, arrays[f"joint.{index}.force"])
+        moment = np.einsum("nij,nj->ni", turn @ frame, arrays[f"joint.{index}.moment"])
+        out[f"joint.{index}.force"] = -force @ frame
+        out[f"joint.{index}.moment"] = (np.cross(place - origin, force) - moment) @ frame
+        for driver in deck_io.drivers_of(deck, joint):
+            at = deck_io.driver_index(deck, driver["name"])
+            back["drivers"][at]["value"] = -driver["value"]
+            out[f"driver.{at}.effort"] = -arrays[f"driver.{at}.effort"]
+    return Run(back, out, meta, mechanism_extract.build_result(back, out, meta))
+
+
+#: (픽스처, 케이스, 판정) — 조인트 다섯 · 회전 구동 셋 · 미끄럼 구동 셋 · 한 원통에 둘.
+SWAPPED: list[tuple[str, str | None, Callable[[Run], dict[str, float]]]] = [
+    ("동역학_고정외팔", None, measure_fixed),
+    ("동역학_구면진자", None, measure_spherical),
+    ("동역학_회전각진자", None, measure_angle),
+    ("동역학_원통구동둘", "구동 둘", measure_two_drivers),
+    ("동역학_원통구동둘", "돌리며 떨어뜨리기", measure_drop),
+    ("동역학_연직피스톤", "가속도", lambda run: measure_piston(run, "가속도")),
+    ("동역학_연직피스톤", "속도", lambda run: measure_piston(run, "속도")),
+    ("동역학_연직피스톤", "변위", lambda run: measure_piston(run, "변위")),
+]
+#: 골라 돌리기(`-k`) 쉽게 — 한글 이름은 pytest 가 이스케이프로 바꾼다.
+SWAPPED_IDS = (
+    "fixed",
+    "spherical",
+    "angle",
+    "two-drivers",
+    "drop",
+    "slide-acceleration",
+    "slide-velocity",
+    "slide-displacement",
+)
+
+
+@pytest.mark.parametrize(("folder", "case", "measure"), SWAPPED, ids=SWAPPED_IDS)
+def test_두_끝을_바꿔_action_을_바닥에_두어도_같은_손셈이다(
+    folder: str, case: str | None, measure: Callable[[Run], dict[str, float]]
+) -> None:
+    view = _view(folder, case)
+    swapped(view)
+    made = read(view)
+    assert not made.refused, made.refused
+    deck = deck_io.build(made, export_units=units.declared_in(view).key)
+    assert {one["action"] for one in deck["joints"]} == {"ground"}
+    arrays, meta = exudyn_adapter.solve(deck)
+    found = measure(turned_back(deck, arrays, meta))
+    checked = {key: value for key, value in found.items() if "(mm)" not in key}
+    assert max(checked.values()) < LIMIT, found
+    assert mechanism_checks.power_balance(deck, arrays) in (None, pytest.approx(0, abs=LIMIT))

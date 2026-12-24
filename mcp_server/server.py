@@ -704,7 +704,7 @@ async def capabilities(ctx: Context, solver: str | None = None) -> Any:
     구속 · 접촉은 비어 있다(기구가 대신한다). exudyn 과 Mechanical 대조(ansys) 모두
     계약 전부를 받는다(조인트 다섯 · 구동 여섯 · 스프링-댐퍼 · 부싱 · 바디 외력 · 외부
     토크 · 처음 속도). 고른 솔버가 받지 않는 종류를 쓴 케이스는 작업을 만들기 전에 막는다
-    (Mechanical 대조는 움직이는 파트가 바닥인 조인트 · 부싱도 막는다). 최종 판정은 작업을
+    (Mechanical 대조는 움직이는 파트가 바닥인 부싱도 막는다). 최종 판정은 작업을
     만들 때다(`folder_preview`)."""
     return await _get(
         ctx, "/api/simulations/capabilities", {"solver": solver} if solver else None

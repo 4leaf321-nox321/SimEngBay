@@ -168,7 +168,7 @@ def solved(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Solved]:
     return get
 
 
-def _run(done: Solved) -> items.Run:
+def _run(done: Solved | items.Run) -> items.Run:
     """Mechanical 풀이 → 손셈 판정(`test_mechanism_items` 의 `measure_*`)이 읽는 꼴. **0 s 줄은
     뺀다** — MAPDL 은 0 s 를 풀지 않아 반력 · 구동 토크 · 가속도가 null 이다(자리 · 속도는
     처음 상태라 빼도 판정이 같다)."""
@@ -960,3 +960,177 @@ def test_파트끼리_이은_조인트를_Mechanical_로_풀면_도는_팔의_�
     assert float(np.max(np.abs(moment))) < items.LIMIT / 100 * pull * arm, moment
     assert checks["power_balance_pct"] < items.LIMIT
     _assert_close_to_exudyn(done)
+
+
+# --- action 이 바닥인 조인트 ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("folder", "case", "measure"), items.SWAPPED, ids=items.SWAPPED_IDS)
+def test_action_이_바닥인_조인트를_Mechanical_로_풀면_손셈과_1퍼센트_안이다(
+    solved: Callable[..., Solved],
+    folder: str,
+    case: str | None,
+    measure: Callable[[items.Run], dict[str, float]],
+) -> None:
+    """Mechanical 은 바닥을 Reference 쪽으로만 짓는다 — 바닥 → 파트로 짓고 입력 파일의 요소
+    줄에서 두 절점을 바꾼다(`en,4,,5` → `en,4,5,`). 그러면 MPC184 의 I 절점(반력의 틀)이 base
+    파트라 반력 · 구동의 뜻이 계약 그대로다. 판정은 픽스처의 손셈이다(`items.turned_back`)."""
+    done = solved(folder, case=case, change=items.swapped, tag="-swapped")
+    _common(done)
+    assert {one["action"] for one in done.deck["joints"]} == {"ground"}
+    found = measure(_run(items.turned_back(done.deck, done.arrays, done.meta)))
+    checked = {key: value for key, value in found.items() if "(mm)" not in key}
+    assert max(checked.values()) < items.LIMIT, found
+    power = done.result["checks"]["power_balance_pct"]
+    assert power is None or power < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_중복_구속이_있는_기구도_action_을_바닥에_둘_수_있다(
+    solved: Callable[..., Solved],
+) -> None:
+    """크랭크의 바닥 조인트 둘(회전 · 미끄럼)을 바꾼다 — 피스톤 자리 · 모터 토크의 되풀이는
+    그대로이고 구동 토크의 부호만 뒤집힌다."""
+    done = solved("동역학_슬라이더크랭크", change=items.swapped, tag="-swapped")
+    _common(done)
+    piston = _place(done.history("body_motion"))[:, 0]
+    hand = _piston(CRANK_RADIUS[1], _crank_angle(done.time))
+    assert float(np.max(np.abs(piston - hand) / hand) * 100) < 0.1
+    assert done.result["checks"]["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+# --- 파트끼리 이은 미끄럼 --------------------------------------------------------------------
+
+
+def _railed(axes: dict[str, list[float]], extra: Callable[[dict[str, Any]], None]) -> Any:
+    """부싱 픽스처의 부싱을 미끄럼 조인트(base 팔 → action 추)로 바꾼다 — 틀은 `axes`."""
+
+    def change(view: dict[str, Any]) -> None:
+        conditions = view["conditions"]
+        (element,) = conditions["force_elements"]
+        conditions["force_elements"] = []
+        frame = next(one for one in view["coordinate_systems"] if one["name"] == element["cs"])
+        view["coordinate_systems"].append({**frame, "name": "레일", **axes})
+        conditions["joints"].append(
+            {
+                "name": "잇기",
+                "type": "translational",
+                "base": element["base"],
+                "action": element["action"],
+                "cs": "레일",
+            }
+        )
+        conditions["histories"].append(
+            {"type": "joint_reaction", "joint": "잇기", "driver": "", "body": "", "at": ""}
+        )
+        conditions["analysis"].update(end_time=1.0, output_count=200)
+        extra(conditions)
+
+    return change
+
+
+#: 팔이 뻗은 방향(반지름 바깥) — 픽스처의 30°.
+OUT = [0.866025, 0.5, 0.0]
+AROUND = [-0.5, 0.866025, 0.0]
+
+
+def _bob(done: Solved) -> tuple[float, float, np.ndarray]:
+    """(추의 질량 kg, 처음 반지름 m, 정속 구간)."""
+    bob = next(one for one in done.deck["bodies"] if one["name"] == "추")
+    time = np.asarray(done.arrays["time"], dtype=float)
+    return float(bob["mass"]), float(np.hypot(*bob["center"][:2])), time >= 0.6
+
+
+def test_파트끼리_이은_미끄럼을_Mechanical_로_풀면_도는_팔_위에서_미끄러져_떨어진다(
+    solved: Callable[..., Solved],
+) -> None:
+    """미끄럼 축을 회전축(Z)과 나란히 두고 중력을 -Z 로 건다 — 추는 팔을 따라 8 rad/s 로 돌며
+    g t²/2 만큼 떨어진다. 조인트는 원심력(x' = -m ω² R)만 지고 축 힘 · 모멘트는 0 이다(모멘트는
+    추 쪽 조인트 점 = 추의 무게중심 둘레라 미끄러진 거리와 상관없다)."""
+
+    def fall(conditions: dict[str, Any]) -> None:
+        conditions["loads"].append(
+            {
+                "name": "중력",
+                "type": "standard_earth_gravity",
+                "on": "",
+                "cs": "global",
+                "magnitude": None,
+                "unit": "",
+                "direction": [0, 0, -1],
+            }
+        )
+
+    change = _railed({"x": OUT, "y": AROUND, "z": [0.0, 0.0, 1.0]}, fall)
+    done = solved("동역학_부싱", change=change, tag="-rail-free")
+    _common(done)
+    checks = done.result["checks"]
+    assert (checks["dof"], checks["redundant"], checks["released"]) == (1, 0, [])
+    mass, arm, steady = _bob(done)
+    time = np.asarray(done.arrays["time"], dtype=float)
+    pull = mass * 64.0 * arm
+    force = np.asarray(done.arrays["joint.1.force"], dtype=float)[steady]
+    moment = np.asarray(done.arrays["joint.1.moment"], dtype=float)[steady]
+    assert items._error(force, [-pull, 0.0, 0.0], pull) < items.LIMIT, force
+    assert float(np.max(np.abs(moment))) < items.LIMIT / 100 * pull * arm, moment
+    drop = np.asarray(done.arrays["body.1.position"], dtype=float)[:, 2]
+    fallen = 9.80665 * time**2 / 2
+    assert items._error(drop - drop[0], -fallen, float(fallen[-1])) < items.LIMIT
+    assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_도는_팔_위의_미끄럼_구동을_Mechanical_로_풀면_코리올리_힘과_팔_토크가_손셈이다(
+    solved: Callable[..., Solved],
+) -> None:
+    """미끄럼 축을 반지름 바깥으로 두고 추를 50 mm/s 로 민다(0.5 s 경사, 팔은 8 rad/s). 경사
+    뒤 r = R + v (t - 0.25): 구동 힘 = -m r ω², 접선 반력 y' = 2 m v ω, 팔 토크 = 2 m r v ω +
+    HHT-α 가 정속 회전에 남기는 α_f Δt ω³ Σ m r²(`_hht_drag`)."""
+
+    def push(conditions: dict[str, Any]) -> None:
+        conditions["drivers"].append(
+            {
+                "name": "밀기",
+                "joint": "잇기",
+                "kind": "velocity",
+                "value": 50.0,
+                "unit": "mm/s",
+                "time_table": [[0, 0], [0.5, 1]],
+            }
+        )
+        conditions["histories"].append(
+            {"type": "driver_effort", "joint": "", "driver": "밀기", "body": "", "at": ""}
+        )
+
+    change = _railed({"x": [0.0, 0.0, -1.0], "y": AROUND, "z": OUT}, push)
+    done = solved("동역학_부싱", change=change, tag="-rail-driven")
+    _common(done)
+    checks = done.result["checks"]
+    assert (checks["dof"], checks["redundant"], checks["released"]) == (0, 0, [])
+    found = measure_rail(done)
+    assert max(found.values()) < items.LIMIT, found
+    assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def measure_rail(done: Solved) -> dict[str, float]:
+    mass, arm, steady = _bob(done)
+    time = np.asarray(done.arrays["time"], dtype=float)[steady]
+    radius = arm + 0.05 * (time - 0.25)
+    pull = mass * 64.0 * radius
+    side = 2 * mass * 0.05 * 8.0
+    bar = next(one for one in done.deck["bodies"] if one["name"] == "팔")
+    inertia = mass * radius**2 + float(bar["mass"]) * float(np.hypot(*bar["center"][:2])) ** 2
+    drag = ansys_map.integration().alpha_f * float(done.deck["time"]["step"]) * 512.0 * inertia
+    torque = side * radius + drag
+    force = np.asarray(done.arrays["joint.1.force"], dtype=float)[steady]
+    moment = np.asarray(done.arrays["joint.1.moment"], dtype=float)[steady]
+    effort = [np.asarray(done.arrays[f"driver.{k}.effort"], float)[steady] for k in (0, 1)]
+    return {
+        "미는 힘": items._error(effort[1], -pull, float(pull[-1])),
+        "접선 반력": items._error(force[:, 1], side, side),
+        "나머지 반력(원심력에 견줌)": items._error(force[:, [0, 2]], 0.0, float(pull[-1])),
+        "모멘트": items._error(moment, 0.0, float(pull[-1]) * arm),
+        "팔 토크": items._error(effort[0], torque, float(torque[-1])),
+    }

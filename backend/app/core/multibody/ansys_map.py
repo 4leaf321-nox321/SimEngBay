@@ -50,6 +50,12 @@ MAPDL 이 남긴 시간 이력(POST26 CSV)을 Exudyn 과 **같은 꼴의 이력*
   자세의 평형 행렬(`checks.equilibrium`)에서 빼도 계수가 그대로인 성분을 골라 General 조인트로
   푼다(`releases`). 빼도 되는 성분은 곧 하나로 정해지지 않는 성분이라, 결과는 Exudyn 처럼 그
   성분을 `undetermined` 로 적는다.
+- **action 이 바닥인 조인트는 입력 파일에서 두 끝을 바꾼다**(v0.48.0, 2026-12-25) —
+  Mechanical 은 바닥을 Reference(I 절점)로만 짓고 `en,4,,5` 로 쓴다. base 파트를 Mobile 로
+  지은 뒤 그 줄을 `en,4,5,` 로 바꾸면 I 가 파트, J 가 바닥이다(MAPDL 이 받는다). 두 절점의
+  좌표계가 같은 것이라(`secjoint,,13,13`) 반력의 틀 · 모멘트의 점 · 구동의 부호가 계약
+  그대로다 — 뒤집을 것이 없다. 조인트 다섯 · 구동 여섯이 손셈과 0.16 % 안이다. 부싱은 받지
+  않는다(`read.GROUND_BASE_ONLY`).
 - **0 s 는 풀이에 없다**(`OUTRES,…,-N` 은 첫 걸음 뒤 N 점) — 자리 · 회전은 처음 자리, 속도는
   넣은 처음 속도(없으면 0)로 채우고, 반력 · 구동 힘 · 가속도 · 스프링 · 부싱의 힘은 모른다
   (NaN → `result.json` 의 null). MAPDL 은 **처음 가속도를 0 으로 두고 출발한다** — 처음부터
@@ -455,6 +461,9 @@ class JointPlan:
     """General 이 묶는 MAPDL 자유도(1 UX … 6 ROTZ) — 입력 파일의 `secjoint,rdof` 와 견준다."""
     driven: bool
     csv: str
+    flipped: bool = False
+    """action 이 바닥 — Mechanical 은 바닥을 Reference 쪽으로만 지으므로 base 파트를 Mobile 로
+    지은 뒤 입력 파일의 요소 줄에서 두 절점을 바꾼다(`patch`)."""
 
 
 @dataclass(frozen=True)
@@ -651,6 +660,7 @@ def plan(deck: dict[str, Any]) -> Plan:
                 held_dofs=tuple(k + 1 for k in range(6) if k not in free),
                 driven=bool(joint.get("drivers")),
                 csv=f"seb_j{index + 1}",
+                flipped=deck_io.is_ground(joint["action"]),
             )
         )
     end = float(deck["time"]["end"])
@@ -917,6 +927,10 @@ class JointBlock:
     """`TB,JOIN,…,STIFF` 의 TBDATA 스물하나(6 x 6 대칭의 아래 세모, 열 차례) — 부싱."""
     damping: tuple[float, ...] | None = None
     """`TB,JOIN,…,DAMP` 의 스물하나."""
+    line: int = -1
+    """요소 줄(`en,<요소>,<I>,<J>`)의 자리."""
+    nodes: tuple[int | None, int | None] = (None, None)
+    """(I = base 쪽, J = action 쪽) 절점 — 바닥 쪽은 비어 있다(`en,4,,5`, 실측)."""
 
 
 @dataclass
@@ -1139,6 +1153,8 @@ def _read_joint(
     type_id: int | None = None
     rdof: tuple[int, ...] | None = None
     element: int | None = None
+    line = -1
+    nodes: tuple[int | None, int | None] = (None, None)
     tables: dict[str, dict[int, float]] = {}
     table: dict[int, float] | None = None
     at = index + 1
@@ -1168,6 +1184,9 @@ def _read_joint(
         found = _ELEMENT.match(text)
         if found and element is None:
             element = int(found.group(1))
+            line = at
+            ends = [int(one) if one.strip() else None for one in code.split(",")[2:4]]
+            nodes = (ends[0] if ends else None, ends[1] if len(ends) > 1 else None)
         found = _JOINT_TAG.match(text)
         if found:
             tags[found.group(1).lower()] = int(float(found.group(2)))
@@ -1181,6 +1200,8 @@ def _read_joint(
             keyopt4=keyopt4,
             stiffness=_triangle(tables.get("stiff")),
             damping=_triangle(tables.get("damp")),
+            line=line,
+            nodes=nodes,
         )
     return at
 
@@ -1322,6 +1343,7 @@ def check_input(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> None:
     problems += _check_loads(found, drawn)
     problems += _check_springs(found, drawn)
     problems += _check_bushings(found, drawn)
+    problems += _check_flipped(found, drawn)
     problems += _check_initial(found, drawn)
     plan_time = deck["time"]
     codes = [_code(line) for line in found.lines]
@@ -1510,6 +1532,27 @@ def _check_bushings(found: InputDeck, drawn: Plan) -> list[str]:
     return problems
 
 
+def _flipped(drawn: Plan) -> list[JointPlan]:
+    """action 이 바닥인 조인트 — 입력 파일에서 두 끝을 바꿀 것."""
+    return [one for one in drawn.joints if one.flipped]
+
+
+def _check_flipped(found: InputDeck, drawn: Plan) -> list[str]:
+    """두 끝을 바꿀 요소는 Mechanical 이 **바닥(빈 칸) → 파트** 로 썼어야 한다
+    (`en,<요소>,,<절점>`). 꼴이 다르면 바꾼 뒤의 base · action 을 알 수 없다."""
+    problems: list[str] = []
+    for one in _flipped(drawn):
+        block = found.joints.get(one.tag)
+        if block is None:
+            continue  # 요소가 없는 것은 앞에서 적었다
+        if block.line < 0 or block.nodes[0] is not None or block.nodes[1] is None:
+            problems.append(
+                f"「{one.name}」 의 요소가 바닥에서 파트로 잇는 꼴이 아닙니다"
+                f"(절점 {block.nodes})"
+            )
+    return problems
+
+
 def _check_initial(found: InputDeck, drawn: Plan) -> list[str]:
     """처음 속도(`ic`) — 있으면 우리가 넣는 줄(`initial_conditions`)과 하나하나 같아야 한다.
     Mechanical 이 쓴 입력 파일에는 없다(고치기가 넣는다) — 그래서 다 없거나 다 같아야 한다."""
@@ -1592,6 +1635,11 @@ def patch(found: InputDeck, drawn: Plan, deck: dict[str, Any]) -> bytes:
             + "".join(_float_field(one, node.float_width) for one in body.center_mm)
             + tail,
         )
+    for one in _flipped(drawn):
+        joint = found.joints[one.tag]
+        # I 절점(base)에 파트, J 절점(action)은 비워 바닥 — 두 절점의 좌표계는 같은 것이라
+        # (`secjoint,,13,13`) 줄 하나만 바꾸면 base 가 파트인 조인트다.
+        put(joint.line, f"en,{joint.element},{joint.nodes[1]},      ! joint to ground (J)")
     step = float(deck["time"]["step"])
     for at, line in enumerate(lines):
         code = _code(line)

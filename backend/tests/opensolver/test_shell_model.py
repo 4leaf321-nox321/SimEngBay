@@ -229,3 +229,196 @@ def test_두_솔버가_시트_모델을_같게_푼다(
     for solver, result in found.items():
         assert result["max_displacement"] == pytest.approx(tip, rel=0.05), solver
         assert result["reactions"][held] == pytest.approx([0.0, 0.0, force], abs=1e-3), solver
+
+
+# --- 쉘의 모서리(두께 쪽 면) -------------------------------------------------------
+
+#: 시트 외팔보(100 x 20 x t1.2, E 205 GPa)의 단면 2차 모멘트 b t³ / 12 = 2.88 mm⁴.
+STIFFNESS = 205_000 * 20 * 1.2**3 / 12
+ROOT_FIXED = {"name": "뿌리 고정", "type": "fixed_support", "on": "뿌리"}
+TIP_FORCE = {
+    "name": "끝 힘",
+    "type": "force",
+    "on": "끝",
+    "magnitude": 1.0,
+    "unit": "N",
+    "direction": [0, 0, -1],
+}
+TIP_PULL = {"name": "끝 당김", "type": "displacement", "on": "끝", "z": -0.5}
+
+
+def _edge_model(
+    work: Path,
+    constraints: list[dict[str, Any]],
+    loads: list[dict[str, Any]],
+    hints: list[dict[str, Any]] | None = None,
+) -> None:
+    """시트 외팔보의 조건을 모서리로 옮긴다 — x = 0 「뿌리」, x = 100 「끝」, y = 0 의 「옆」
+    은 물림 띠의 경계에서 두 모서리로 갈렸다."""
+
+    def edge(x: float, y: float, length: float) -> dict[str, Any]:
+        row = {"midpoint": [x, y, 0.0], "length": length}
+        return {**row, "mid": [{"edge": row}]}
+
+    _place(CANTILEVER, work)
+    path = work / "topology.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["regions"].update(
+        {
+            "뿌리": [edge(0, 10, 20)],
+            "끝": [edge(100, 10, 20)],
+            "옆": [edge(5, 0, 10), edge(55, 0, 90)],
+        }
+    )
+    payload["conditions"].update(
+        constraints=constraints, loads=loads, mesh_hints=list(hints or [])
+    )
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _model(work: Path, element: float) -> dict[str, Any]:
+    """모델링까지만 — 메시를 보려고."""
+    done = run_stage(
+        "modeling",
+        parse_spec({**_spec(), "mesh": {"element_size_mm": element}}),
+        work,
+        input_name="input.step",
+        version=252,
+        ansys_root=None,
+        solver_processes=2,
+        timeout_seconds=300,
+        visual_modes=6,
+    )
+    return done.summary
+
+
+def _check_edges(held: dict[str, Any], pulled: dict[str, Any]) -> None:
+    """손셈 — 끝 힘 1 N 의 처짐 PL³/3EI = 0.5646 mm, 끝을 0.5 mm 당긴 반력 3EIδ/L³ = 0.886 N.
+    판이라 뿌리가 폭 방향으로 못 휘어 손셈보다 2 % 단단하다(푸아송비를 0 으로 두면 0.56459 mm
+    — 손셈과 다섯 자리가 같다)."""
+    assert held["max_displacement"] == pytest.approx(1e6 / (3 * STIFFNESS), rel=0.03)
+    assert held["reactions"]["뿌리"] == pytest.approx([0, 0, 1.0], abs=1e-3)
+    force = 3 * STIFFNESS * 0.5 / 1e6
+    assert pulled["reactions"]["끝"] == pytest.approx([0, 0, -force], rel=0.03, abs=1e-3)
+    assert pulled["reactions"]["뿌리"] == pytest.approx([0, 0, force], rel=0.03, abs=1e-3)
+
+
+def test_쉘_모서리의_고정과_힘과_변위가_손셈에_맞는다(ready: None, tmp_path: Path) -> None:
+    """실측(2026-12-25, 요소 2 mm): 0.55348 mm · 반력 1.0 N, 당김 반력 0.9036 N. 고정 지지가
+    회전을 안 묶으면 같은 덱이 1.3e8 mm 로 **오류 없이** 끝난다."""
+    _edge_model(tmp_path / "held", [ROOT_FIXED], [TIP_FORCE])
+    _edge_model(tmp_path / "pulled", [ROOT_FIXED, TIP_PULL], [])
+    held, _ = _solve(tmp_path / "held", _spec())
+    pulled, _ = _solve(tmp_path / "pulled", _spec())
+    _check_edges(held, pulled)
+
+
+def test_모서리와_쉘_면의_메시_힌트가_걸리고_못_건_것은_넘김으로_나온다(
+    ready: None, tmp_path: Path
+) -> None:
+    """쉘 파트의 면 힌트는 원래 겉면의 지문으로 찾아 두께의 절반만큼 비켜났다 — 전역 크기로
+    풀고 로그에만 남았다. 이제 중간면에서 찾는다."""
+
+    hints = [{"on": "옆", "element_size": 0.7}, {"on": "사라진 곳", "element_size": 0.7}]
+    _edge_model(tmp_path / "edge", [ROOT_FIXED], [TIP_FORCE], hints)
+    path = tmp_path / "edge" / "topology.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    lost = {"midpoint": [50, 10, 30], "length": 20}
+    payload["regions"]["사라진 곳"] = [{**lost, "mid": [{"edge": lost}]}]
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    summary = _model(tmp_path / "edge", 2)
+    mesh = read_mesh(tmp_path / "edge" / "model.msh", require_solid=False)
+    pitch = {
+        tuple(round(one, 3) for one in edge.midpoint): edge.length
+        / len(mesh.edge_rings[edge.id])
+        for edge in mesh.edges
+    }
+    assert pitch[(5, 0, 0)] < 0.71 and pitch[(55, 0, 0)] < 0.71
+    assert pitch[(55, 20, 0)] == pytest.approx(2)
+    assert "국부 메시 「사라진 곳」" in summary["conditions_skipped"]
+    assert "「옆」" not in summary["conditions_skipped"]
+
+    bracket = FIXTURES / "조건_강체지그_쉘브래킷"
+    counts = []
+    for name, more in (("plain", []), ("hinted", [{"on": "하중면", "element_size": 0.8}])):
+        _place(bracket, tmp_path / name)
+        path = tmp_path / name / "topology.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["conditions"]["mesh_hints"] += more
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        counts.append(_model(tmp_path / name, 5)["nodes"])
+    assert counts[1] > 2 * counts[0]
+
+
+def test_솔리드의_엣지_그룹에도_요소_크기가_걸린다(ready: None, tmp_path: Path) -> None:
+    """CompCore 의 엣지 줄 그대로(`{midpoint, length, radius?, body?}`). 구멍 둘레는 중점이
+    이음매에 달려 있어, 이음매에서 비켜난 자리를 줘도 찾아야 한다."""
+    for name, row, size, element in (
+        ("조건_두바디_두재료", [0, -20, 25, 40, None, "블록"], 1.0, 5),
+        ("조건_원통_SI", [20, 5, 10, 31.416, 5, None], 0.0006, 5),
+    ):
+        x, y, z, length, radius, body = row
+        fingerprint = {"midpoint": [x, y, z], "length": length, "radius": radius, "body": body}
+        work = tmp_path / name
+        work.mkdir()
+        shutil.copy(FIXTURES / name / "points" / "p0001.step", work / "input.step")
+        payload = json.loads(
+            (FIXTURES / name / "points" / "p0001.json").read_text(encoding="utf-8")
+        )
+        payload["regions"]["테두리"] = [
+            {k: v for k, v in fingerprint.items() if v is not None}
+        ]
+        payload["conditions"]["mesh_hints"] = [{"on": "테두리", "element_size": size}]
+        (work / "topology.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        summary = _model(work, element)
+        assert "테두리" not in str(summary.get("conditions_skipped"))
+        mesh = read_mesh(work / "model.msh")
+        near = [one for one in mesh.edges if one.length == pytest.approx(length, rel=0.01)]
+        # 크기는 선언된 길이 단위(SI 면 m)로 온다 — 0.0006 m = 0.6 mm.
+        wanted = size * (1000 if name.endswith("SI") else 1)
+        finest = min(one.length / len(mesh.edge_rings[one.id]) for one in near)
+        assert finest == pytest.approx(wanted, rel=0.1)
+
+
+@pytest.mark.ansys
+def test_두_솔버가_쉘_모서리의_조건을_같게_푼다(ready: None, tmp_path: Path) -> None:
+    """**교차 검증 — 쉘의 모서리.** 고정 지지가 회전까지 묶나, 힘이 길이로 고르게 나뉘나,
+    변위가 이동만 정하나, 엣지 그룹의 요소 크기가 그 모서리에 듣나를 함께 본다. 실측은 문서의
+    「쉘의 모서리」 절."""
+    import os
+
+    from app.core import executors
+    from app.core.stages import StageContext
+
+    runner = executors.resolve(
+        os.environ.get("ANSYS_TEST_EXECUTOR", "local"),
+        python=(
+            Path(os.environ["ANSYS_TEST_PYTHON"])
+            if os.environ.get("ANSYS_TEST_PYTHON")
+            else None
+        ),
+    )
+    base = Path(os.environ.get("ANSYS_TEST_WORK_DIR") or tmp_path) / tmp_path.name
+    shutil.rmtree(base, ignore_errors=True)
+    hints: list[dict[str, Any]] = [{"on": "옆", "element_size": 0.7}]
+    cases: list[tuple[str, list[dict[str, Any]], list[dict[str, Any]]]] = [
+        ("held", [ROOT_FIXED], [TIP_FORCE]),
+        ("pulled", [ROOT_FIXED, TIP_PULL], []),
+    ]
+    found: dict[str, dict[str, Any]] = {}
+    for name, constraints, loads in cases:
+        work = base / name
+        _edge_model(work, constraints, loads, hints if name == "held" else [])
+        spec = _spec(solver="ansys")
+        (work / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        summary: dict[str, Any] = {}
+        for stage in STAGES:
+            summary.update(
+                runner.run(StageContext(stage=stage, spec=spec, workdir=work)).summary
+            )
+        found[name] = json.loads((work / "result.json").read_text(encoding="utf-8"))
+        found[name]["nodes"] = summary["nodes"]
+    _check_edges(found["held"], found["pulled"])
+    assert found["held"]["nodes"] > 1.5 * found["pulled"]["nodes"]

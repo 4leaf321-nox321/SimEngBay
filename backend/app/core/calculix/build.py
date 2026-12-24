@@ -37,6 +37,7 @@ from app.core.calculix.mesh import (
     demote,
     element_faces,
     fragment_owners,
+    line_shares,
     measure,
     overlaps,
     probe_volumes,
@@ -46,7 +47,7 @@ from app.core.calculix.mesh import (
 from app.core.harmonic import harmonic_plan
 from app.core.modes import search as mode_search
 from app.core.multibody.read import NOT_CALCULIX
-from app.core.regions import match_regions
+from app.core.regions import EdgeRecord, match_regions
 from app.core.regions.match import (
     AREA_TOLERANCE_RATIO,
     PLANE_TOLERANCE_MIN,
@@ -195,7 +196,7 @@ def build(
         or "quadratic" in layout.orders.values()
         or "quadratic" in layout.shell_orders.values()
     )
-    local = _local_sizes(
+    local, edge_sizes = _local_sizes(
         step,
         workdir,
         topology,
@@ -215,6 +216,7 @@ def build(
         second_order=meshed_second,
         timeout_seconds=timeout_seconds,
         local_sizes=local,
+        edge_sizes=edge_sizes,
         fragment=fragment,
         removed=layout.removed,
         volume_sizes=layout.sizes,
@@ -962,7 +964,9 @@ def _held_nodes(
     wanted = [rule.region for rule in given.constraints]
     if not wanted or not topology:
         return {}
-    found = match_regions(topology, mesh.faces, wanted_regions=wanted)
+    found = match_regions(
+        topology, mesh.faces, wanted_regions=wanted, edges=_shell_edges(mesh)
+    )
     if found.failures:
         raise StageFailure(
             "internal",
@@ -977,7 +981,29 @@ def _held_nodes(
             members |= mesh.face_nodes.get(face, set())
         held[name] = members
         logger.info("구속 영역 %s → 면 %s · 절점 %s", name, ids, len(members))
+    for name, ids in found.edges.items():
+        held[name] = {
+            node for edge in ids for ring in mesh.edge_rings.get(edge, []) for node in ring
+        }
+        logger.info("구속 영역 %s → 모서리 %s · 절점 %s", name, ids, len(held[name]))
     return held
+
+
+def _shell_edges(mesh: Any) -> list[EdgeRecord]:
+    """쉘 면의 모서리만 — 파트 이름을 달아서. 조건은 쉘의 모서리에만 걸므로 솔리드의 것은
+    후보가 아니다(시트를 솔리드 위에 얹으면 같은 자리에 둘이 있다)."""
+    part_of = {
+        face.id: (face.body, mesh.face_nodes.get(face.id) or set())
+        for face in mesh.faces
+        if face.id in mesh.shells
+    }
+    found: list[EdgeRecord] = []
+    for edge in mesh.edges:
+        members = {node for ring in mesh.edge_rings.get(edge.id, []) for node in ring}
+        owner = next((one for one, nodes in part_of.values() if members <= nodes), None)
+        if members and owner is not None:
+            found.append(replace(edge, body=owner))
+    return found
 
 
 def _global_size(
@@ -1745,6 +1771,10 @@ def _rigid_contact_regions(
     return on_rigid
 
 
+#: 국부 메시를 못 걸었을 때의 말 — 뒤에 까닭을 단다.
+_UNHINTED = "자리를 형상에서 찾지 못해 이웃 크기로 풀었습니다"
+
+
 def _local_sizes(
     step: Path,
     workdir: Path,
@@ -1758,20 +1788,25 @@ def _local_sizes(
     fragment: bool = True,
     layout: _Layout | None = None,
     tolerance: float = 0.0,
-) -> dict[int, float]:
-    """영역별 메시 힌트 → **면 번호 → 크기(mm)**.
+) -> tuple[dict[int, float], dict[int, float]]:
+    """영역별 메시 힌트 → **면 번호 → 크기(mm)**, 그리고 **모서리(선) 번호 → 크기**.
 
     힌트는 영역 **이름**으로 오고 gmsh 는 면 **번호**로 받는다. 그 번호는 메시를 만들어 봐야
     아는 면 지문에서 나오므로, **면만 먼저 한 번 메시한다**(2차원, 빠르다). 힌트가 없으면 이
     통과를 건너뛴다 — 공짜가 아니기 때문이다.
+
+    **쉘 파트의 영역은 중간면에서 찾는다**(`shell_view`, 2026-12-25) — 전에는 원래 겉면의
+    지문으로 찾아 두께의 절반만큼 비켜난 자리를 못 집고 전역 크기로 풀었다. 못 건 힌트는
+    `layout.skipped` 에 적는다(화면의 「넘김」 — 전에는 로그에만 남았다).
     """
+    layout = layout or _Layout()
     wanted = {
         hint.region: hint.element_size * system.length_mm
         for hint in given.mesh_hints
         if hint.element_size is not None and hint.region not in ("전체", "all")
     }
     if not wanted or not topology:
-        return {}
+        return {}, {}
     try:
         rough = build_mesh(
             step,
@@ -1784,28 +1819,51 @@ def _local_sizes(
             # 뺀 파트를 같이 지우고 중간면을 같이 읽어야 면 번호가 본 통과와 같다 — 중간면은
             # 먼저 읽혀 번호 앞자리를 차지한다. 빠뜨렸더니 쉘이 있는 모델에서 솔리드 면의
             # 힌트가 중간면 면 수만큼 밀린 다른 면에 걸렸다(2026-10-16, 「받침 바닥」 5 → 7).
-            removed=layout.removed if layout else frozenset(),
-            shell_step=layout.shell_step if layout else None,
-            sheets=layout.sheets if layout else False,
+            removed=layout.removed,
+            shell_step=layout.shell_step,
+            sheets=layout.sheets,
             tolerance=tolerance,
         )
-        if layout and layout.shell_parts:
+        if layout.shell_parts:
             # 쉘 면에 그 파트 이름을 단다 — 같은 자리의 솔리드 면(시트를 얹은 받침 윗면)과
             # 가른다(`_with_face_parts`).
             rough = _with_face_parts(rough, {}, layout.shell_parts)
-        found = match_regions(topology, rough.faces, wanted_regions=list(wanted))
-    except StageFailure:
+        found = match_regions(
+            condition_model.shell_view(topology, set(given.shells)),
+            rough.faces,
+            wanted_regions=list(wanted),
+            edges=rough.edges,
+            # 맞닿은 두 바디의 모서리는 자리가 같다 — 크기는 둘 다 받아도 된다(gmsh 의 점
+            # 크기도 자리로 찾아 어차피 둘에 듣는다).
+            coincident_edges=True,
+        )
+    except StageFailure as failure:
         # **힌트를 못 걸어도 해석은 한다** — 전역 크기로 풀린다. 다만 조용히 넘기지 않는다.
         logger.warning("영역별 메시 힌트를 못 걸었습니다 — 전역 크기로 갑니다", exc_info=True)
-        return {}
+        layout.skipped += [
+            condition_model.Note(
+                f"국부 메시 「{name}」",
+                f"{_UNHINTED}: {str(failure).splitlines()[0]}",
+            )
+            for name in wanted
+        ]
+        return {}, {}
     sizes: dict[int, float] = {}
+    lines: dict[int, float] = {}
     for name, ids in found.faces.items():
         for face in ids:
             sizes[face] = wanted[name]
         logger.info("메시 힌트 %s → 면 %s · %s mm", name, ids, wanted[name])
-    for failure in found.failures:
-        logger.warning("메시 힌트 %s 를 못 걸었습니다: %s", failure.region, failure.reason)
-    return sizes
+    for name, ids in found.edges.items():
+        for edge in ids:
+            lines[edge] = min(wanted[name], lines.get(edge, wanted[name]))
+        logger.info("메시 힌트 %s → 모서리 %s · %s mm", name, ids, wanted[name])
+    for one in found.failures:
+        logger.warning("메시 힌트 %s 를 못 걸었습니다: %s", one.region, one.reason)
+        layout.skipped.append(
+            condition_model.Note(f"국부 메시 「{one.region}」", f"{_UNHINTED}: {one.reason}")
+        )
+    return sizes, lines
 
 
 def _contact_faces(
@@ -2086,7 +2144,9 @@ def _load_places(
     ]
     if not wanted or not topology:
         return {}, {}, {}
-    found = match_regions(topology, mesh.faces, wanted_regions=wanted)
+    found = match_regions(
+        topology, mesh.faces, wanted_regions=wanted, edges=_shell_edges(mesh)
+    )
     if found.failures:
         raise StageFailure(
             "internal",
@@ -2130,6 +2190,11 @@ def _load_places(
         logger.info(
             "하중 영역 %s → 면 %s · 절점 %s · 요소면 %s", name, ids, len(members), len(rows)
         )
+    for name, ids in found.edges.items():
+        # 모서리의 힘은 길이로 나눈다 — 요소면은 없다(압력은 조건 읽기가 막는다).
+        areas[name] = line_shares(mesh, ids)
+        places[name] = set(areas[name])
+        logger.info("하중 영역 %s → 모서리 %s · 절점 %s", name, ids, len(places[name]))
     return places, areas, faces
 
 

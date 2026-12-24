@@ -31,12 +31,13 @@ CompCore 는 점 파일에 조건 한 벌을 실어 보낸다: 구속 7종 · �
 면 · 모서리 · 점)로 짝짓는다(`shell_view`). 파트 메시의 요소 형상 · 차수는 메시 힌트와 같이
 **바람**이다 — 솔버가 못 따르면 `skipped` 에 적는다.
 
-## 영역은 면만 안다
+## 영역은 면, 그리고 쉘의 모서리
 
 조건은 선택 그룹 이름으로 자리를 가리키고, 그 자리는 점 파일의 `regions` 에 설계점마다
-풀려 있다. 우리 매처는 **면**만 짝지으므로(`app/core/regions`), 엣지 · 점 그룹을 가리키는
-조건은 `refused` 다 — CompCore 에도 「접촉 · 압력 · 원통 지지는 면 그룹만」 으로 막아 달라고
-적어 두었다(2026-09-28).
+풀려 있다. 매처(`app/core/regions`)는 면과 모서리를 짝짓는다. **모서리는 쉘 파트의 것만, 고정
+지지 · 변위 · 힘만 받는다**(`EDGE_CONSTRAINTS` · `EDGE_LOADS`, 2026-12-25) — 판의 두께 쪽 면
+(끝면 · 옆면 · 구멍 벽)이 중간면에서는 모서리다. 솔리드의 모서리 · 점 그룹을 가리키는 조건은
+`refused` 다. 국부 메시는 솔리드의 모서리에도 건다.
 """
 
 from __future__ import annotations
@@ -60,6 +61,11 @@ CONSTRAINT_KINDS = (
     "compression_only",
     "elastic_support",
 )
+
+#: **쉘 모서리에 거는 구속 · 하중** — 두 솔버로 견준 것만(2026-12-25). 고정 지지는 회전까지
+#: 묶고(Mechanical 의 Fixed Support 와 같다 — 이동만 묶으면 경첩이다), 변위는 이동만 정한다.
+EDGE_CONSTRAINTS = ("fixed_support", "displacement")
+EDGE_LOADS = ("force",)
 
 #: 접촉 종류 — Mechanical 의 Contact Type 과 같은 이름이다.
 CONTACT_KINDS = ("bonded", "no_separation", "frictional", "frictionless", "rough")
@@ -420,6 +426,8 @@ class Conditions:
     보인다."""
     body_settings: list[BodySetting] = field(default_factory=list)
     """파트별 설정 — 적힌 파트만. 쉘 파트는 여기 오지 않고 `refused` 에 있다."""
+    shell_edges: frozenset[str] = frozenset()
+    """쉘의 모서리로 풀린 영역 이름 — 덱이 고정 지지의 회전을 여기서만 묶는다."""
     analysis: Analysis = field(default_factory=Analysis)
     stages: list[Stage] = field(default_factory=list)
     """사슬(판 2)의 앞 정적 케이스들 — 차례대로. v1 으로 접히는 사슬과 판 1 은 비어 있다
@@ -590,12 +598,17 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
     # **이미 중간면으로 옮긴 판**(`shell_view`)이면 옮겼나를 다시 묻지 않는다 — 옮긴 행에는
     # `mid` 가 없어 모두 「못 옮겼다」 로 막혔다. 그 판으로 조건을 읽던 Ansys 추출이 쉘 파트의
     # 구속을 통째로 잃고 반력을 비워 냈다(2026-10-16, 시트 외팔보).
+    edged, blocked = _shell_edges(payload, set(made.shells))
+    made.shell_edges = frozenset(edged)
     flat = {} if _dict(payload).get(SHELL_VIEW) else _off_midsurface(payload, set(made.shells))
+    flat.update(blocked)
     entities = {
         str(one.get("name") or ""): str(one.get("entity") or "face")
         for one in _rows(block, "named_selections")
     }
-    odd = _not_faces(payload, entities)
+    odd = {
+        name: why for name, why in _not_faces(payload, entities).items() if name not in edged
+    }
     known = {one.name for one in made.frames}
     for row in _rows(block, "constraints"):
         _needs_frame(row, known, made)
@@ -620,6 +633,13 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
                 Note(f"구속 「{row.get('name') or '이름 없는 구속'}」", odd[place])
             )
             continue
+        if place in edged and str(row.get("type") or "") not in EDGE_CONSTRAINTS:
+            made.refused.append(
+                Note(
+                    f"구속 「{row.get('name') or '이름 없는 구속'}」", _edge_only(edged[place])
+                )
+            )
+            continue
         _constraint(row, regions, made)
     wrong = misplaced(payload)
     for row in _rows(block, "contacts"):
@@ -637,6 +657,8 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
         stuck = next((flat[one] for one in ends if one in flat), None)
         if stuck is None:
             stuck = next((odd[one] for one in ends if one in odd), None)
+        if stuck is None:
+            stuck = next((_edge_only(edged[one]) for one in ends if one in edged), None)
         if stuck is not None:
             made.refused.append(Note(f"접촉 「{row.get('name') or '이름 없는 접촉'}」", stuck))
             continue
@@ -651,9 +673,9 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
         # 판정은 있는데 조건에 그 접촉이 없다 — 두 목록이 어긋났다. 모르는 채로 풀지 않는다.
         made.refused.append(Note(f"접촉 「{name or '이름 없는 접촉'}」", why))
     for row in _rows(block, "mesh_hints"):
-        _mesh_hint(row, made, _dict(_dict(payload).get("regions")), entities)
+        _mesh_hint(row, made, _dict(_dict(payload).get("regions")), entities, flat)
     for row in _rows(block, "loads"):
-        _read_load(row, recipe, made, gone, flat, odd, entities)
+        _read_load(row, recipe, made, gone, flat, odd, edged, entities)
     for row in _rows(block, "initial"):
         _initial(row, recipe, made)
     case = block.get("case")
@@ -664,7 +686,7 @@ def read(payload: Any, *, recipe: str = "modal") -> Conditions:
         name = str(row.get("name") or "")
         part = Conditions(frames=made.frames, analysis=_analysis(_dict(row.get("analysis"))))
         for one in _rows(row, "loads"):
-            _read_load(one, "static", part, gone, flat, odd, entities)
+            _read_load(one, "static", part, gone, flat, odd, edged, entities)
         made.stages.append(Stage(name=name, loads=part.loads, analysis=part.analysis))
         made.refused += [
             Note(f"케이스 「{name}」 · {one.what}", one.why) for one in part.refused
@@ -682,6 +704,7 @@ def _read_load(
     gone: dict[str, str],
     flat: dict[str, str],
     odd: dict[str, str],
+    edged: dict[str, str],
     entities: dict[str, str],
 ) -> None:
     """하중 한 줄 — 뺀 파트 · 중간면 · 면이 아닌 자리를 먼저 본 뒤 `_load`."""
@@ -706,6 +729,11 @@ def _read_load(
     if place in odd and live and not bolted_body:
         made.refused.append(
             Note(f"하중 「{row.get('name') or '이름 없는 하중'}」", odd[place])
+        )
+        return
+    if place in edged and live and str(row.get("type") or "") not in EDGE_LOADS:
+        made.refused.append(
+            Note(f"하중 「{row.get('name') or '이름 없는 하중'}」", _edge_only(edged[place]))
         )
         return
     if bolted_body and live and str(row.get("cs") or "") in GLOBAL_FRAMES:
@@ -910,9 +938,11 @@ def _mesh_hint(
     made: Conditions,
     regions: dict[str, Any],
     entities: dict[str, str],
+    flat: dict[str, str],
 ) -> None:
-    """국부 메시 한 줄. **「전체」 · 면 그룹은 걸고, 바디 그룹(옛 파일)은 파트 메시로 옮기고,
-    엣지 그룹은 아직 못 걸어 적는다** — 메시는 바람이라 멈추지 않는다."""
+    """국부 메시 한 줄. **「전체」 · 면 · 모서리 그룹은 걸고, 바디 그룹(옛 파일)은 파트 메시로
+    옮긴다.** 못 거는 것은 적는다 — 메시는 바람이라 멈추지 않는다. `flat` 은 쉘의 중간면으로 못
+    옮긴 영역이다."""
     region = str(row.get("on") or "전체")
     size = _number(row.get("element_size"))
     order = str(row.get("order") or "")
@@ -932,19 +962,14 @@ def _mesh_hint(
     if entities.get(region) == "body":
         _legacy_body_hint(region, size, rows, made)
         return
-    if rows and all("midpoint" in one for one in rows):
-        made.skipped.append(
-            Note(
-                f"{what}(엣지)",
-                "엣지 그룹의 요소 크기는 아직 못 겁니다 — 그 둘레는 이웃 크기로 풉니다",
-            )
-        )
+    if region in flat:
+        made.skipped.append(Note(what, f"{flat[region]} — 그 둘레는 이웃 크기로 풉니다"))
         return
     if order or method:
         made.skipped.append(
             Note(
                 f"{what} 요소 형상 · 차수",
-                "「전체」 와 파트에만 겁니다 — 면에는 뜻이 없습니다",
+                "「전체」 와 파트에만 겁니다 — 면 · 모서리에는 뜻이 없습니다",
             )
         )
     if size is not None:
@@ -1072,9 +1097,10 @@ def scaled(given: Conditions, factor: float) -> Conditions:
 
 
 def _not_faces(payload: Any, entities: dict[str, str]) -> dict[str, str]:
-    """면이 아닌 지문으로 온 영역 → 막는 까닭.
+    """면이 아닌 지문으로 온 영역 → 막는 까닭. 쉘의 모서리는 부르는 쪽이 먼저 가려낸다
+    (`_shell_edges`).
 
-    **매처는 면만 짝짓는다**(`regions.match`). 여기서 막지 않으면 미리보기는 「반영」 이라 하고
+    **조건은 면에 건다.** 여기서 막지 않으면 미리보기는 「반영」 이라 하고
     모델링에서야 「바닥[0] 엣지 그룹입니다」 로 멈췄다(2026-10-05 — CompCore 가 09-24 에 내보낸
     「솔버 덱 함께」). 그 폴더는 「바닥」 을 **면으로 선언하고 엣지 지문 15개를** 실었다 — 그때
     CompCore 는 규칙에 `what` 이 없으면 엣지로 골랐다. 선언과 지문이 어긋나면 그렇다고 말한다:
@@ -1092,7 +1118,10 @@ def _not_faces(payload: Any, entities: dict[str, str]) -> dict[str, str]:
                 "왔습니다 — CompCore 에서 다시 내보내야 합니다(면 그룹만 걸 수 있습니다)"
             )
         else:
-            found[name] = f"「{name}」 은 {kind} 그룹입니다 — 지금은 면 그룹만 걸 수 있습니다"
+            found[name] = (
+                f"「{name}」 은 {kind} 그룹입니다 — 지금은 면 그룹만 걸 수 있습니다"
+                + ("(모서리는 쉘 파트의 것만)" if kind.startswith("엣지") else "")
+            )
     return found
 
 
@@ -1114,11 +1143,7 @@ def _midsurface(payload: Any) -> _Middle:
 
 
 def _off_midsurface(payload: Any, shells: set[str]) -> dict[str, str]:
-    """쉘 파트에 걸린 영역 중 **중간면의 면 · 점으로 못 옮긴 것** → 까닭.
-
-    두께 쪽 면(끝면 · 옆면 · 구멍 벽)은 중간면의 **모서리**가 되는데, 우리 매처는 아직 면 ·
-    점만 안다. CompCore 가 못 옮긴 것은 `mid: []` 다.
-    """
+    """쉘 파트에 걸린 영역 중 **CompCore 가 중간면으로 못 옮긴 것**(`mid: []`) → 까닭."""
     if not shells:
         return {}
     found: dict[str, str] = {}
@@ -1126,20 +1151,59 @@ def _off_midsurface(payload: Any, shells: set[str]) -> dict[str, str]:
         for row in rows if isinstance(rows, list) else []:
             if not isinstance(row, dict) or str(row.get("body") or ALL_BODIES) not in shells:
                 continue
-            part = row.get("body") or ALL_BODIES
-            mid = row.get("mid")
-            if not mid:
+            if not row.get("mid"):
+                part = row.get("body") or ALL_BODIES
                 found[str(name)] = (
                     f"쉘 파트({part})의 이 자리를 CompCore 가 중간면으로 옮기지 못했습니다"
                 )
                 break
-            if any(isinstance(one, dict) and "edge" in one for one in mid):
-                found[str(name)] = (
-                    f"쉘 파트({part})의 두께 쪽 면 — 중간면의 모서리에 거는 조건은 아직 "
-                    "못 겁니다"
-                )
-                break
     return found
+
+
+def _shell_edges(payload: Any, shells: set[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """**쉘의 모서리로 풀린 영역** → 그 파트 이름, 그리고 못 거는 영역 → 까닭.
+
+    두께 쪽 면(끝면 · 옆면 · 구멍 벽)과 쉘 파트의 엣지 그룹이 여기 든다. 한 그룹에 모서리와
+    면(겉면 · 솔리드의 면)이 섞이면 막는다 — 힘 하나를 선과 면에 어떻게 나눌지 정한 것이 없고,
+    Mechanical 도 한 자리에 두 종류를 받지 않는다. 이미 중간면으로 옮긴 판(`SHELL_VIEW`)이면 그
+    줄을 그대로 읽는다.
+    """
+    if not shells:
+        return {}, {}
+    ready = bool(_dict(payload).get(SHELL_VIEW))
+    edged: dict[str, str] = {}
+    blocked: dict[str, str] = {}
+    for name, rows in _dict(_dict(payload).get("regions")).items():
+        kinds: set[str] = set()
+        parts: list[str] = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            part = str(row.get("body") or ALL_BODIES)
+            if part not in shells:
+                kinds.add("other")
+                continue
+            for one in [row] if ready else row.get("mid") or []:
+                on_edge = isinstance(one, dict) and ("midpoint" if ready else "edge") in one
+                kinds.add("edge" if on_edge else "other")
+                if on_edge and part not in parts:
+                    parts.append(part)
+        if kinds == {"edge"}:
+            edged[str(name)] = " · ".join(parts)
+        elif "edge" in kinds:
+            blocked[str(name)] = (
+                f"쉘 파트({' · '.join(parts)})의 두께 쪽 면(중간면의 모서리)과 다른 면이 한 "
+                "그룹에 섞여 있습니다 — 그룹을 나누세요"
+            )
+    return edged, blocked
+
+
+def _edge_only(part: str) -> str:
+    """쉘 모서리에 못 거는 종류의 까닭."""
+    return (
+        f"쉘 파트({part})의 두께 쪽 면 — 중간면의 모서리에는 고정 지지 · 변위 · 힘만 걸 수 "
+        "있습니다"
+    )
 
 
 def shell_view(payload: dict[str, Any], shells: set[str]) -> dict[str, Any]:

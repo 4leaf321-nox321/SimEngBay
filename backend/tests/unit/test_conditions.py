@@ -277,14 +277,80 @@ def test_쉘_파트를_중간면과_두께로_읽는다() -> None:
     assert face["centroid"] == [49.0, 0.0, 48.0]  # x = 50 - t/2
     # 쉘이 아닌 파트의 지문은 그대로다.
     assert view["regions"]["블록 윗면"] == payload["regions"]["블록 윗면"]
-    # 두께 쪽 면은 중간면의 모서리다 — 거기 건 조건은 아직 못 건다(이 픽스처는 조건에 안 쓴다).
+    # 두께 쪽 면은 중간면의 모서리다(이 픽스처는 조건에 안 쓴다).
     assert "midpoint" in view["regions"]["브래킷 앞끝"][0]
 
+
+def test_쉘_모서리에는_고정_변위_힘만_건다() -> None:
+    """두께 쪽 면은 중간면의 모서리다 — 두 솔버로 견준 셋만 받고 나머지는 까닭을 달아 막는다.
+    중간면으로 옮긴 판(`shell_view`)에서 다시 읽어도 같은 말이어야 한다(Ansys 추출이 그렇게
+    읽는다)."""
+    payload = _point(SHELL_FOLDER)
+    block = payload["conditions"]
+    block["constraints"] += [
+        {"name": "끝 고정", "type": "fixed_support", "on": "브래킷 앞끝"},
+        {"name": "끝 변위", "type": "displacement", "on": "브래킷 앞끝", "z": 0.1},
+        {"name": "끝 미끄럼", "type": "frictionless", "on": "브래킷 앞끝"},
+        {"name": "끝 원격", "type": "remote_displacement", "on": "브래킷 앞끝", "x": 0},
+    ]
+    one_n = {"on": "브래킷 앞끝", "magnitude": 1, "direction": [0, 0, 1]}
+    block["loads"] += [
+        {"name": "끝 힘", "type": "force", "unit": "N", **one_n},
+        {"name": "끝 압력", "type": "pressure", "unit": "MPa", **one_n},
+        {"name": "끝 모멘트", "type": "moment", "unit": "N*mm", **one_n},
+    ]
+    block["contacts"].append(
+        {"name": "끝 붙임", "type": "bonded", "source": "브래킷 앞끝", "target": "블록 윗면"}
+    )
+    raw = conditions.read(payload, recipe="static")
+    view = conditions.shell_view(payload, set(raw.shells))
+    for found in (raw, conditions.read(view, recipe="static")):
+        assert found.shell_edges == {"브래킷 앞끝"}
+        assert {"끝 고정", "끝 변위"} <= {one.name for one in found.constraints}
+        assert "끝 힘" in {one.name for one in found.loads}
+        blocked = {one.what: one.why for one in found.refused}
+        assert set(blocked) == {
+            "구속 「끝 미끄럼」",
+            "구속 「끝 원격」",
+            "하중 「끝 압력」",
+            "하중 「끝 모멘트」",
+            "접촉 「끝 붙임」",
+        }
+        assert all("고정 지지 · 변위 · 힘만" in why for why in blocked.values())
+
+
+def test_쉘_모서리와_면이_섞인_그룹은_막는다() -> None:
+    payload = _point(SHELL_FOLDER)
+    payload["regions"]["브래킷 앞끝"] += payload["regions"]["하중면"]
     payload["conditions"]["constraints"].append(
         {"name": "끝 고정", "type": "fixed_support", "on": "브래킷 앞끝"}
     )
-    edged = conditions.read(payload, recipe="static")
-    assert any("모서리" in one.why for one in edged.refused)
+    found = conditions.read(payload, recipe="static")
+    assert found.shell_edges == frozenset()
+    assert ["섞여 있습니다" in one.why for one in found.refused] == [True]
+
+
+def test_시트의_엣지_그룹도_쉘_모서리다() -> None:
+    """시트 바디는 형상이 곧 중간면이라 엣지 그룹의 지문에 그 모서리 자체가 `mid` 로 온다
+    (CompCore `midsurface._same`). 솔리드의 엣지 그룹은 그대로 막는다."""
+    payload = _point("셸모델_시트외팔보")
+    edge = {"midpoint": [0.0, 10.0, 0.0], "length": 20.0}
+    payload["regions"]["뿌리"] = [{**edge, "mid": [{"edge": edge}]}]
+    payload["conditions"]["constraints"][0]["on"] = "뿌리"
+    found = conditions.read(payload, recipe="static")
+    assert found.refused == [] and found.shell_edges == {"뿌리"}
+
+
+def test_중간면으로_못_옮긴_자리의_메시_힌트는_넘김으로_적는다() -> None:
+    payload = _point(SHELL_FOLDER)
+    payload["regions"]["하중면"][0]["mid"] = []
+    payload["conditions"]["mesh_hints"].append({"on": "하중면", "element_size": 1})
+    found = conditions.read(payload, recipe="static")
+    assert "하중면" not in {one.region for one in found.mesh_hints}
+    assert any(
+        one.what == "국부 메시 「하중면」" and "중간면으로 옮기지" in one.why
+        for one in found.skipped
+    )
 
 
 def test_바디_이름은_앞뒤_공백까지_받은_그대로_견준다() -> None:
@@ -380,7 +446,7 @@ def test_국부_메시_규칙을_따른다() -> None:
     - 「전체」 는 크기 · 요소 형상 · 차수를 함께 싣는다.
     - **바디 그룹에 건 옛 힌트는 그 파트의 파트 메시로** 읽는다(파트별 설정에 크기가 따로
       있으면 그것이 이긴다).
-    - 엣지 그룹은 아직 못 건다 — 조용히 버리지 않고 적는다.
+    - 엣지 그룹도 면처럼 건다(2026-12-25 — 전에는 「넘김」 이었다).
     """
     payload = _point("조건_측면가진")
     block = payload["conditions"]
@@ -413,10 +479,9 @@ def test_국부_메시_규칙을_따른다() -> None:
     assert sizes == {"받침판": 8, "기둥": 1}
     assert next(one for one in found.body_settings if one.name == "받침판").rigid
     whats = {one.what for one in found.skipped}
-    assert "국부 메시 「기둥 모서리」(엣지)" in whats
     assert "국부 메시 「판 통째」" in whats
-    # 면 · 엣지로 옮겨 간 것은 국부 힌트로 남지 않는다.
-    assert [one.region for one in found.mesh_hints] == ["전체"]
+    # 바디로 옮겨 간 것은 국부 힌트로 남지 않는다.
+    assert [one.region for one in found.mesh_hints] == ["전체", "기둥 모서리"]
 
     note = conditions.whole_order_note(found, "quadratic")
     assert note is not None and "1차" in note.why and "2차" in note.why

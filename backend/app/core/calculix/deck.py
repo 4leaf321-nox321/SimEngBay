@@ -1563,6 +1563,10 @@ def _holds(
             continue
         lines += _nset(name, members)
         lines += ["*BOUNDARY", f"{name}, 1, 3, 0.0"]
+        if rule.region in given.shell_edges:
+            # **쉘 모서리는 회전도 묶는다** — 이동만 묶으면 경첩이라 판이 돈다. 면은 절점이
+            # 넓게 퍼져 이동만으로 회전이 막힌다. Mechanical 의 Fixed Support 도 같다.
+            lines.append(f"{name}, 4, 6, 0.0")
         # **고정 지지도 반력을 읽는다** — 하중이 어디로 빠졌는지가 첫 검산이다(CompCore 손셈의
         # 반력과 견준다, 2026-10-16). 원통 지지는 국부 좌표계라 절점마다 축이 달라 합이 뜻이
         # 없다 — 읽지 않는다.

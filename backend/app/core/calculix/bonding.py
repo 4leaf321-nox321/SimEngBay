@@ -39,11 +39,12 @@
 - **본딩한 강체끼리는 한 강체로 합친다**(`_join_bonded`, 2026-12-25) — 붙은 강체 둘은 같은
   움직임이라 강체 하나와 똑같다. 마찰 · 무마찰 · 분리 없음 · rough 는 강체끼리 풀 것이 없어
   그대로 막는다.
-- **구속된 절점은 주(master) 쪽에 두지 않는다** — 고정 절점이 주 면에 있으면 종에서 넘어온
-  힘이 그 절점의 반력(RF)에 안 들어간다(강체 묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린
-  나사 구멍을 주로 두었더니 볼트 조립의 바닥 반력이 600 N 이 아니라 428 N 이었다
-  (2026-11-16). 구속 절점이 적은 쪽을 주로 고르고, 그래도 남으면 그 절점이 든 주 요소면을
-  뺀다.
+- **구속된 절점이 주(master) 면에 있으면 종에서 넘어온 힘이 그 반력(RF)에 안 들어간다**(강체
+  묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린 나사 구멍을 주로 두었더니 볼트 조립의 바닥
+  반력이 600 N 이 아니라 428 N 이었다(2026-11-16). 그 몫은 식의 계수로 되돌린다
+  (`lever.Result.shares`, 2026-12-25). 전에는 구속 절점이 든 주 요소면을 뺐는데, 대칭면이
+  접합선을 가로지르면 그 자리의 종 절점이 안 묶여 이음이 물러졌다(반력 1000 → 944 N, 모서리
+  응력 10 → 19.5 MPa). 구속 절점이 적은 쪽을 주로 고르는 것은 그대로다.
 - **접합면에 구속이 걸리면 늘 lever 다**(`_held`) — `CALCULIX_BONDING=tie` 라도. 종 쪽의 구속
   절점은 `*TIE` 가 묶지 않아 그 면을 당기거나 고정하면 상대 파트가 떨어졌다.
 - 한 절점은 한 묶음의 종이다 — **한 종 면이 두 접촉에 걸리면 절점마다 가까운 주 면의 접촉에**
@@ -395,14 +396,9 @@ def _declared(
                 for face in plan.master_side
                 for triangle in mesh.face_triangles.get(face, [])
             ]
-            masters = _free_faces(
-                [
-                    (one, hit)
-                    for one in triangles
-                    if (hit := lookup.get(frozenset(one))) is not None
-                ],
-                fixed,
-            )
+            masters = [
+                hit for one in triangles if (hit := lookup.get(frozenset(one))) is not None
+            ]
             if lever_mode or _held(triangles, slaves, fixed):
                 # **간극을 둔 채 구속식으로** — 식은 덱을 다 쓴 뒤 넣는다(`lever.apply`).
                 made.ties.append(
@@ -590,15 +586,6 @@ def _fixed_count(mesh: Any, faces: list[int], fixed: set[int]) -> int:
     return len(members & fixed)
 
 
-def _free_faces(
-    rows: list[tuple[tuple[int, int, int], tuple[int, str]]], fixed: set[int]
-) -> list[tuple[int, str]]:
-    """주 요소면에서 **구속 절점이 든 것을 뺀다** — 다 빠지면 그대로 둔다(묶음이 없어지면 더
-    나쁘다). 주 면의 구속 절점은 종에서 넘어온 힘을 반력에 안 넣는다."""
-    free = [hit for triangle, hit in rows if not fixed.intersection(triangle)]
-    return free if free else [hit for _, hit in rows]
-
-
 def _held(triangles: list[tuple[int, int, int]], slaves: set[int], fixed: set[int]) -> bool:
     """접합면이나 그 모서리에 구속이 걸렸나 — 그러면 `CALCULIX_BONDING=tie` 라도 lever 로
     묶는다. `*TIE` 는 쥔 종 절점을 통째로 안 묶고, 주 면으로 돌릴 길도 없다."""
@@ -734,14 +721,9 @@ def _automatic(
                 made.applied.append(label)
             else:
                 count += 1
-                faces = _free_faces(
-                    [
-                        (one, hit)
-                        for one in triangles
-                        if (hit := lookup.get(frozenset(one))) is not None
-                    ],
-                    fixed or set(),
-                )
+                faces = [
+                    hit for one in triangles if (hit := lookup.get(frozenset(one))) is not None
+                ]
                 made.ties.append(
                     deck_writer.Lever(
                         contact=label,

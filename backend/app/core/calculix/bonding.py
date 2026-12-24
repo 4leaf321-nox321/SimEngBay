@@ -562,8 +562,8 @@ def _linearized(
       CompCore 의 조립 점검, 2026-11-16). 모달의 rough(미끄러지지 않는다)는 Ansys 와 같다.
     - 모달의 마찰은 붙여 푼다 — Ansys 도 붙여 풀지만 벌칙 강성만큼 물러 조금 낮다.
     - 강체와의 접촉이라 강체에 넣었으면 미끄러지지 못한다.
-    - 힘으로 미는 정적의 마찰 · 무마찰 · rough 는 붙은 것으로 풀었다(접촉 쌍은 변위로 당길
-      때만).
+    - 하중도 강제 변위도 없는 정적의 마찰 · 무마찰 · rough 는 붙은 것으로 풀었다. 힘으로
+      밀거나 변위로 당기면 접촉 쌍으로 푼다(`build` 의 `use_contact`).
     """
     if pair.kind == "bonded":
         return None
@@ -579,7 +579,7 @@ def _linearized(
             "풀지만 접촉의 벌칙 강성만큼 물러 주파수가 조금 낮게 나옵니다(실측 5.3%)."
         )
     if pair.kind in deck_writer.NONLINEAR_CONTACTS:
-        return "하중으로 미는 정적이라 면을 묶어 **붙은 것으로** 풀었습니다."
+        return "하중이 없는 정적이라 면을 묶어 **붙은 것으로** 풀었습니다."
     return None
 
 

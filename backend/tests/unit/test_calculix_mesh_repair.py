@@ -403,3 +403,13 @@ def test_기울어진_면의_마찰_없는_지지는_절점마다_법선_구속�
     assert lines[1:] == ["2", "1, 3, -0.8, 1, 2, 0.6", "2", "2, 3, -0.8, 2, 2, 0.6"]
     flat, why, inclined = _frictionless("HOLD0", rule, {1, 2}, {"normal": [0.0, 0.0, -1.0]})
     assert not inclined and "HOLD0, 3, 3, 0.0" in flat
+
+
+def test_접촉_쌍이_증분을_못_넘으면_미끄러짐을_짚는다(tmp_path: Path) -> None:
+    line = "*ERROR: too many cutbacks"
+    deck = tmp_path / "model.inp"
+    deck.write_text("*CONTACT PAIR, INTERACTION=C0I\n", encoding="utf-8")
+    assert "마찰계수 x 누르는 힘" in solve_module._contact_hint(tmp_path, line)
+    assert solve_module._contact_hint(tmp_path, "*ERROR reading *NODE") == ""
+    deck.write_text(STATIC_DECK, encoding="utf-8")
+    assert solve_module._contact_hint(tmp_path, line) == ""

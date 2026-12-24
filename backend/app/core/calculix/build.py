@@ -22,6 +22,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from app.core import conditions as condition_model
 from app.core import contract, excitation, unit_checks, units
 from app.core import materials as material_model
@@ -265,7 +267,13 @@ def build(
     # 쉘만 선언했어도 「선언이 있다」 다 — 그때 솔리드는 자동으로 묶지 않는다(Ansys 와 같다).
     declared = bool(given.contacts)
     shell_ties, rigid, tied, shell_notes = _ties(
-        topology, given, mesh, shells, rigid, modal=not isinstance(spec, StaticSpec)
+        topology,
+        given,
+        mesh,
+        shells,
+        rigid,
+        modal=not isinstance(spec, StaticSpec),
+        paired=use_contact and tie_mode,
     )
     ties: list[deck_writer.Tie | deck_writer.Slide | deck_writer.Lever] = list(shell_ties)
     # 미끄럼으로 푼 쉘 접촉 — 0 Hz 모드의 까닭을 짚는 재료(`boundary.json` 의 `connections`).
@@ -428,7 +436,7 @@ def build(
             contact_faces=(
                 touching
                 if opened
-                else _contact_faces(topology, given, mesh)
+                else _contact_faces(topology, given, mesh, shells)
                 if use_contact
                 else None
             ),
@@ -467,7 +475,9 @@ def build(
             # **선응력 모달** — 비선형 정적을 앞에 두고 그 상태에서 모드를 뽑는다. 하중 줄은
             # 정적 덱을 한 번 써서 얻는다(같은 하중을 두 벌로 적지 않는다).
             places, areas, faces = _load_places(topology, given, mesh)
-            contact_faces = _contact_faces(topology, given, mesh) if use_contact else None
+            contact_faces = (
+                _contact_faces(topology, given, mesh, shells) if use_contact else None
+            )
             ahead = deck_writer.write_static(
                 nodes=nodes,
                 solids=solids,
@@ -1538,6 +1548,8 @@ def _shell_sections(
     return made
 
 
+#: 쉘 겉면이 상대 면을 두께의 절반의 이만큼 넘게 파고들어 시작하면 접촉 쌍으로 풀지 않는다.
+SHELL_OVERLAP = 0.02
 GLUED_SHEETS = (
     "쉘이 낀 접촉을 묶어 **붙은 것으로** 풀었습니다(고유치에는 접촉이 들지 않습니다)."
 )
@@ -1551,6 +1563,7 @@ def _ties(
     rigid: list[deck_writer.RigidBody],
     *,
     modal: bool = False,
+    paired: bool = False,
 ) -> tuple[
     list[deck_writer.Tie | deck_writer.Slide],
     list[deck_writer.RigidBody],
@@ -1591,6 +1604,8 @@ def _ties(
             continue
         sliding = pair.kind == "no_separation" or (modal and pair.kind == "frictionless")
         if pair.kind not in ("bonded", "no_separation") and not modal:
+            if paired:
+                continue  # 접촉 쌍으로 건다 — 쉘 요소의 마주 보는 겉면(`_contact_faces`).
             raise StageFailure(
                 "internal",
                 f"접촉 「{pair.name}」({pair.kind}): 쉘이 낀 마찰 · 무마찰 접촉은 정적에서 "
@@ -1945,7 +1960,10 @@ def _local_sizes(
 
 
 def _contact_faces(
-    topology: dict[str, Any], given: condition_model.Conditions, mesh: Any
+    topology: dict[str, Any],
+    given: condition_model.Conditions,
+    mesh: Any,
+    shells: list[deck_writer.ShellSection],
 ) -> dict[str, list[tuple[int, str]]]:
     """접촉 쌍이 가리키는 영역 → **요소면**. CalculiX 가 접촉면을 그렇게 받는다.
 
@@ -1976,7 +1994,77 @@ def _contact_faces(
                     members.append(hit)
         rows[name] = members
         logger.info("접촉면 %s → 면 %s · 요소면 %s", name, ids, len(members))
+    _add_shell_sides(rows, given.contacts, found.faces, mesh, shells)
     return rows
+
+
+def _add_shell_sides(
+    rows: dict[str, list[tuple[int, str]]],
+    pairs: list[condition_model.Contact],
+    faces: dict[str, list[int]],
+    mesh: Any,
+    shells: list[deck_writer.ShellSection],
+) -> None:
+    """쉘 파트의 접촉면에 **상대를 보는 겉면**을 넣는다.
+
+    ccx 는 쉘을 두께만큼 펼친 솔리드로 풀고, 접촉면도 그 겉면이다 — 요소면 1 이 법선 반대쪽,
+    2 가 법선 쪽이다. 그래서 틈은 중간면이 아니라 겉면에서 잰다. 중간면이 상대 면에 두께의
+    절반보다 가까우면(면 위에 그대로 그린 시트) 겉면이 처음부터 파고들어 있어, 풀면 그만큼
+    밀려난 답이 나온다 — 멈춘다."""
+    sheet = {
+        frozenset(ids[:3]): (number, ids, one.thickness)
+        for one in shells
+        for number, ids in one.elements
+    }
+    if not sheet:
+        return
+    for pair in pairs:
+        ends = (pair.source, pair.target)
+        for name, other in (ends, ends[::-1]):
+            mine = [
+                sheet[key]
+                for face in faces.get(name, [])
+                for triangle in mesh.face_triangles.get(face, [])
+                if (key := frozenset(triangle)) in sheet
+            ]
+            if not mine:
+                continue
+            against = sorted(
+                {
+                    node
+                    for face in faces.get(other, [])
+                    for node in mesh.face_nodes.get(face, ())
+                }
+            )
+            theirs = max(
+                (
+                    sheet[key][2]
+                    for face in faces.get(other, [])
+                    for triangle in mesh.face_triangles.get(face, [])
+                    if (key := frozenset(triangle)) in sheet
+                ),
+                default=0.0,
+            )
+            spots = np.array([mesh.nodes[node] for node in against])
+            for number, ids, thickness in mine:
+                a, b, c = (np.array(mesh.nodes[node]) for node in ids[:3])
+                normal = np.cross(b - a, c - a)
+                span = math.sqrt(float(np.linalg.norm(normal)))
+                normal = normal / (span * span)
+                away = spots - (a + b + c) / 3
+                nearest = away[int(np.argmin((away * away).sum(axis=1)))]
+                gap = float(nearest @ normal)
+                aside = float(np.linalg.norm(nearest - gap * normal))
+                need = (thickness + theirs) / 2
+                if aside < 2 * span and abs(gap) < (1 - SHELL_OVERLAP) * need:
+                    raise StageFailure(
+                        "internal",
+                        f"접촉 「{pair.name}」({pair.kind}): 쉘 중간면이 상대 면에서 "
+                        f"{abs(gap):.4g} mm 떨어져 있습니다 — 두께의 절반({need:.4g} mm)보다 "
+                        "가까워 판이 상대 파트를 파고든 채 시작합니다. 중간면을 두께의 "
+                        "절반만큼 띄워 그리거나 본딩으로 두세요.",
+                    )
+                rows.setdefault(name, []).append((number, "P2" if gap > 0 else "P1"))
 
 
 def _touching(
@@ -2025,6 +2113,8 @@ def _touching(
         sides = [{str(one.get("body") or "") for one in rows} for rows in (source, target)]
         if any(len(side) != 1 or "" in side for side in sides) or sides[0] == sides[1]:
             return False
+        if (sides[0] | sides[1]) & set(given.shells):
+            return False  # 쉘은 겉면이 요소면이라 짝 맞는 절점이 없다 — 면-면으로 건다.
         if (sides[0] | sides[1]) & set(given.rigid):
             return False
         if not all(any(same(one, other) for other in target) for one in source):

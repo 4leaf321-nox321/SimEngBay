@@ -490,6 +490,24 @@ def _moment_hint(workdir: Path) -> str:
     return f". {deck_writer.RIGID_PART_NOTE}" if rotators & held else ""
 
 
+def _contact_hint(workdir: Path, line: str) -> str:
+    """접촉 쌍으로 푼 정적이 증분을 못 넘었으면 — 가장 흔한 까닭은 접촉으로만 잡힌 파트가
+    미끄러지거나 떨어지는 것이다(정적 평형이 없다). 그 덱 · 그 실패가 아니면 빈 글."""
+    if not re.search(r"cutback|increment size", line):
+        return ""
+    try:
+        text = (workdir / "model.inp").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if "*CONTACT PAIR" not in text:
+        return ""
+    return (
+        ". 마찰 · 무마찰 접촉으로만 잡힌 파트는 옆으로 미는 힘이 마찰계수 x 누르는 힘에 "
+        "가까워지거나 면이 떨어지면 정적으로 버티지 못합니다. 그 파트를 다른 구속으로 "
+        "잡거나, 힘 대신 변위로 당기거나, 접촉을 본딩으로 두세요."
+    )
+
+
 def _judged(workdir: Path, done: Any) -> None:
     """ccx 한 번의 끝 — 로그를 남기고 **실패면 까닭을 달아 올린다**(종료 코드만 믿지
     않는다)."""
@@ -504,7 +522,9 @@ def _judged(workdir: Path, done: Any) -> None:
             found.group(0),
         )
         raise StageFailure(
-            "solver_failed", f"CalculiX 가 실패했습니다: {line[:200]}" + _moment_hint(workdir)
+            "solver_failed",
+            f"CalculiX 가 실패했습니다: {line[:200]}"
+            + (_moment_hint(workdir) or _contact_hint(workdir, line)),
         )
     if done.returncode != 0:
         raise StageFailure(

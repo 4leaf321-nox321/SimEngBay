@@ -122,7 +122,9 @@ def test_강체는_기준점에_묶고_그_면의_고정은_기준점에_건다(
     assert "rigid:지그판" in plan.applied
 
 
-def test_강체_면의_다른_구속과_하중은_막는다() -> None:
+def test_강체_면의_다른_구속은_막고_하중은_그대로_건다() -> None:
+    """강체에 묶인 절점의 힘은 ccx 가 기준점으로 옮긴다(모멘트 팔까지 — `tests/opensolver/
+    test_rigid_constraints.py` 의 손셈)."""
     nodes = {1: (0.0, 0.0, 0.0), 2: (1.0, 0.0, 0.0), 3: (0.0, 1.0, 0.0), 4: (0.0, 0.0, 1.0)}
     solids = {1: [(1, [1, 2, 3, 4])]}
     rigid = deck.rigid_bodies(nodes, solids, {"지그판": 1}, {})
@@ -139,12 +141,13 @@ def test_강체_면의_다른_구속과_하중은_막는다() -> None:
         materials=[_material("SS400", ("지그판",))],
         held_nodes={"바닥": {1, 2, 3}},
         load_nodes={"바닥": {1, 2, 3}},
-        load_faces={},
-        load_areas={},
+        load_faces={"바닥": [(1, "P1")]},
+        load_areas={"바닥": {1: 0.2, 2: 0.15, 3: 0.15}},
         given=given,
         second_order=False,
         rigid=rigid,
     )
     reasons = " ".join(f"{one.what} {one.why}" for one in plan.refused)
     assert "고정 지지 · 원격 변위만" in reasons
-    assert "강체 파트 「지그판」 의 면에 건 하중" in reasons
+    assert "누름" not in reasons
+    assert "force:바닥" in " ".join(plan.applied)

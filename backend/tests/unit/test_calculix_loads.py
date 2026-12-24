@@ -1084,7 +1084,7 @@ def test_원격점은_좌표계_원점에_세울_수_있고_같은_면의_원통
         length_mm=1000.0,
     )
     assert "원통 축에서 3.000 mm 비켜" in plan.refused[0].why
-    # 축이 돌아간 계는 아직 못 건다.
+    # 축이 돌아가도 정한 방향이 전역 축 위면 전역 성분으로 옮긴다(이 계의 x = 전역 Y).
     tilted = condition_model.Frame(
         name="구멍 축",
         origin=(0.005, 0.005, 0.0),
@@ -1097,7 +1097,9 @@ def test_원격점은_좌표계_원점에_세울_수_있고_같은_면의_원통
         held={"끝": {4, 5}},
         length_mm=1000.0,
     )
-    assert "축이 전역과 달라" in plan.refused[0].why
+    assert plan.refused == []
+    assert "*EQUATION" not in plan.text
+    assert "7, 3, 3, 0.0087266463" in plan.text
 
 
 @pytest.mark.parametrize("kind", ["standard_earth_gravity", "rotational_velocity"])

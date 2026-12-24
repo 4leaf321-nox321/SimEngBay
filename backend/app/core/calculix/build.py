@@ -555,10 +555,15 @@ def build(
     # **lever 본딩 — 덱을 다 쓴 뒤 그 덱의 구속을 읽고 식을 넣는다**(`lever.py`). 고정 자유도 ·
     # 다른 구속식의 종속을 피하고, 종속이 우변에 나오면 대입하고, 쓴 뒤 강체 운동으로 잰다.
     levers = [one for one in ties if isinstance(one, deck_writer.Lever)]
+    _refuse_unbonded_tilts(
+        plan,
+        {node for tie in ties if isinstance(tie, deck_writer.Tie) for node in tie.slave_nodes},
+    )
     leveled: lever.Result | None = None
     if levers:
         elements = {number: ids for rows in mesh.solids.values() for number, ids in rows}
         leveled = lever.apply(plan.text, mesh.nodes, elements, levers)
+        _refuse_unbonded_tilts(plan, leveled.lost)
         plan.text = leveled.text
         plan.applied += [f"lever:{row['contact']}" for row in leveled.rows if row["tied"]]
         plan.skipped += [
@@ -1641,11 +1646,27 @@ def _corner_nodes(mesh: Any, element: int) -> list[int]:
     return []
 
 
+def _refuse_unbonded_tilts(plan: deck_writer.Plan, slaves: set[int]) -> None:
+    """기운 좌표계의 구속식이 **본딩의 종 절점과 겹치면 멈춘다.** 한 자유도에 식 둘을 못 써
+    본딩이 그 방향으로 빠지고, 두 파트가 떨어진 답이 말없이 나온다(실측 2026-12-25: 접합면을
+    기운 축으로 당기니 옆 처짐이 0.058 이 아니라 0.036 mm)."""
+    broken = sorted({plan.tilted[one] for one in slaves if one in plan.tilted})
+    if broken:
+        raise StageFailure(
+            "internal",
+            f"구속 「{' · '.join(broken)}」: 본딩한 면이나 그 모서리에 축이 전역과 다른 "
+            "좌표계의 변위를 걸면 그 방향의 본딩이 빠집니다 — 접합면과 닿지 않는 면에 거세요.",
+        )
+
+
 def _rigid(
     topology: dict[str, Any], given: condition_model.Conditions, mesh: Any
 ) -> list[deck_writer.RigidBody]:
-    """강체 파트 → 덱의 강체 묶음. **강체끼리 맞닿으면 멈춘다** — 한 절점이 두 강체에 묶이면
-    ccx 가 거절하고, Ansys 도 강체끼리의 접촉을 받지 않는다."""
+    """강체 파트 → 덱의 강체 묶음.
+
+    절점을 나눠 가진 강체끼리(옛 방식 `CALCULIX_BONDING=shared` — 맞닿은 면이 붙는다)는 **한
+    강체로 합친다** — 한 절점이 두 강체에 묶이면 ccx 가 거절한다. 그 둘 사이에 본딩이 아닌
+    접촉이 선언돼 있으면 멈춘다. 따로 메시한 강체끼리는 `bonding` 이 합친다."""
     wanted = [one for one in given.body_settings if one.rigid and not one.suppressed]
     if not wanted:
         return []
@@ -1665,14 +1686,29 @@ def _rigid(
     }
     centroids = {one.index: one.centroid for one in mesh.bodies}
     made = deck_writer.rigid_bodies(mesh.nodes, mesh.solids, picked, centroids)
-    for index, first in enumerate(made):
-        for second in made[index + 1 :]:
-            if first.nodes & second.nodes:
-                raise StageFailure(
-                    "internal",
-                    f"강체 파트 「{first.part}」 · 「{second.part}」 가 맞닿아 있습니다 — "
-                    "강체끼리는 아직 잇지 못합니다. 한쪽을 변형체로 두세요.",
-                )
+    loose = [
+        set(touch.contact_bodies(topology, one)) & given.rigid
+        for one in given.contacts
+        if one.kind != "bonded"
+    ]
+    parts = {one.name: {one.part} for one in made}
+    at = 0
+    while at < len(made):
+        first = made[at]
+        second = next((one for one in made[at + 1 :] if one.nodes & first.nodes), None)
+        if second is None:
+            at += 1
+            continue
+        if any(ends & parts[first.name] and ends & parts[second.name] for ends in loose):
+            raise StageFailure(
+                "internal",
+                f"강체 파트 「{first.part}」 · 「{second.part}」 사이의 접촉은 본딩만 "
+                "받습니다 — 둘 다 변형하지 않아 미끄러짐 · 벌어짐을 풀 수 없습니다. "
+                "본딩으로 바꾸거나 한쪽을 변형체로 두세요.",
+            )
+        made[at] = deck_writer.join_rigid(first, second)
+        parts[first.name] |= parts[second.name]
+        made.remove(second)
     return made
 
 
@@ -1720,7 +1756,7 @@ def _rigid_contact_regions(
     """접촉면 중 **강체 파트의 것** — 접촉 쌍의 독립(master) 쪽에 둔다(`deck.contact_block`).
 
     양쪽이 다 강체면 멈춘다 — 둘 다 변형하지 않으니 접촉이 풀 것이 없고, 둘 다 독립 면이 될 수
-    없다.
+    없다. 본딩은 예외다 — 한 강체로 합친다(`bonding._join_bonded`).
     """
     regions = sorted(
         {one.source for one in given.contacts} | {one.target for one in given.contacts}
@@ -1736,11 +1772,12 @@ def _rigid_contact_regions(
         if any(members and members <= one.nodes for one in rigid):
             on_rigid.add(name)
     for pair in given.contacts:
-        if pair.source in on_rigid and pair.target in on_rigid:
+        if pair.kind != "bonded" and pair.source in on_rigid and pair.target in on_rigid:
             raise StageFailure(
                 "internal",
                 f"접촉 「{pair.name}」 의 양쪽이 다 강체 파트의 면입니다 — 둘 다 변형하지 "
-                "않아 풀 것이 없습니다. 한쪽 파트를 변형체로 두세요.",
+                "않아 풀 것이 없습니다. 강체끼리는 본딩만 받습니다 — 본딩으로 바꾸거나 한쪽 "
+                "파트를 변형체로 두세요.",
             )
     return on_rigid
 

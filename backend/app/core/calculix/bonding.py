@@ -36,6 +36,9 @@
 - **강체가 낀 묶음은 `*TIE` 를 쓰지 않고 상대 절점을 그 강체에 넣는다** — 강체 표면에 묶으면
   구속이 사슬이 되어 ccx 가 기준점 반력에 그 몫을 안 넣었다(쉘 묶음과 같은 까닭,
   `build._ties`).
+- **본딩한 강체끼리는 한 강체로 합친다**(`_join_bonded`, 2026-12-25) — 붙은 강체 둘은 같은
+  움직임이라 강체 하나와 똑같다. 마찰 · 무마찰 · 분리 없음 · rough 는 강체끼리 풀 것이 없어
+  그대로 막는다.
 - **구속된 절점은 주(master) 쪽에 두지 않는다** — 고정 절점이 주 면에 있으면 종에서 넘어온
   힘이 그 절점의 반력(RF)에 안 들어간다(강체 묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린
   나사 구멍을 주로 두었더니 볼트 조립의 바닥 반력이 600 N 이 아니라 428 N 이었다
@@ -266,7 +269,10 @@ def _declared(
     lookup = element_faces(mesh)
     lever_mode = bonding_mode() == "lever"
     plans: list[_Pairing] = []
+    _join_bonded(pairs, found.faces, mesh, made, size, length_mm, tolerance)
     for index, pair in enumerate(pairs, start=1):
+        if pair.name in made.handled:
+            continue  # 강체끼리의 본딩 — 위에서 한 강체로 합쳤다.
         what = f"접촉 「{pair.name}」({pair.kind})"
         if pair.kind not in deck_writer.LINEARIZED_CONTACTS:
             made.refused.append(condition_model.Note(what, "모르는 접촉입니다."))
@@ -287,9 +293,25 @@ def _declared(
         slave_side, master_side = source, target
         owners = [_rigid_owner(made.rigid, mesh, side) for side in (source, target)]
         if owners[0] is not None and owners[1] is not None:
+            if owners[0] == owners[1]:
+                # 다른 본딩이 이미 한 강체로 합쳤다 — 이 접촉은 할 일이 없다.
+                made.notes.append(
+                    condition_model.Note(
+                        what,
+                        "두 파트가 다른 본딩으로 이미 한 강체라 이 접촉은 답을 바꾸지 "
+                        "않습니다.",
+                    )
+                )
+                made.handled.add(pair.name)
+                continue
             made.refused.append(
                 condition_model.Note(
-                    what, "강체 파트끼리는 묶지 못합니다 — 한쪽을 변형체로 두세요."
+                    what,
+                    f"맞닿은 두 면 사이가 {_reach(pair, size, length_mm, tolerance):.4g} mm "
+                    "보다 멀어 두 강체를 합치지 않았습니다 — 형상이나 핀볼을 확인하세요."
+                    if pair.kind == "bonded"
+                    else "강체 파트끼리는 본딩만 받습니다 — 둘 다 변형하지 않아 미끄러짐 · "
+                    "벌어짐을 풀 수 없습니다. 본딩으로 바꾸거나 한쪽을 변형체로 두세요.",
                 )
             )
             made.dropped.add(pair.name)
@@ -302,11 +324,7 @@ def _declared(
         ):
             # **구속 절점이 적은 쪽이 주다** — 주 면의 구속 절점은 반력에서 종의 몫을 잃는다.
             slave_side, master_side = target, source
-        radius = (
-            pair.pinball * length_mm
-            if pair.pinball is not None and pair.pinball > 0
-            else max(PINBALL_RATIO * size, tolerance)
-        )
+        radius = _reach(pair, size, length_mm, tolerance)
         owner = owners[0] if owners[0] is not None else owners[1]
         plans.append(_Pairing(index, pair, what, slave_side, master_side, owner, radius))
 
@@ -410,6 +428,58 @@ def _declared(
         note = _linearized(pair, modal, sliding=owner is None and _sliding(pair, modal))
         if note is not None:
             made.notes.append(condition_model.Note(what, note))
+
+
+def _reach(
+    pair: condition_model.Contact, size: float, length_mm: float, tolerance: float
+) -> float:
+    """선언한 접촉의 검색 반경(mm) — pinball, 없으면 요소 크기의 절반."""
+    if pair.pinball is not None and pair.pinball > 0:
+        return pair.pinball * length_mm
+    return max(PINBALL_RATIO * size, tolerance)
+
+
+def _join_bonded(
+    pairs: list[condition_model.Contact],
+    faces: dict[str, list[int]],
+    mesh: Any,
+    made: Bonding,
+    size: float,
+    length_mm: float,
+    tolerance: float,
+) -> None:
+    """**강체끼리의 본딩 → 한 강체**(`deck.join_rigid`). 이어진 것이 여럿이면 차례로 합쳐
+    하나가 된다. 두 면이 검색 반경 안에서 만나지 않으면 합치지 않는다(부른 쪽이 막는다)."""
+    for pair in pairs:
+        if pair.kind != "bonded":
+            continue
+        ends = (faces.get(pair.source) or [], faces.get(pair.target) or [])
+        owners = [_rigid_owner(made.rigid, mesh, side) for side in ends]
+        first, second = owners
+        if first is None or second is None or first == second:
+            continue
+        members: set[int] = set()
+        for face in ends[0]:
+            members |= mesh.face_nodes.get(face, set())
+        near = near_nodes(
+            mesh.nodes,
+            members,
+            [one for face in ends[1] for one in mesh.face_triangles.get(face, [])],
+            _reach(pair, size, length_mm, tolerance),
+        )
+        if not near:
+            continue
+        _merge(made, first, second)
+        made.applied.append(f"bonded:{pair.source}↔{pair.target}")
+        made.handled.add(pair.name)
+        logger.info("접촉 %s → 두 강체를 하나로 합쳤습니다", pair.name)
+
+
+def _merge(made: Bonding, first: int, second: int) -> None:
+    """강체 묶음 둘을 앞자리에 합친다 — 뒤의 것은 뺀다(차례가 하나씩 당겨진다)."""
+    keep, drop = sorted((first, second))
+    made.rigid[keep] = deck_writer.join_rigid(made.rigid[keep], made.rigid[drop])
+    del made.rigid[drop]
 
 
 def _share_slaves(mesh: Any, plans: list[_Pairing], used: set[int]) -> dict[int, set[int]]:
@@ -583,8 +653,9 @@ def _automatic(
                 )
                 for solid in (first, second)
             }
-            if owners[first] is not None and owners[second] is not None:
-                continue
+            if owners[first] is not None and owners[first] == owners[second]:
+                continue  # 이미 한 강체다.
+            both_rigid = owners[first] is not None and owners[second] is not None
             # 구속 절점이 많은 쪽이 종(주 면의 구속 절점은 반력에서 종의 몫을 잃는다), 같으면
             # 촘촘한 쪽(넓이당 절점이 많은 쪽)이 종 — 강체는 늘 주.
             held_here = {
@@ -600,7 +671,9 @@ def _automatic(
                 slave, master = master, slave
             near_box = _grow(boxes[master], 2 * reach_here)
             candidates = {
-                n for n in surface[slave][0] - used if _inside(mesh.nodes[n], near_box)
+                n
+                for n in (surface[slave][0] if both_rigid else surface[slave][0] - used)
+                if _inside(mesh.nodes[n], near_box)
             }
             reach = _grow(boxes[slave], 2 * reach_here)
             triangles = [
@@ -612,8 +685,11 @@ def _automatic(
             if not near:
                 continue
             label = f"auto:{name_of.get(slave, slave)}↔{name_of.get(master, master)}"
-            owner = owners[master]
-            if owner is not None:
+            owner, other = owners[master], owners[slave]
+            if owner is not None and other is not None:
+                _merge(made, owner, other)
+                made.applied.append(label)
+            elif owner is not None:
                 held = made.rigid[owner]
                 made.rigid[owner] = replace(held, nodes=held.nodes | frozenset(near))
                 made.applied.append(label)
@@ -682,7 +758,7 @@ def untied_pairs(
     점검, 2026-11-16). 묶지는 않고 쌍마다 `{a, b, nodes, at}` 로 알린다.
 
     맞닿음은 자동 묶음과 같은 반경으로 잰다(`_automatic` — 선언이 없었으면 묶였을 쌍이다).
-    선언한 접촉은 종류와 상관없이 그 두 바디를 덮는다. 강체끼리는 묶을 수 없어 세지 않는다.
+    선언한 접촉은 종류와 상관없이 그 두 바디를 덮는다. 한 강체로 합친 바디끼리는 세지 않는다.
     """
     solid_of = {face: solid for solid, faces in faces_of.items() for face in faces}
     wanted = sorted({one.source for one in contacts} | {one.target for one in contacts})
@@ -699,10 +775,11 @@ def untied_pairs(
     name_of = {entity: name for name, entity in body_of.items()}
     surface = _surfaces(mesh, faces_of)
     boxes = {solid: _box(mesh.nodes, data[0]) for solid, data in surface.items() if data[0]}
-    rigid_solids = {
-        solid
+    rigid_of = {
+        solid: at
         for solid, data in surface.items()
-        if any(data[0] and data[0] <= one.nodes for one in rigid)
+        for at, one in enumerate(rigid)
+        if data[0] and data[0] <= one.nodes
     }
     made: list[dict[str, Any]] = []
     solids = sorted(boxes)
@@ -710,7 +787,7 @@ def untied_pairs(
         for second in solids[at + 1 :]:
             if frozenset({first, second}) in covered:
                 continue
-            if first in rigid_solids and second in rigid_solids:
+            if first in rigid_of and rigid_of[first] == rigid_of.get(second):
                 continue
             names = (name_of.get(first, str(first)), name_of.get(second, str(second)))
             reach = radius

@@ -8,6 +8,12 @@ CAD 플랫폼(CompCore)은 `topology.json` 에 영역을 **좌표 지문**으로
 그래서 받는 쪽이 하는 일은 하나다: **지문으로 짝짓기.**
 """
 
-from app.core.regions.match import FaceRecord, MatchFailure, RegionMatch, match_regions
+from app.core.regions.match import (
+    EdgeRecord,
+    FaceRecord,
+    MatchFailure,
+    RegionMatch,
+    match_regions,
+)
 
-__all__ = ["FaceRecord", "MatchFailure", "RegionMatch", "match_regions"]
+__all__ = ["EdgeRecord", "FaceRecord", "MatchFailure", "RegionMatch", "match_regions"]

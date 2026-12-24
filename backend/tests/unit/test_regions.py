@@ -9,11 +9,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from app.core.regions import FaceRecord, match_regions
+from app.core.regions import EdgeRecord, FaceRecord, match_regions
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -210,3 +211,97 @@ def test_반지름_없는_곡면은_축으로_곡면인_줄_알고_중심으로_
     )
     found = match_regions({"regions": {"원뿔": [wanted]}}, [tilted])
     assert found.failures[0].reason == "축이 90도 틀어져 있습니다"
+
+
+# --- 모서리(쉘의 두께 쪽 면 · 엣지 그룹) -------------------------------------------
+
+
+def _line(
+    number: int, a: tuple[float, ...], b: tuple[float, ...], body: str = ""
+) -> EdgeRecord:
+    middle = tuple((p + q) / 2 for p, q in zip(a, b, strict=True))
+    return EdgeRecord(number, middle, math.dist(a, b), (a, b), body=body)  # type: ignore[arg-type]
+
+
+#: 100 x 20 판의 네 모서리 — 긴 옆이 둘로 갈렸다(물림 띠의 경계).
+PLATE = [
+    _line(1, (0, 0, 0), (0, 20, 0)),
+    _line(2, (100, 0, 0), (100, 20, 0)),
+    _line(3, (0, 0, 0), (10, 0, 0)),
+    _line(4, (10, 0, 0), (100, 0, 0)),
+]
+
+
+def _edge_region(*rows: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "bodies": [{"name": "판", "bbox": [[0, 0, 0], [100, 20, 0]]}],
+        "regions": {"옆": list(rows)},
+    }
+
+
+def test_모서리를_중점과_길이로_짝짓는다() -> None:
+    """한 면이 모서리 여럿으로 나뉘면 지문도 그만큼 온다. 같은 지문이 두 번 오면(판의 윗면
+    모서리와 아랫면 모서리 — 중간면에서는 하나다) 한 번만 센다."""
+    rows = [{"midpoint": [5, 0, 0], "length": 10}, {"midpoint": [55, 0, 0], "length": 90}]
+    found = match_regions(_edge_region(*rows, dict(rows[0])), [], edges=PLATE)
+    assert found.ok and found.edges == {"옆": [3, 4]} and found.faces == {}
+    # 모서리를 안 준 자리(접촉 · 볼트)는 전처럼 막는다.
+    assert "면 그룹만" in match_regions(_edge_region(*rows), []).failures[0].reason
+
+
+def test_못_찾은_모서리는_까닭을_말한다() -> None:
+    def why(row: dict[str, Any], edges: list[EdgeRecord] = PLATE) -> str:
+        found = match_regions(_edge_region(row), [], edges=edges)
+        assert found.edges == {}
+        return found.failures[0].reason
+
+    # 갈리기 전의 모서리 — 중점은 이웃과 45 mm 떨어지고 길이도 다르다.
+    assert "떨어져 있습니다" in why({"midpoint": [50, 0, 0], "length": 100})
+    assert "길이가" in why({"midpoint": [0, 10, 0], "length": 30})
+    # 짧은 모서리는 길이의 1/4 안에서만 — 0.4 mm 옆의 이웃으로 새지 않는다.
+    tiny = [_line(9, (0, 0.4, 0), (1, 0.4, 0))]
+    assert "한계 0.25" in why({"midpoint": [0.5, 0, 0], "length": 1}, tiny)
+    # 모서리와 면이 섞인 그룹.
+    mixed = _edge_region({"midpoint": [0, 10, 0], "length": 20}, {"centroid": [0, 0, 0]})
+    assert "섞여" in match_regions(mixed, [], edges=PLATE).failures[0].reason
+
+
+def test_자리가_같은_모서리_둘은_파트로_가르고_못_가르면_멈춘다() -> None:
+    """맞닿은 두 판의 모서리는 중점 · 길이가 같다 — 아무거나 고르면 다른 판을 잡는다."""
+    row = {"midpoint": [0, 10, 0], "length": 20}
+    named = [
+        _line(1, (0, 0, 0), (0, 20, 0), "윗판"),
+        _line(2, (0, 0, 0), (0, 20, 0), "아랫판"),
+    ]
+    found = match_regions(_edge_region({**row, "body": "아랫판"}), [], edges=named)
+    assert found.edges == {"옆": [2]}
+    unnamed = [replace(one, body="") for one in named]
+    stuck = match_regions(_edge_region(row), [], edges=unnamed)
+    assert not stuck.ok and "2개라 가를 수 없습니다" in stuck.failures[0].reason
+    # 요소 크기는 둘 다 받아도 된다.
+    both = match_regions(_edge_region(row), [], edges=unnamed, coincident_edges=True)
+    assert both.edges == {"옆": [1, 2]}
+
+
+def test_구멍_둘레는_이음매가_달라도_찾는다() -> None:
+    """닫힌 모서리의 중점은 이음매의 맞은편이라 읽는 쪽마다 다를 수 있다 — 선 위에 있으면 된다.
+    반지름이 다른 동심원은 다른 모서리다."""
+
+    def circle(number: int, r: float, count: int) -> EdgeRecord:
+        points = tuple(
+            (
+                10 + r * math.cos(k * math.tau / count),
+                10 + r * math.sin(k * math.tau / count),
+                0.0,
+            )
+            for k in range(count + 1)
+        )
+        return EdgeRecord(number, points[count // 2], math.tau * r, points)
+
+    row = {"midpoint": [10, 14, 0], "length": 25.133, "radius": 4.0}
+    # 여섯 칸으로 성기게 나눈 원 — 현이 호에서 0.54 mm 안으로 들어온다.
+    for count in (6, 64):
+        found = match_regions(
+            _edge_region(row), [], edges=[circle(1, 4.0, count), circle(2, 4.6, count)]
+        )
+        assert found.edges == {"옆": [1]}, count

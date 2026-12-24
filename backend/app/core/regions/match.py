@@ -32,6 +32,19 @@ CompCore faeede1(2026-11-01)부터 곡면의 중심도 넓이 무게중심이라
 
 조용히 빼면 구속 없는 해석이 끝까지 돌고, 결과는 0 Hz 여섯 개를 달고 나온다 — 그것을 사람은
 「해석이 됐다」 로 읽는다. CompCore 도 같은 이유로 못 푼 이름을 `unresolved` 에 남긴다.
+
+## 모서리는 **중점과 길이**로 짝짓는다 (2026-12-25)
+
+지문은 `{midpoint, length, radius?}` 다(mm — 면 지문과 같은 `length_units.regions`). 부르는
+쪽이 형상의 모서리(`EdgeRecord`)를 주면 짝짓고, 안 주면 전처럼 「면 그룹만」 으로 막는다.
+허용오차는 면과 같은 규칙(모델 크기의 0.2 % · 적어도 0.5 mm, 길이 5 %)인데,
+**짧은 모서리는 그 길이의 1/4 안으로 더 좁힌다** — 0.5 mm 떨어진 이웃 모서리로 새지 않게.
+닫힌 모서리(구멍 둘레)와 굽은 모서리는 중점이 이음매 · 매개변수에 달려 있어
+「지문의 중점이 그 선 위에 있나」 로 잰다.
+
+면과 다른 점이 하나 더 있다: **똑같이 맞는 모서리가 둘이면 고르지 않고 멈춘다**
+(`AMBIGUOUS_GAP`). 면은 법선 · 파트가 가르지만, 모서리는 맞닿은 두 판의 것이
+중점 · 길이까지 같을 수 있다.
 """
 
 from __future__ import annotations
@@ -92,6 +105,33 @@ class FaceRecord:
         )
 
 
+#: 두 모서리의 거리가 이만큼(mm) 안에서 같으면 어느 쪽인지 가를 수 없다 — 지문이 소수 셋째
+#: 자리까지라 그보다 넉넉한 값이다.
+AMBIGUOUS_GAP = 0.01
+
+
+@dataclass(frozen=True)
+class EdgeRecord:
+    """형상의 모서리 하나 — 메시(gmsh)나 Mechanical 에서 옮긴다. 길이는 mm."""
+
+    id: int
+    midpoint: tuple[float, float, float]
+    """길이의 절반 자리."""
+    length: float
+    points: tuple[tuple[float, float, float], ...] = ()
+    """모서리를 따라 차례로 놓인 점들 — 닫힌 · 굽은 모서리를 잴 때 쓴다."""
+    radius: float | None = None
+    body: str = ""
+    """이 모서리가 속한 파트 이름(모르면 빈 글자)."""
+
+    @property
+    def straight(self) -> bool:
+        """점들이 한 직선 위에 있나(점을 모르면 곧다고 본다)."""
+        if len(self.points) < 2:
+            return True
+        return self.length - math.dist(self.points[0], self.points[-1]) <= 1e-6 * self.length
+
+
 @dataclass
 class MatchFailure:
     """왜 못 찾았나.
@@ -109,6 +149,8 @@ class MatchFailure:
 @dataclass
 class RegionMatch:
     faces: dict[str, list[int]] = field(default_factory=dict)
+    edges: dict[str, list[int]] = field(default_factory=dict)
+    """모서리 영역 — `faces` 와 겹치지 않는다(한 영역은 한 종류다)."""
     failures: list[MatchFailure] = field(default_factory=list)
 
     @property
@@ -229,12 +271,146 @@ def _score(wanted: dict[str, Any], face: FaceRecord, scale: float) -> tuple[bool
     return True, distance, ""
 
 
+def _on_segment(
+    point: tuple[float, float, float],
+    first: tuple[float, float, float],
+    second: tuple[float, float, float],
+) -> float:
+    """점에서 선분까지의 거리."""
+    along = [b - a for a, b in zip(first, second, strict=True)]
+    size = sum(one * one for one in along)
+    if size == 0:
+        return math.dist(point, first)
+    at = sum((p - a) * d for p, a, d in zip(point, first, along, strict=True)) / size
+    at = max(0.0, min(1.0, at))
+    foot = tuple(a + at * d for a, d in zip(first, along, strict=True))
+    return math.dist(point, foot)
+
+
+def _score_edge(
+    wanted: dict[str, Any], edge: EdgeRecord, scale: float
+) -> tuple[bool, float, str]:
+    """모서리 하나의 (짝인가, 얼마나 가까운가, 아니라면 왜)."""
+    middle = _triple(wanted.get("midpoint"))
+    if middle is None:
+        return False, math.inf, "중점 좌표가 없습니다"
+    distance = math.dist(middle, edge.midpoint)
+    if not edge.straight:
+        distance = min(
+            distance,
+            *(
+                _on_segment(middle, a, b)
+                for a, b in zip(edge.points, edge.points[1:], strict=False)
+            ),
+        )
+    owner = str(wanted.get("body") or "")
+    if owner.strip() and edge.body and edge.body != owner:
+        return False, distance, f"다른 파트(「{edge.body}」)의 모서리입니다"
+    try:
+        length = float(wanted.get("length") or 0.0)
+    except (TypeError, ValueError):
+        length = 0.0
+    if length <= 0:
+        return False, distance, "길이가 없습니다"
+    limit = min(max(PLANE_TOLERANCE_RATIO * scale, PLANE_TOLERANCE_MIN), length / 4)
+    radius = wanted.get("radius")
+    if radius is not None and not edge.straight:
+        # 성긴 메시의 점들은 호를 현으로 깎는다 — 그 활꼴 높이만큼은 우리가 만든 어긋남이다.
+        chord = max(
+            math.dist(a, b) for a, b in zip(edge.points, edge.points[1:], strict=False)
+        )
+        half = min(chord / 2, float(radius))
+        limit += float(radius) - math.sqrt(float(radius) ** 2 - half**2)
+    if distance > limit:
+        return False, distance, f"중점이 {distance:.2f}mm 떨어져 있습니다(한계 {limit:.2f})"
+    ratio = abs(edge.length - length) / length
+    if ratio > AREA_TOLERANCE_RATIO:
+        return False, distance, f"길이가 {ratio * 100:.0f}% 다릅니다"
+    if (
+        radius is not None
+        and edge.radius is not None
+        and abs(edge.radius - float(radius)) > max(RADIUS_TOLERANCE, 0.01 * float(radius))
+    ):
+        return False, distance, f"반지름이 다릅니다({edge.radius:g} ≠ {radius})"
+    return True, distance, ""
+
+
+def is_edge(row: Any) -> bool:
+    """모서리 지문인가."""
+    return isinstance(row, dict) and "midpoint" in row
+
+
+def _match_edges(
+    name: str,
+    rows: list[Any],
+    edges: list[EdgeRecord],
+    scale: float,
+    result: RegionMatch,
+    *,
+    coincident: bool,
+) -> None:
+    """모서리 영역 하나 — 지문마다 모서리 하나. 한 면이 모서리 여럿으로 나뉘었으면 지문도
+    그만큼 온다. **같은 지문이 두 번 오면 한 번만 센다** — 판의 윗면 모서리와 아랫면 모서리를
+    함께 고르면 중간면에서는 같은 모서리다."""
+    found: list[int] = []
+    seen: set[tuple[Any, ...]] = set()
+    for index, wanted in enumerate(rows):
+        if not is_edge(wanted):
+            result.failures.append(
+                MatchFailure(name, index, "모서리와 면이 한 그룹에 섞여 있습니다", {})
+            )
+            continue
+        key = (str(wanted.get("midpoint")), wanted.get("length"), wanted.get("body"))
+        if key in seen:
+            continue
+        seen.add(key)
+        hits: list[tuple[float, EdgeRecord]] = []
+        nearest: tuple[float, EdgeRecord, str] | None = None
+        for edge in edges:
+            if edge.id in found:
+                continue
+            ok, distance, why = _score_edge(wanted, edge, scale)
+            if ok:
+                hits.append((distance, edge))
+            elif nearest is None or distance < nearest[0]:
+                nearest = (distance, edge, why)
+        hits.sort(key=lambda pair: pair[0])
+        same = [edge for distance, edge in hits if distance - hits[0][0] <= AMBIGUOUS_GAP]
+        if same and (len(same) == 1 or coincident):
+            found += [edge.id for edge in same]
+            continue
+        if same:
+            gap, close = hits[0]
+            reason = f"중점 · 길이가 같은 모서리가 {len(same)}개라 가를 수 없습니다"
+        elif nearest is not None:
+            gap, close, reason = nearest
+        else:
+            result.failures.append(MatchFailure(name, index, "후보 모서리가 없습니다", {}))
+            continue
+        result.failures.append(
+            MatchFailure(
+                region=name,
+                index=index,
+                reason=reason,
+                wanted=dict(wanted),
+                nearest={
+                    "id": close.id,
+                    "midpoint": list(close.midpoint),
+                    "length": close.length,
+                    "distance": round(gap, 3),
+                },
+            )
+        )
+    if found:
+        result.edges[name] = found
+
+
 def not_a_face(rows: list[Any]) -> str:
     """면이 아닌 지문이면 그 종류 이름. 면이면 빈 글자.
 
     CAD 의 선택 그룹은 면 · 엣지 · 점 · 바디를 담을 수 있고(CompCore 3장), 지문의 모양이 종류
-    마다 다르다 — 엣지는 `midpoint` · `length`, 점은 `point`, 바디는 `volume` 이다. 우리 매처는
-    면만 안다.
+    마다 다르다 — 엣지는 `midpoint` · `length`, 점은 `point`, 바디는 `volume` 이다. 매처는
+    면과, 모서리를 받은 자리에서는 모서리를 안다(`match_regions(edges=…)`).
     조건 읽기(`conditions.read`)도 이것으로 막는다 — 미리보기와 모델링이 같은 말을 해야 한다.
     """
     first = rows[0] if rows and isinstance(rows[0], dict) else {}
@@ -256,8 +432,14 @@ def match_regions(
     faces: list[FaceRecord],
     *,
     wanted_regions: list[str] | None = None,
+    edges: list[EdgeRecord] | None = None,
+    coincident_edges: bool = False,
 ) -> RegionMatch:
     """`topology.json` 의 영역들을 형상의 면 번호로 푼다.
+
+    `edges` 를 주면 **모서리 지문의 영역**도 푼다(`RegionMatch.edges`) — 안 주면 모서리를
+    못 쓰는 자리(접촉 · 볼트 · 법선 지지)라 「면 그룹만」 으로 막는다. `coincident_edges` 는
+    같은 자리의 모서리가 여럿이면 다 집는다 — 요소 크기처럼 다 받아도 되는 데만 쓴다.
 
     `wanted_regions` 를 주면 **그것만** 푼다 — 스펙이 쓰지도 않는 영역이 안 풀렸다고 해석을
     막을 이유는 없다.
@@ -283,6 +465,10 @@ def match_regions(
             result.failures.append(
                 MatchFailure(name, 0, "topology.json 에 없는 영역입니다", {})
             )
+            continue
+
+        if edges is not None and any(is_edge(one) for one in wanted_faces):
+            _match_edges(name, wanted_faces, edges, scale, result, coincident=coincident_edges)
             continue
 
         kind = not_a_face(wanted_faces)

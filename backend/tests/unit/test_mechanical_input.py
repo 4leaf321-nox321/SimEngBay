@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.mechanical.build import _check_input_complete
+from app.core import units
+from app.core.mechanical.build import _check_input_complete, _place_sheets
 from app.core.stages import StageFailure
 
 
@@ -157,3 +158,30 @@ def test_탄성_지지마다_면_요소를_그_면의_절점으로_짝짓는다(
         "옆": frozenset(range(11, 19)),
     }
     assert foundation_elements(dat, faces) == {"끝": [3511, 3512], "옆": [3600]}
+
+
+@pytest.mark.parametrize("system", [units.MM_N_TONNE, units.SI])
+def test_쉘_파트는_어느_단위계로_보내도_중간면을_찾는다(system: units.UnitSystem) -> None:
+    """Mechanical 의 바디 값은 활성 단위계를, 점 파일의 지문은 늘 mm 를 따른다 — 환산하지
+    않아 SI 로 보낸 쉘 모델이 「형상 0.0 mm²」 로 멈췄다(2026-12-25)."""
+
+    def value(mm: float, power: int = 1) -> SimpleNamespace:
+        return SimpleNamespace(Value=mm / system.length_mm**power)
+
+    def sheet(x: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            CentroidX=value(x),
+            CentroidY=value(10.0),
+            CentroidZ=value(0.0),
+            SurfaceArea=value(2000.0, 2),
+        )
+
+    left, right = sheet(50.0), sheet(150.0)
+    rows = [
+        {"name": "오른쪽", "area": 2000.0, "centroid": [150.0, 10.0, 0.0]},
+        {"name": "왼쪽", "area": 2000.0, "centroid": [50.0, 10.0, 0.0]},
+    ]
+    found = _place_sheets(
+        [left, right], {"midsurface": {"bodies": rows}}, {"왼쪽": 1.0, "오른쪽": 1.0}, system
+    )
+    assert found == {"왼쪽": left, "오른쪽": right}

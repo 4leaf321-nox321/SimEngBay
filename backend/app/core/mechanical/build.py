@@ -158,7 +158,7 @@ def build(
         # **파트별 설정** — 형상을 읽은 직후에 건다(메시 · 물성 · 조건이 모두 그 뒤다). 캐시는
         # 그 설정까지 담고(열쇠에 들어간다 — `_cache_path`), 다시 열면 이미 걸려 있다.
         placed = _place_body_settings(given_conditions, bodies, topology or {}, system)
-        sheet_of = _place_sheets(sheets, topology or {}, shells) if shells else {}
+        sheet_of = _place_sheets(sheets, topology or {}, shells, system) if shells else {}
         if not reused:
             _apply_body_settings(app, placed, bodies, system)
             _apply_whole_method(app, given_conditions, placed, bodies)
@@ -2729,10 +2729,17 @@ def _import_midsurface(app: Any, workdir: Path, shells: dict[str, float]) -> lis
 
 
 def _place_sheets(
-    sheets: list[Any], topology: dict[str, Any], shells: dict[str, float]
+    sheets: list[Any],
+    topology: dict[str, Any],
+    shells: dict[str, float],
+    system: units.UnitSystem,
 ) -> dict[str, Any]:
     """면 바디 → 쉘 파트. 점 파일 `midsurface.bodies[]` 의 **무게중심 · 넓이**로 짝짓는다
-    (`_mid.step` 의 셸에는 이름이 없다 — CompCore v0.8.1 이 그 둘을 싣는다)."""
+    (`_mid.step` 의 셸에는 이름이 없다 — CompCore v0.8.1 이 그 둘을 싣는다).
+
+    바디의 값은 활성 단위계를, 지문은 늘 mm 를 따라 환산한다(`_body_records` 와 같다) — 안 하면
+    SI 로 보낸 쉘 모델이 「형상 0.0 mm²」 로 멈춘다(실측 2026-12-25)."""
+    scale = system.length_mm
     rows = [
         one
         for one in (topology.get("midsurface") or {}).get("bodies") or []
@@ -2745,16 +2752,16 @@ def _place_sheets(
 
         def gap(body: Any, centre: list[float] = centre) -> float:
             here = (
-                float(body.CentroidX.Value),
-                float(body.CentroidY.Value),
-                float(body.CentroidZ.Value),
+                float(body.CentroidX.Value) * scale,
+                float(body.CentroidY.Value) * scale,
+                float(body.CentroidZ.Value) * scale,
             )
             return sum((here[axis] - centre[axis]) ** 2 for axis in range(3))
 
         if not left:
             break
         pick = min(left, key=gap)
-        area = float(pick.SurfaceArea.Value)
+        area = float(pick.SurfaceArea.Value) * scale**2
         wanted = float(row.get("area") or 0.0)
         if wanted and abs(area - wanted) / wanted > 0.02:
             raise StageFailure(

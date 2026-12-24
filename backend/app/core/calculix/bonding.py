@@ -39,11 +39,14 @@
 - **본딩한 강체끼리는 한 강체로 합친다**(`_join_bonded`, 2026-12-25) — 붙은 강체 둘은 같은
   움직임이라 강체 하나와 똑같다. 마찰 · 무마찰 · 분리 없음 · rough 는 강체끼리 풀 것이 없어
   그대로 막는다.
-- **구속된 절점은 주(master) 쪽에 두지 않는다** — 고정 절점이 주 면에 있으면 종에서 넘어온
-  힘이 그 절점의 반력(RF)에 안 들어간다(강체 묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린
-  나사 구멍을 주로 두었더니 볼트 조립의 바닥 반력이 600 N 이 아니라 428 N 이었다
-  (2026-11-16). 구속 절점이 적은 쪽을 주로 고르고, 그래도 남으면 그 절점이 든 주 요소면을
-  뺀다. 종 쪽의 구속 절점은 ccx 가 묶지 않는다.
+- **구속된 절점이 주(master) 면에 있으면 종에서 넘어온 힘이 그 반력(RF)에 안 들어간다**(강체
+  묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린 나사 구멍을 주로 두었더니 볼트 조립의 바닥
+  반력이 600 N 이 아니라 428 N 이었다(2026-11-16). 그 몫은 식의 계수로 되돌린다
+  (`lever.Result.shares`, 2026-12-25). 전에는 구속 절점이 든 주 요소면을 뺐는데, 대칭면이
+  접합선을 가로지르면 그 자리의 종 절점이 안 묶여 이음이 물러졌다(반력 1000 → 944 N, 모서리
+  응력 10 → 19.5 MPa). 구속 절점이 적은 쪽을 주로 고르는 것은 그대로다.
+- **접합면에 구속이 걸리면 늘 lever 다**(`_held`) — `CALCULIX_BONDING=tie` 라도. 종 쪽의 구속
+  절점은 `*TIE` 가 묶지 않아 그 면을 당기거나 고정하면 상대 파트가 떨어졌다.
 - 한 절점은 한 묶음의 종이다 — **한 종 면이 두 접촉에 걸리면 절점마다 가까운 주 면의 접촉에**
   준다(`_share_slaves`, 2026-11-20). 전에는 먼저 묶인 접촉이 그 면의 절점을 다 가져가 뒤 접촉은
   0개인데도 「적용」 으로 적혔고 그 바디가 떴다(r2 의 질량). 종 절점이 안 남은 접촉은 걸지 않고
@@ -95,6 +98,10 @@ PINBALL_RATIO = 0.5
 #: 하고, 설계 틈새(핸드폰 부품 0.05 ~ 0.2 mm)보다 작아야 한다. CompCore 가 그 두 바디의 틈을
 #: 알렸으면 그보다 작게 줄인다(`GAP_SHARE`).
 AUTO_RATIO = 0.02
+#: 쉘 절점이 상대 쉘의 삼각형 밖으로 이만큼(크기에 견줌) 넘게 비켜나면 겹친 자리가 아니다.
+SHEET_ASIDE = 0.02
+#: 두 쉘의 면이 이 각(도) 안에서 나란해야 겹친 자리다 — 모서리가 닿은 T 자를 거른다.
+SHEET_TILT = 20.0
 #: CompCore 가 알린 틈이 있으면 자동 묶음의 반경을 그 틈 x 이것 아래로 — 후보는 두 배 반경에서
 #: 고르므로(`_automatic`) 그래도 틈보다 작다.
 GAP_SHARE = 0.4
@@ -142,6 +149,8 @@ class Bonding:
     """맞닿았는데 접촉이 없는 바디 쌍 — `{a, b, nodes, at}`(선언이 있을 때만 잰다)."""
     sliding: list[dict[str, Any]] = field(default_factory=list)
     """미끄럼으로 푼 접촉 — `{contact, kind, bodies}`."""
+    held_rows: list[tuple[int, dict[tuple[int, int], float]]] = field(default_factory=list)
+    """미끄럼 묶음의 종 절점 중 구속에 걸린 것의 식 — `lever.apply` 가 함께 푼다."""
     empty: list[str] = field(default_factory=list)
     """종 절점이 하나도 안 남아 **걸지 않은** 접촉 — 요약의 `bond_warning` 에 든다."""
 
@@ -358,7 +367,8 @@ def _declared(
             rings = [
                 ring for face in plan.master_side for ring in mesh.face_rings.get(face, [])
             ]
-            rows = slide_rows(mesh.nodes, slaves - fixed, rings, radius)
+            every = slide_rows(mesh.nodes, slaves, rings, radius)
+            rows = [row for row in every if row[0] not in fixed]
             made.ties.append(
                 deck_writer.Slide(
                     contact=pair.name,
@@ -367,7 +377,10 @@ def _declared(
                     tolerance=radius,
                 )
             )
-            slaves = {row[0] for row in rows}
+            made.held_rows += slide_equations(
+                [row for row in every if row[0] in fixed], bonded=False
+            )
+            slaves = {row[0] for row in every}
             made.sliding.append(
                 {
                     "contact": pair.name,
@@ -382,16 +395,15 @@ def _declared(
                 radius,
             )
         else:
-            masters = _free_faces(
-                [
-                    (triangle, hit)
-                    for face in plan.master_side
-                    for triangle in mesh.face_triangles.get(face, [])
-                    if (hit := lookup.get(frozenset(triangle))) is not None
-                ],
-                fixed,
-            )
-            if lever_mode:
+            triangles = [
+                triangle
+                for face in plan.master_side
+                for triangle in mesh.face_triangles.get(face, [])
+            ]
+            masters = [
+                hit for one in triangles if (hit := lookup.get(frozenset(one))) is not None
+            ]
+            if lever_mode or _held(triangles, slaves, fixed):
                 # **간극을 둔 채 구속식으로** — 식은 덱을 다 쓴 뒤 넣는다(`lever.apply`).
                 made.ties.append(
                     deck_writer.Lever(
@@ -550,8 +562,8 @@ def _linearized(
       CompCore 의 조립 점검, 2026-11-16). 모달의 rough(미끄러지지 않는다)는 Ansys 와 같다.
     - 모달의 마찰은 붙여 푼다 — Ansys 도 붙여 풀지만 벌칙 강성만큼 물러 조금 낮다.
     - 강체와의 접촉이라 강체에 넣었으면 미끄러지지 못한다.
-    - 힘으로 미는 정적의 마찰 · 무마찰 · rough 는 붙은 것으로 풀었다(접촉 쌍은 변위로 당길
-      때만).
+    - 하중도 강제 변위도 없는 정적의 마찰 · 무마찰 · rough 는 붙은 것으로 풀었다. 힘으로
+      밀거나 변위로 당기면 접촉 쌍으로 푼다(`build` 의 `use_contact`).
     """
     if pair.kind == "bonded":
         return None
@@ -567,7 +579,7 @@ def _linearized(
             "풀지만 접촉의 벌칙 강성만큼 물러 주파수가 조금 낮게 나옵니다(실측 5.3%)."
         )
     if pair.kind in deck_writer.NONLINEAR_CONTACTS:
-        return "하중으로 미는 정적이라 면을 묶어 **붙은 것으로** 풀었습니다."
+        return "하중이 없는 정적이라 면을 묶어 **붙은 것으로** 풀었습니다."
     return None
 
 
@@ -578,13 +590,31 @@ def _fixed_count(mesh: Any, faces: list[int], fixed: set[int]) -> int:
     return len(members & fixed)
 
 
-def _free_faces(
-    rows: list[tuple[tuple[int, int, int], tuple[int, str]]], fixed: set[int]
-) -> list[tuple[int, str]]:
-    """주 요소면에서 **구속 절점이 든 것을 뺀다** — 다 빠지면 그대로 둔다(묶음이 없어지면 더
-    나쁘다). 주 면의 구속 절점은 종에서 넘어온 힘을 반력에 안 넣는다."""
-    free = [hit for triangle, hit in rows if not fixed.intersection(triangle)]
-    return free if free else [hit for _, hit in rows]
+def _held(triangles: list[tuple[int, int, int]], slaves: set[int], fixed: set[int]) -> bool:
+    """접합면이나 그 모서리에 구속이 걸렸나 — 그러면 `CALCULIX_BONDING=tie` 라도 lever 로
+    묶는다. `*TIE` 는 쥔 종 절점을 통째로 안 묶고, 주 면으로 돌릴 길도 없다."""
+    return bool(fixed & slaves) or any(fixed.intersection(one) for one in triangles)
+
+
+def slide_equations(
+    rows: Sequence[tuple[int, tuple[float, float, float], tuple[tuple[int, float], ...]]],
+    *,
+    bonded: bool,
+) -> list[tuple[int, dict[tuple[int, int], float]]]:
+    """`deck.Slide` 의 줄 → (종 절점, 식 Σ c u = 0) — 구속에 걸린 종 절점은 `lever.apply` 가
+    덱의 구속과 함께 푼다."""
+    out: list[tuple[int, dict[tuple[int, int], float]]] = []
+    for slave, normal, masters in rows:
+        ways = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)] if bonded else [normal]
+        for way in ways:
+            equation = {
+                (node, axis + 1): sign * way[axis]
+                for node, sign in ((slave, 1.0), *((one, -w) for one, w in masters))
+                for axis in range(3)
+                if abs(sign * way[axis]) > 1e-12
+            }
+            out.append((slave, equation))
+    return out
 
 
 def _rigid_owner(
@@ -695,14 +725,9 @@ def _automatic(
                 made.applied.append(label)
             else:
                 count += 1
-                faces = _free_faces(
-                    [
-                        (one, hit)
-                        for one in triangles
-                        if (hit := lookup.get(frozenset(one))) is not None
-                    ],
-                    fixed or set(),
-                )
+                faces = [
+                    hit for one in triangles if (hit := lookup.get(frozenset(one))) is not None
+                ]
                 made.ties.append(
                     deck_writer.Lever(
                         contact=label,
@@ -711,7 +736,7 @@ def _automatic(
                         master_faces=faces,
                         tolerance=reach_here,
                     )
-                    if bonding_mode() == "lever"
+                    if bonding_mode() == "lever" or _held(triangles, near, fixed or set())
                     else deck_writer.Tie(
                         contact=label,
                         name=f"AUTO{count}",
@@ -989,6 +1014,148 @@ def slide_rows(
             shape = (la, lb, lc)
         rows.append((node, unit, tuple(zip(ring[: len(shape)], shape, strict=True))))
     return rows
+
+
+def widest_gap(
+    nodes: dict[int, tuple[float, float, float]],
+    rows: list[tuple[int, tuple[float, float, float], tuple[tuple[int, float], ...]]],
+) -> float:
+    """`slide_rows` 의 종 절점이 투영한 자리에서 **가장 멀리 떨어진 거리**(mm)."""
+    return max(
+        (
+            math.dist(
+                nodes[node],
+                [sum(weight * nodes[one][k] for one, weight in masters) for k in range(3)],
+            )
+            for node, _, masters in rows
+        ),
+        default=0.0,
+    )
+
+
+def sheet_equations(
+    nodes: dict[int, tuple[float, float, float]],
+    slaves: set[int],
+    slave_rings: list[list[int]],
+    rings: list[list[int]],
+    radius: float,
+    *,
+    sliding: bool,
+) -> list[tuple[int, dict[tuple[int, int], float]]]:
+    """쉘끼리의 묶음 — 종 절점마다 **두 중간면의 간격 d 를 둔 채** 묶는 식(Σ c u = 0).
+
+    주 쪽 중간면의 자리 x_p 에서 법선이 도는 만큼 간격이 옆으로 옮겨 간다:
+
+        u종 = Σ N_a u_a - d Σ ∇N_a (n · u_a)
+
+    (n 은 주 면의 법선, ∇ 는 면을 따른 기울기 — 얇은 판의 법선은 면과 함께 돈다.) 강체 운동을
+    그대로 만족하고, 겹친 판 둘이 두께가 합쳐진 판처럼 휜다. 병진만 묶으면(d 를 버리면) 두 판이
+    서로 미끄러져 두 장을 포갠 만큼만 단단하다. `sliding` 이면 법선 성분만 묶는다.
+
+    **주 면 위에 곧게 내려앉고, 제 면이 주 면과 나란한 절점만** 묶는다 — 겹친 자리 밖과 면에
+    선 판의 모서리는 뺀다."""
+    facing: dict[int, list[tuple[float, float, float]]] = {}
+    for ring in slave_rings:
+        a, b, c = (nodes[one] for one in ring[:3])
+        for node in ring:
+            facing.setdefault(node, []).append(_unit_normal(a, b, c))
+    parallel = math.cos(math.radians(SHEET_TILT))
+    out: list[tuple[int, dict[tuple[int, int], float]]] = []
+    by_ring = {tuple(ring[:3]): ring for ring in rings}
+    for node, _, masters in slide_rows(nodes, slaves, rings, radius):
+        ring = by_ring[tuple(one for one, _ in masters[:3])]
+        found = _on_sheet(nodes, nodes[node], ring)
+        if found is None:
+            continue
+        values, slopes, normal, gap = found
+        if not any(
+            abs(sum(p * q for p, q in zip(one, normal, strict=True))) >= parallel
+            for one in facing.get(node, [])
+        ):
+            continue
+        ways = [normal] if sliding else [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        for way in ways:
+            equation: dict[tuple[int, int], float] = {}
+            for axis in range(3):
+                if abs(way[axis]) > 1e-12:
+                    equation[(node, axis + 1)] = way[axis]
+            for master, value, slope in zip(ring, values, slopes, strict=False):
+                tilt = gap * sum(way[k] * slope[k] for k in range(3))
+                for axis in range(3):
+                    weight = -value * way[axis] + tilt * normal[axis]
+                    if abs(weight) > 1e-12:
+                        equation[(master, axis + 1)] = weight
+            out.append((node, equation))
+    return out
+
+
+def _unit_normal(
+    a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    """삼각형의 단위 법선(넓이가 0 이면 0)."""
+    u = [b[k] - a[k] for k in range(3)]
+    v = [c[k] - a[k] for k in range(3)]
+    cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    size = math.sqrt(sum(one * one for one in cross)) or 1.0
+    return (cross[0] / size, cross[1] / size, cross[2] / size)
+
+
+def _on_sheet(
+    nodes: dict[int, tuple[float, float, float]],
+    point: tuple[float, float, float],
+    ring: list[int],
+) -> tuple[list[float], list[list[float]], tuple[float, float, float], float] | None:
+    """점을 삼각형 쉘(꼭짓점 셋 · 중간 절점 셋)에 내린 자리 — (형상함수, 면을 따른 기울기, 단위
+    법선, 법선 쪽 간격). 그 삼각형 밖으로 비켜나면 `None`."""
+    a, b, c = (nodes[one] for one in ring[:3])
+    _, (la, lb, lc) = _closest(point, a, b, c)
+    u = [b[k] - a[k] for k in range(3)]
+    v = [c[k] - a[k] for k in range(3)]
+    if len(ring) >= 6:
+        values = [
+            la * (2 * la - 1),
+            lb * (2 * lb - 1),
+            lc * (2 * lc - 1),
+            4 * la * lb,
+            4 * lb * lc,
+            4 * lc * la,
+        ]
+        first = [1 - 4 * la, 4 * lb - 1, 0.0, 4 * (la - lb), 4 * lc, -4 * lc]
+        second = [1 - 4 * la, 0.0, 4 * lc - 1, -4 * lb, 4 * lb, 4 * (la - lc)]
+        spots = [nodes[one] for one in ring[:6]]
+        u = [sum(w * p[k] for w, p in zip(first, spots, strict=True)) for k in range(3)]
+        v = [sum(w * p[k] for w, p in zip(second, spots, strict=True)) for k in range(3)]
+    else:
+        values, first, second = [la, lb, lc], [-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0]
+        spots = [a, b, c]
+    here = [sum(w * p[k] for w, p in zip(values, spots, strict=True)) for k in range(3)]
+    cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+    area = math.sqrt(sum(one * one for one in cross))
+    if area == 0:
+        return None
+    normal = (cross[0] / area, cross[1] / area, cross[2] / area)
+    away = [point[k] - here[k] for k in range(3)]
+    gap = sum(away[k] * normal[k] for k in range(3))
+    aside = math.sqrt(sum((away[k] - gap * normal[k]) ** 2 for k in range(3)))
+    if aside > SHEET_ASIDE * math.sqrt(area):
+        return None
+    # 면의 기울기 — 접선 u · v 의 쌍대 벡터로(∇N = N,1 u* + N,2 v*).
+    uu, uv, vv = (
+        sum(p * q for p, q in zip(one, two, strict=True))
+        for one, two in ((u, u), (u, v), (v, v))
+    )
+    det = uu * vv - uv * uv
+    along = [(vv * u[k] - uv * v[k]) / det for k in range(3)]
+    across = [(uu * v[k] - uv * u[k]) / det for k in range(3)]
+    slopes = [
+        [p * along[k] + q * across[k] for k in range(3)]
+        for p, q in zip(first, second, strict=True)
+    ]
+    return values, slopes, normal, gap
 
 
 def near_nodes(

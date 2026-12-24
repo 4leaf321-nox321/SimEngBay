@@ -14,6 +14,7 @@ from app.core.calculix.bonding import (
     _linearized,
     _reported_gaps,
     near_nodes,
+    sheet_equations,
     slide_rows,
 )
 from app.core.calculix.deck import Slide, Tie
@@ -160,3 +161,45 @@ def test_종_절점을_가장_가까운_주_면에_2차_형상함수로_투영�
     weights = dict(masters)
     assert weights[4] == pytest.approx(1.0)
     assert sum(weights.values()) == pytest.approx(1.0)
+
+
+def test_쉘끼리의_식은_강체_운동을_그대로_둔다() -> None:
+    """겹친 두 중간면(간격 0.5) — 어떤 강체 운동에도 식이 0 이어야 회전을 잡지 않는다. 주 면의
+    법선이 도는 만큼 간격이 옆으로 옮겨 가는 항(기울기)이 그것을 만든다."""
+    nodes = {
+        1: (0.0, 0.0, 0.0),
+        2: (2.0, 0.0, 0.0),
+        3: (0.0, 2.0, 0.0),
+        4: (1.0, 0.0, 0.0),
+        5: (1.0, 1.0, 0.0),
+        6: (0.0, 1.0, 0.0),
+        11: (0.3, 0.4, 0.5),
+        12: (1.1, 0.4, 0.5),
+        13: (0.3, 1.2, 0.5),
+        14: (2.4, 0.4, 0.5),  # 주 면 밖으로 비켜났다
+        21: (0.5, 0.5, 0.5),
+        22: (0.9, 0.5, 0.5),
+        23: (0.5, 0.5, 1.5),
+    }
+    ring = [[1, 2, 3, 4, 5, 6]]
+    move, spin = (0.1, -0.2, 0.3), (0.4, 0.5, -0.6)
+
+    def rigid(node: int, axis: int) -> float:
+        x = nodes[node]
+        turn = (
+            spin[1] * x[2] - spin[2] * x[1],
+            spin[2] * x[0] - spin[0] * x[2],
+            spin[0] * x[1] - spin[1] * x[0],
+        )
+        return move[axis - 1] + turn[axis - 1]
+
+    flat = [[11, 12, 13], [12, 14, 13]]
+    for sliding, count in ((False, 9), (True, 3)):
+        found = sheet_equations(nodes, {11, 12, 13, 14}, flat, ring, 0.6, sliding=sliding)
+        assert len(found) == count
+        assert {node for node, _ in found} == {11, 12, 13}
+        for _, equation in found:
+            left = sum(c * rigid(node, axis) for (node, axis), c in equation.items())
+            assert left == pytest.approx(0.0, abs=1e-12)
+    # 면에 선 판의 모서리(T 자)는 나란하지 않아 묶지 않는다.
+    assert sheet_equations(nodes, {21, 22, 23}, [[21, 22, 23]], ring, 0.6, sliding=False) == []

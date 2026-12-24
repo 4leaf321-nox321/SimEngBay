@@ -37,6 +37,21 @@ ERROR_MARK = re.compile(r"\*ERROR|not converged|too many iterations", re.IGNOREC
 #: 정적 해석의 선형 솔버 — `auto`(메모리를 어림해 고른다, 기본) · `spooles` · `iterative`.
 LINEAR_SOLVER_ENV = "CALCULIX_LINEAR_SOLVER"
 ITERATIVE_LINE = "*STATIC, SOLVER=ITERATIVE CHOLESKY"
+#: **반복 솔버는 잔차를 다시 풀어 좁힌다**(2026-12-25). ccx 의 켤레 기울기는 잔차가 평균 힘의
+#: 어느 몫 아래면 멈추는데, 큰 힘과 무른 방향이 함께 있으면(당기며 옆으로도 미는 막대) 무른
+#: 쪽이 통째로 틀린 채 「수렴」 이다 — 옆 처짐 0.0575 mm 가 -0.0025 mm 였다. 본딩의 구속식과
+#: 상관없이 한 덩어리 막대도 같다. 비선형 절차로 풀면 남은 잔차를 하중으로 다시 풀므로(반복
+#: 개선) 직접 솔버의 답에 이르고, 못 이르면 ccx 가 실패로 끝낸다.
+#:
+#: 앞 칸은 잔차 / 평균 힘, 둘째 칸은 마지막 보정 / 최대 변위다(ccx 기본 0.005 · 0.01).
+REFINED = (
+    "*CONTROLS, PARAMETERS=FIELD",
+    "1e-5, 1e-3, , , 1e-5, 1e-5, 1e-3, 1e-8",
+    "*CONTROLS, PARAMETERS=TIME INCREMENTATION",
+    "20, 30, 9, 40, 30, 4, , 40",
+)
+#: 선형 덱을 비선형 절차로 보내는 항복 응력(MPa) — 닿지 않으므로 답은 선형 탄성 그대로다.
+NEVER_YIELDS = ("*PLASTIC", "1e20, 0.", "1.1e20, 1.")
 #: SPOOLES(직접 솔버)의 최대 메모리 어림 — (자유도, MB, 지수). 2차 사면체 자유도 16.5만에서
 #: 2,370 MB, 자유도의 1.4 제곱으로 는다(실측 2026-11-13, ccx 2.21: 11.0만 1,400 · 16.5만
 #: 2,370 · 28.9만 5,213 MB — 셋 다 4% 안). 반복 솔버는 같은 모델에 138 · 209 · 373 MB 였고
@@ -173,11 +188,27 @@ def plan_solver(text: str, available: float | None, *, dof: int | None = None) -
 
 
 def with_iterative(text: str) -> str:
-    """정적 단계의 `*STATIC` 을 반복 솔버(`ITERATIVE CHOLESKY`)로."""
-    return "\n".join(
-        ITERATIVE_LINE if line.strip().upper() == "*STATIC" else line
-        for line in text.splitlines()
-    ) + ("\n" if text.endswith("\n") else "")
+    """정적 단계의 `*STATIC` 을 반복 솔버(`ITERATIVE CHOLESKY`)로 — 잔차를 다시 풀어 좁히게
+    한다(`REFINED`).
+
+    선형 덱은 닿지 않는 항복 응력을 달아 비선형 절차로 보낸다. 큰 변형 · 소성 덱은 이미
+    그 절차라 재료를 건드리지 않는다(큰 변형에서 소성 재료는 탄성의 식이 다르다)."""
+    upper = text.upper()
+    linear = "NLGEOM" not in upper and "*PLASTIC" not in upper
+    out: list[str] = []
+    elastic = False
+    for line in text.splitlines():
+        head = line.strip().upper()
+        if elastic and head.startswith("*") and not head.startswith("**"):
+            out += NEVER_YIELDS
+            elastic = False
+        if linear and head.startswith("*ELASTIC"):
+            elastic = True
+        if head == "*STATIC":
+            out += [*REFINED, ITERATIVE_LINE]
+        else:
+            out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
 #: 고유치 덱(모달 · 선응력 모달 · 조화의 모드)은 **SPOOLES 를 한 스레드로** 푼다. 여러 스레드면
@@ -369,7 +400,18 @@ def solve(
             done = ccx.run(deck, timeout_seconds=timeout_seconds, env_extra=env_extra)
         except StageFailure as again:
             raise _with_estimate(again, plan, memory) from again
-    _judged(workdir, done)
+    try:
+        _judged(workdir, done)
+    except StageFailure as failure:
+        if not iterative or failure.code != "solver_failed":
+            raise
+        raise StageFailure(
+            "solver_failed",
+            f"{failure.message} 메모리가 모자라 반복 솔버로 풀었습니다 — 자유도 "
+            f"{plan.dof:,} · 직접 솔버 메모리 어림 {plan.estimate_mb:,.0f} MB. 요소를 "
+            "키우거나 메모리가 넉넉한 곳에서 다시 풀면 직접 솔버를 씁니다.",
+            details=failure.details,
+        ) from failure
 
     # **찾을 주파수 범위** — 범위 안이 모자라고 범위 위쪽에 못 닿았으면 모드를 늘려 다시 푼다.
     searched = mode_search.read(workdir / BOUNDARY_NAME)
@@ -448,6 +490,24 @@ def _moment_hint(workdir: Path) -> str:
     return f". {deck_writer.RIGID_PART_NOTE}" if rotators & held else ""
 
 
+def _contact_hint(workdir: Path, line: str) -> str:
+    """접촉 쌍으로 푼 정적이 증분을 못 넘었으면 — 가장 흔한 까닭은 접촉으로만 잡힌 파트가
+    미끄러지거나 떨어지는 것이다(정적 평형이 없다). 그 덱 · 그 실패가 아니면 빈 글."""
+    if not re.search(r"cutback|increment size", line):
+        return ""
+    try:
+        text = (workdir / "model.inp").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if "*CONTACT PAIR" not in text:
+        return ""
+    return (
+        ". 마찰 · 무마찰 접촉으로만 잡힌 파트는 옆으로 미는 힘이 마찰계수 x 누르는 힘에 "
+        "가까워지거나 면이 떨어지면 정적으로 버티지 못합니다. 그 파트를 다른 구속으로 "
+        "잡거나, 힘 대신 변위로 당기거나, 접촉을 본딩으로 두세요."
+    )
+
+
 def _judged(workdir: Path, done: Any) -> None:
     """ccx 한 번의 끝 — 로그를 남기고 **실패면 까닭을 달아 올린다**(종료 코드만 믿지
     않는다)."""
@@ -462,7 +522,9 @@ def _judged(workdir: Path, done: Any) -> None:
             found.group(0),
         )
         raise StageFailure(
-            "solver_failed", f"CalculiX 가 실패했습니다: {line[:200]}" + _moment_hint(workdir)
+            "solver_failed",
+            f"CalculiX 가 실패했습니다: {line[:200]}"
+            + (_moment_hint(workdir) or _contact_hint(workdir, line)),
         )
     if done.returncode != 0:
         raise StageFailure(

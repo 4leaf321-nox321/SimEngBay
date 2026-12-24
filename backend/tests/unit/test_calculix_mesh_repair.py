@@ -150,6 +150,41 @@ def test_자유도를_세고_정적_단계를_반복_솔버로_바꾼다() -> No
     assert "*STATIC\n" not in rewritten
 
 
+def test_반복_솔버는_잔차를_다시_풀어_좁힌다() -> None:
+    """ccx 의 켤레 기울기는 큰 힘에 견준 잔차로 멈춰 무른 방향이 틀린 채 끝난다 — 비선형
+    절차로 보내 잔차를 다시 풀게 한다. 선형 덱에만 닿지 않는 항복 응력을 단다."""
+    material = "*MATERIAL, NAME=M\n*ELASTIC\n2000, 0.3\n*DENSITY\n1e-9\n"
+    linear = with_iterative(material + STATIC_DECK).splitlines()
+    at = linear.index("*ELASTIC")
+    assert linear[at + 2 : at + 6] == [*solve_module.NEVER_YIELDS, "*DENSITY"]
+    assert linear[linear.index(ITERATIVE_LINE) - 4 : linear.index(ITERATIVE_LINE)] == [
+        *solve_module.REFINED
+    ]
+    # 큰 변형 · 진짜 소성이 든 덱은 이미 비선형 절차다 — 재료를 바꾸지 않는다.
+    large = with_iterative(material + STATIC_DECK.replace("*STEP", "*STEP, NLGEOM"))
+    assert "*PLASTIC" not in large and solve_module.REFINED[1] in large
+    yielding = material.replace("*DENSITY", "*PLASTIC\n250, 0\n*DENSITY")
+    assert with_iterative(yielding + STATIC_DECK).count("*PLASTIC") == 1
+
+
+def test_반복_솔버가_수렴하지_못하면_까닭을_달아_실패한다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(solve_module.LINEAR_SOLVER_ENV, "iterative")
+    (tmp_path / "model.inp").write_text(STATIC_DECK, encoding="utf-8")
+    monkeypatch.setattr(
+        tools,
+        "run",
+        lambda *_, **__: subprocess.CompletedProcess(
+            [], 201, stdout=" *ERROR: increment size smaller than minimum\n", stderr=""
+        ),
+    )
+    monkeypatch.setattr(tools, "ccx_bin", lambda: Path("/usr/bin/ccx"))
+    with pytest.raises(StageFailure, match="반복 솔버로 풀었습니다") as caught:
+        solve_module.solve(tmp_path)
+    assert caught.value.code == "solver_failed"
+
+
 def test_메모리가_모자랄_것_같은_정적만_반복_솔버로_고른다(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -368,3 +403,13 @@ def test_기울어진_면의_마찰_없는_지지는_절점마다_법선_구속�
     assert lines[1:] == ["2", "1, 3, -0.8, 1, 2, 0.6", "2", "2, 3, -0.8, 2, 2, 0.6"]
     flat, why, inclined = _frictionless("HOLD0", rule, {1, 2}, {"normal": [0.0, 0.0, -1.0]})
     assert not inclined and "HOLD0, 3, 3, 0.0" in flat
+
+
+def test_접촉_쌍이_증분을_못_넘으면_미끄러짐을_짚는다(tmp_path: Path) -> None:
+    line = "*ERROR: too many cutbacks"
+    deck = tmp_path / "model.inp"
+    deck.write_text("*CONTACT PAIR, INTERACTION=C0I\n", encoding="utf-8")
+    assert "마찰계수 x 누르는 힘" in solve_module._contact_hint(tmp_path, line)
+    assert solve_module._contact_hint(tmp_path, "*ERROR reading *NODE") == ""
+    deck.write_text(STATIC_DECK, encoding="utf-8")
+    assert solve_module._contact_hint(tmp_path, line) == ""

@@ -107,6 +107,8 @@ class Plan:
     #: 빼고 낸다 — 가속도 · 중력이 반력 절점에 얹은 몫(강체 파트면 그 파트의 무게 전부)이
     #: 빠진다(`_inertia_offsets`).
     reaction_offsets: dict[str, list[float]] = field(default_factory=dict)
+    #: 영역 → 종속 절점 → 3 x 3 — 본딩을 타고 온 힘의 몫(`add_shares`).
+    reaction_shares: dict[str, dict[str, list[list[float]]]] = field(default_factory=dict)
     #: 변형체 면 구속의 반력 영역 → (막는 병진 자유도 수, 막는 전역 축). 겹친 절점을 축마다
     #: 가를 때 쓴다(`_separate_reactions`).
     reaction_holds: dict[str, tuple[int, Axes]] = field(default_factory=dict)
@@ -119,11 +121,17 @@ class Plan:
     local_frames: dict[int, tuple[list[float], list[float]]] = field(default_factory=dict)
     #: 원격 변위로 면을 묶은 원격점들(기준점 · 회전 절점) — 결과에서 빼야 한다(`_finish`).
     remote_points: list[int] = field(default_factory=list)
+    #: 반력에 더할 몫(`reaction_offsets`)의 재료 — (더한 곳, 배율, 가속도, 회전, 하중 줄).
+    #: 본딩의 구속식을 타고 온 힘에도 같은 몫이 있다(`add_shares`).
+    pushes: list[tuple[dict[str, list[float]], float, list[float], list[Spin], list[str]]] = (
+        field(default_factory=list)
+    )
     #: 덱이 새로 세운 절점 — 탄성 지지의 땅 절점 · 볼트 예압의 기준점. 메시 밖이라 결과에서
     #: 뺀다(`_finish`). 다음에 세울 번호도 이것 다음이다.
     extra_nodes: list[int] = field(default_factory=list)
     tilted: dict[int, str] = field(default_factory=dict)
-    """기운 좌표계의 변위가 걸린 절점 → 구속 이름 — 본딩과 겹쳤는지 본다(`lever.apply`)."""
+    """기운 좌표계의 변위가 구속식으로 걸린 절점 → 구속 이름 — 본딩과 겹치면 반력을 못 읽는다
+    (`add_shares`)."""
     #: 덱이 새로 쓴 요소(스프링)의 마지막 번호 — 탄성 지지가 여럿이면 이어서 매긴다.
     last_element: int = 0
     #: 볼트 예압(`BoltSection`) — 기준점 · 구속식(모델), 조이는 단계의 줄(중력도 함께), 그
@@ -275,10 +283,13 @@ class Slide:
     3D 절점(중간면 ± 두께/2)을 모두 솔리드 면에 묶어, 두께만큼 떨어진 절점들이 **강체 회전을
     잡았다**(셸모델_시트받침조립 자유-자유 2.62 · 5.04 · 12.8 Hz). `*EQUATION` 은 원래 쉘 절점
     (펼친 절점의 평균 = 중간면)에 걸려 강체 운동과 맞는다."""
+    equations: tuple[tuple[int, dict[tuple[int, int], float]], ...] = ()
+    """(종 절점, 식 Σ c u = 0) — `rows` 로 못 적는 식(쉘끼리 — `bonding.sheet_equations`). 덱은
+    자리만 두고 `lever.apply` 가 덱의 구속과 함께 넣는다."""
 
     @property
     def slave_nodes(self) -> frozenset[int]:
-        return frozenset(row[0] for row in self.rows)
+        return frozenset({row[0] for row in self.rows} | {row[0] for row in self.equations})
 
     def lines(self) -> list[str]:
         """`*EQUATION` — 첫 항(종속)은 법선 성분이 가장 큰 자유도다(계수가 0 에 가까우면
@@ -1082,6 +1093,7 @@ def write_static(
             ]
             if any(vector):
                 plan.reaction_offsets[region] = vector
+        plan.pushes.append((plan.reaction_offsets, 1.0, pull, spins, plan.load_rows))
 
     # **변위로 당기는 시험은 하중이 없어도 답이 있다**(`Conditions.drives`) — 그립 고정 ·
     # 그립 강제 변위. 둘 다 없을 때만 막는다.
@@ -1138,6 +1150,7 @@ def _history_steps(
     같다). 단계 끝마다 반력 · 볼트 힘 · 변위 · 응력을 찍는다(`plan.steps`)."""
     amplitudes: list[str] = []
     entries: list[tuple[list[str], history.Table, dict[str, list[float]]]] = []
+    raw: list[tuple[list[float], list[Spin], list[str]]] = []
     for index, one in enumerate(loads, start=1):
         if one.kind == "bolt_pretension":
             continue  # 단면 · 조임 · 잠금은 위에서 세웠다(`_bolt_blocks`).
@@ -1153,6 +1166,7 @@ def _history_steps(
         pull = _gravity_of(rows) if one.kind in INERTIAL_LOADS else [0.0, 0.0, 0.0]
         spin = _spin_of(rows) if one.kind == "rotational_velocity" else None
         pushed = [] if one.kind in INERTIAL_LOADS or spin else rows
+        raw.append((pull, [spin] if spin else [], pushed))
         entries.append(
             (
                 _keyed(rows, [f"AMPLITUDE={name}"]),
@@ -1202,8 +1216,9 @@ def _history_steps(
             "*END STEP",
         ]
         shifted: dict[str, list[float]] = {}
-        for _rows, table, shift in entries:
+        for (_rows, table, shift), (pull, spins, pushed) in zip(entries, raw, strict=True):
             factor = history.at(table, step.end_time)
+            plan.pushes.append((shifted, factor, pull, spins, pushed))
             for region, vector in shift.items():
                 total = shifted.setdefault(region, [0.0, 0.0, 0.0])
                 for axis in range(3):
@@ -1629,9 +1644,6 @@ def _holds(
                 _slanted_reaction(plan, rule, name, members, parts, given, held_nodes, shapes)
                 plan.applied.append(f"displacement:{rule.region}")
                 continue
-            if plain.cs != rule.cs and not _on_axes(rule, given.frames):
-                # 전역 성분으로 옮겼어도 본딩한 면이면 같은 까닭으로 막는다.
-                plan.tilted.update(dict.fromkeys(members, rule.name))
             rows, why = _displacement(name, plain, members, length_mm)
             if why is not None:
                 plan.refused.append(why)
@@ -2132,6 +2144,7 @@ def _staged_steps(
             "*END STEP",
         ]
         shifted = offsets(pull, spins, pushed)
+        plan.pushes.append((shifted, 1.0, pull, spins, pushed))
         plan.cases.append({"name": case.name, "step": stage, "reaction_offsets": shifted})
         if last:
             plan.reaction_offsets = shifted
@@ -2174,6 +2187,99 @@ def _case_offsets(
         if any(vector):
             out[region] = vector
     return out
+
+
+#: 반력이 구속식을 타고 오는 종속 절점의 묶음 — 절점마다 힘을 찍는다.
+SHARED_SET = "BONDRF"
+
+
+def add_shares(
+    plan: Plan,
+    shares: dict[str, dict[int, list[list[float]]]],
+    joined: set[int],
+    nodes: dict[int, tuple[float, float, float]],
+    solids: dict[int, list[tuple[int, list[int]]]],
+    body_of: dict[str, int],
+    materials: list[Material],
+    shells: tuple[ShellSection, ...] | list[ShellSection],
+) -> None:
+    """**본딩의 구속식을 타고 온 힘을 반력에 넣는다**(`lever.Result.shares`). ccx 의 RF 는 그
+    절점에 닿은 요소의 내력뿐이라, 접합면이 구속에 걸리면 상대 파트가 준 힘이 빠진다. 종속
+    절점의 힘을 찍게 하고 추출이 식의 계수로 더한다 — 그 절점에 직접 걸린 하중의 몫도 같은
+    계수로 넘긴다.
+
+    접합면(`joined`)에 닿은 구속의 **막지 않은 축은 0** 이다 — 거기서 읽히는 힘은 구속이 버틴
+    것이 아니라 본딩이 넘긴 것이다."""
+    for region, (_, axes) in plan.reaction_holds.items():
+        names = plan.reaction_sets.get(region)
+        if names is None or not plan.reaction_nodes[region] & joined:
+            continue
+        row = names if isinstance(names, list) else [names, names, names]
+        if all(axes):
+            continue
+        plan.reaction_sets[region] = [
+            name if axis else None for name, axis in zip(row, axes, strict=True)
+        ]
+        for target, *_ in plan.pushes:
+            if region in target:
+                target[region] = [
+                    value if axis else 0.0
+                    for value, axis in zip(target[region], axes, strict=True)
+                ]
+    for region in [
+        one
+        for one in plan.reaction_sets
+        if any(node in plan.tilted and node in joined for node in plan.reaction_nodes[one])
+    ]:
+        # 기운 구속식과 본딩 식이 한 절점에서 만나면 어느 쪽이 버틴 힘인지 가를 수 없다.
+        del plan.reaction_sets[region]
+        shares.pop(region, None)
+        plan.skipped.append(
+            condition_model.Note(
+                f"영역 「{region}」 반력",
+                "본딩한 면이나 그 모서리에 축이 전역과 다른 좌표계의 변위를 걸어 반력을 읽지 "
+                "않았습니다 — 구속은 걸렸습니다.",
+            )
+        )
+    if not shares or not plan.printed_sets:
+        return
+    carriers = sorted({node for rows in shares.values() for node in rows})
+    single = {str(node): frozenset({node}) for node in carriers}
+    zero = [0.0, 0.0, 0.0]
+    for target, factor, pull, spins, rows in plan.pushes:
+        inertia = (
+            _inertia_offsets(single, pull, nodes, solids, body_of, materials, shells, spins)
+            if any(pull) or spins
+            else {}
+        )
+        pushed = _load_offsets(single, rows, nodes, solids, shells, plan.local_frames)
+        for region, matrices in shares.items():
+            total = list(target.get(region, zero))
+            for node, matrix in matrices.items():
+                mine, theirs = inertia.get(str(node), zero), pushed.get(str(node), zero)
+                for axis in range(3):
+                    total[axis] += factor * sum(
+                        matrix[axis][j] * (mine[j] + theirs[j]) for j in range(3)
+                    )
+            if any(total):
+                target[region] = total
+    lines: list[str] = []
+    printed = False
+    for line in plan.text.split("\n"):
+        if line.startswith("*STEP") and not any(
+            one.startswith(f"*NSET, NSET={SHARED_SET}") for one in lines
+        ):
+            lines += _nset(SHARED_SET, set(carriers))
+        printed = printed or line.endswith("TOTALS=ONLY, GLOBAL=YES")
+        if line.startswith("*NODE FILE") and printed:
+            lines += [f"*NODE PRINT, NSET={SHARED_SET}, GLOBAL=YES", "RF"]
+            printed = False
+        lines.append(line)
+    plan.text = "\n".join(lines)
+    plan.reaction_shares = {
+        region: {str(node): matrix for node, matrix in matrices.items()}
+        for region, matrices in shares.items()
+    }
 
 
 def _bolt_prints(plan: Plan, suffix: str, only: list[str] | None = None) -> list[str]:
@@ -2412,11 +2518,6 @@ def _rigid_hold(
     return lines, tilts, None
 
 
-def _on_axes(rule: condition_model.Constraint, frames: list[condition_model.Frame]) -> bool:
-    """구속의 좌표계가 전역과 나란한가."""
-    return any(one.name == rule.cs and _aligned(one) for one in frames)
-
-
 def _aligned(frame: condition_model.Frame) -> bool:
     """좌표계의 축이 전역 X · Y · Z 와 나란한가(원점만 옮긴 계)."""
     axes = (frame.x_axis, frame.y_axis, frame.z_axis)
@@ -2589,7 +2690,7 @@ def _shared_supports(
             if origin is None or not isinstance(axis, list):
                 continue
             for node in shared:
-                basis = _cylinder_basis(nodes, node, (origin, [float(one) for one in axis]))
+                basis = cylinder_basis(nodes, node, (origin, [float(one) for one in axis]))
                 for hold, way in zip(
                     (rule.radial, rule.tangential, rule.axial), basis or (), strict=False
                 ):
@@ -3714,7 +3815,7 @@ def _moment_bodies(
     return lines
 
 
-def _cylinder_basis(
+def cylinder_basis(
     nodes: dict[int, tuple[float, float, float]] | None,
     node: int,
     frame: tuple[list[float], list[float]],
@@ -3750,7 +3851,7 @@ def _to_local(
     좌표를 모르면(있을 수 없는 일이지만) 바꾸지 않고 둔다 — 틀린 변환보다 안 바꾸는 편이 덜
     위험하다.
     """
-    basis = _cylinder_basis(nodes, node, frame)
+    basis = cylinder_basis(nodes, node, frame)
     if basis is None:
         return vector
     return [sum(vector[index] * one[index] for index in range(3)) for one in basis]
@@ -3763,7 +3864,7 @@ def _to_global(
     frame: tuple[list[float], list[float]],
 ) -> list[float]:
     """원통 국부 성분(반경 · 접선 · 축) → 전역 성분 — `_to_local` 의 역이다."""
-    basis = _cylinder_basis(nodes, node, frame)
+    basis = cylinder_basis(nodes, node, frame)
     if basis is None:
         return vector
     return [sum(vector[k] * basis[k][index] for k in range(3)) for index in range(3)]

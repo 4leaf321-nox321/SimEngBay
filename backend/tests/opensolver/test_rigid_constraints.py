@@ -263,26 +263,34 @@ def test_모서리를_나눈_기운_구속끼리도_함께_풀린다(ready: None
     assert "반력을 가를 수 없어" in summary["conditions_skipped"]
 
 
-def test_접합면을_기운_축으로_당기면_막는다(ready: None, tmp_path: Path) -> None:
-    """한 절점에 식 둘을 못 써 그 방향의 본딩이 빠진다 — 막지 않으면 옆 처짐이 0.058 이 아니라
-    0.036 mm 로 나왔다."""
-    parts = {"막대": (0.0, 31.0), "윗막대": (31.0, 60.0)}
-    bond = [{"name": "붙임", "type": "bonded", "source": "막대 위", "target": "윗막대 아래"}]
-    # 뒤의 것은 전역 성분으로 옮겨진다.
-    moves: list[dict[str, Any]] = [{"z": 0.05}, {"x": 0, "y": 0, "z": 0.05}]
-    for index, (on, move) in enumerate(
-        (on, move) for on in ("막대 위", "윗막대 아래") for move in moves
-    ):
-        work = tmp_path / str(index)
-        _stack(
-            work,
-            parts,
-            turned=True,
-            contacts=bond,
-            constraints=[FIXED, _held("당김", on, cs="막대 계", **move)],
-        )
-        with pytest.raises(StageFailure, match="본딩이 빠집니다"):
-            _solve(work)
+@pytest.mark.parametrize("on", ["막대 위", "윗막대 아래"])
+@pytest.mark.parametrize("move", [{"z": 0.05}, {"x": 0, "y": 0, "z": 0.05}])
+def test_접합면을_기운_축으로_당겨도_두_파트가_함께_간다(
+    ready: None, tmp_path: Path, on: str, move: dict[str, Any]
+) -> None:
+    """돌린 두 토막의 접합면을 막대 축으로 0.05 mm 당긴다 — 아래 토막이 EA δ/L 로 버티고 위
+    토막은 따라간다. 한 절점에 식 둘을 못 써 본딩이 빠지던 자리라 전에는 막았다. 구속식끼리
+    만나 그 면의 반력은 가르지 못한다(전역 성분으로 옮겨지는 뒤의 것은 읽힌다)."""
+    _stack(
+        tmp_path,
+        {"막대": (0.0, 31.0), "윗막대": (31.0, 60.0)},
+        turned=True,
+        contacts=[
+            {"name": "붙임", "type": "bonded", "source": "막대 위", "target": "윗막대 아래"}
+        ],
+        constraints=[FIXED, _held("당김", on, cs="막대 계", **move)],
+    )
+    summary, result = _solve(tmp_path)
+    pull = E * AREA * 0.05 / 31
+    ground = _turn(tuple(result["reactions"]["막대 아래"]), AXIS, -ANGLE)
+    assert ground == pytest.approx((0, 0, -pull), abs=0.2)
+    assert _face(tmp_path, 60, turned=True) == pytest.approx((0, 0, 0.05), abs=1e-5)
+    if len(move) == 1:
+        assert on not in result["reactions"]
+        assert "반력을 읽지" in summary["conditions_skipped"]
+    else:
+        pulled = _turn(tuple(result["reactions"][on]), AXIS, -ANGLE)
+        assert pulled == pytest.approx((0, 0, pull), abs=0.2)
 
 
 @pytest.mark.parametrize("large", [False, True], ids=["선형", "큰_변형"])

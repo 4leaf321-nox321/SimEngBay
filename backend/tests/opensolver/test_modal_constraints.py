@@ -152,8 +152,9 @@ def test_모달에서_쉘이_낀_비본딩_접촉도_푼다(ready: None, tmp_pat
         else:
             # 쉘 ↔ 솔리드 본딩은 `*TIE` 가 아니라 세 방향 구속식이다(2026-11-17 — `*TIE` 는
             # 쉘을 펼친 절점을 모두 묶어 강체 회전을 잡았다, `deck.Slide.bonded`).
+            # 중간면이 블록에서 떨어져 있어 간극을 둔 lever 식이다(2026-12-25).
             assert "*TIE" not in deck and "*EQUATION" in deck
-            assert "tie:브래킷 접합" in summary["constrained_regions"]
+            assert "lever:브래킷 접합" in summary["constrained_regions"]
         if kind == "frictional":
             assert "붙은 것으로" in summary["conditions_skipped"]
     assert first["frictional"] == pytest.approx(first["bonded"], rel=1e-6)

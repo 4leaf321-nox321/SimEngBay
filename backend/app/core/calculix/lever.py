@@ -479,8 +479,8 @@ class Result:
     overlaps: int = 0
     """종속 자유도가 두 번 나오거나 우변에 남은 수 — 0 이어야 한다."""
     lost: set[int] = field(default_factory=set)
-    """덱의 구속식에 자리를 내주고 **묶음이 정말 빠진** 종 절점 — 주 면이 같은 구속을 받아
-    뺀 식이 저절로 맞는 절점은 세지 않는다."""
+    """덱의 구속에 자리를 내주고 **묶음이 정말 빠진** 종 절점 — 주 면이 같은 구속을 받아
+    뺀 식이 저절로 맞는 절점은 세지 않는다. 0 이 아닌 값으로 당긴 절점은 견줄 수 없어 센다."""
 
 
 @dataclass
@@ -612,6 +612,7 @@ def apply(
             key = (slave, dof)
             if key in deck.fixed:
                 blocked_fixed += 1
+                given_up[key] = row
                 continue
             if key in existing or key in deck.opaque:
                 blocked_taken += 1
@@ -681,11 +682,12 @@ def apply(
         # 뺀 식 「종속 = 주 면」 과 덱의 식이 같은 말인지 — 둘의 차가 0 이면 잃은 것이 없다.
         gap: dict[Dof, float] = defaultdict(float)
         both: list[tuple[Dof, float]] = [*row.items()]
-        both += [(term, -c) for term, c in existing[dep].items()]
+        both += [(term, -c) for term, c in existing.get(dep, {}).items()]
         for term, c in both:
             for inner, c2 in (final.get(term) or done.get(term) or {term: 1.0}).items():
                 gap[inner] += c * c2
-        if sum(abs(c) for term, c in gap.items() if term not in deck.zeros) > LOST:
+        pulled = dep in deck.fixed - deck.zeros
+        if pulled or sum(abs(c) for term, c in gap.items() if term not in deck.zeros) > LOST:
             lost.add(dep[0])
     deps = set(lever)
     rewritten: dict[Dof, dict[Dof, float]] = {}

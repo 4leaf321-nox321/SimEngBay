@@ -123,7 +123,7 @@ class Plan:
     #: 뺀다(`_finish`). 다음에 세울 번호도 이것 다음이다.
     extra_nodes: list[int] = field(default_factory=list)
     tilted: dict[int, str] = field(default_factory=dict)
-    """기운 좌표계의 구속식이 걸린 절점 → 구속 이름 — 본딩과 겹쳤는지 본다(`lever.apply`)."""
+    """기운 좌표계의 변위가 걸린 절점 → 구속 이름 — 본딩과 겹쳤는지 본다(`lever.apply`)."""
     #: 덱이 새로 쓴 요소(스프링)의 마지막 번호 — 탄성 지지가 여럿이면 이어서 매긴다.
     last_element: int = 0
     #: 볼트 예압(`BoltSection`) — 기준점 · 구속식(모델), 조이는 단계의 줄(중력도 함께), 그
@@ -1629,6 +1629,9 @@ def _holds(
                 _slanted_reaction(plan, rule, name, members, parts, given, held_nodes, shapes)
                 plan.applied.append(f"displacement:{rule.region}")
                 continue
+            if plain.cs != rule.cs and not _on_axes(rule, given.frames):
+                # 전역 성분으로 옮겼어도 본딩한 면이면 같은 까닭으로 막는다.
+                plan.tilted.update(dict.fromkeys(members, rule.name))
             rows, why = _displacement(name, plain, members, length_mm)
             if why is not None:
                 plan.refused.append(why)
@@ -2409,6 +2412,11 @@ def _rigid_hold(
     return lines, tilts, None
 
 
+def _on_axes(rule: condition_model.Constraint, frames: list[condition_model.Frame]) -> bool:
+    """구속의 좌표계가 전역과 나란한가."""
+    return any(one.name == rule.cs and _aligned(one) for one in frames)
+
+
 def _aligned(frame: condition_model.Frame) -> bool:
     """좌표계의 축이 전역 X · Y · Z 와 나란한가(원점만 옮긴 계)."""
     axes = (frame.x_axis, frame.y_axis, frame.z_axis)
@@ -2661,7 +2669,7 @@ def _tilted_lines(
         for node in tilt.nodes:
             wanted.setdefault(node, []).extend(tilt.rows)
             rule_of.setdefault(node, tilt.rule)
-    plan.tilted = {node: rule.name for node, rule in rule_of.items()}
+    plan.tilted.update({node: rule.name for node, rule in rule_of.items()})
     known = _written_holds(written, set(wanted))
     equations: list[str] = []
     carriers: dict[float, int] = {}

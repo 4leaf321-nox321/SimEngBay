@@ -268,14 +268,18 @@ def test_접합면을_기운_축으로_당기면_막는다(ready: None, tmp_path
     0.036 mm 로 나왔다."""
     parts = {"막대": (0.0, 31.0), "윗막대": (31.0, 60.0)}
     bond = [{"name": "붙임", "type": "bonded", "source": "막대 위", "target": "윗막대 아래"}]
-    for on in ("막대 위", "윗막대 아래"):
-        work = tmp_path / on
+    # 뒤의 것은 전역 성분으로 옮겨진다.
+    moves: list[dict[str, Any]] = [{"z": 0.05}, {"x": 0, "y": 0, "z": 0.05}]
+    for index, (on, move) in enumerate(
+        (on, move) for on in ("막대 위", "윗막대 아래") for move in moves
+    ):
+        work = tmp_path / str(index)
         _stack(
             work,
             parts,
             turned=True,
             contacts=bond,
-            constraints=[FIXED, _held("당김", on, cs="막대 계", z=0.05)],
+            constraints=[FIXED, _held("당김", on, cs="막대 계", **move)],
         )
         with pytest.raises(StageFailure, match="본딩이 빠집니다"):
             _solve(work)

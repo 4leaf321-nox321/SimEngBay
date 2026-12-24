@@ -88,6 +88,8 @@ _CORNER_GRADIENTS: tuple[Vector, ...] = (
 ZERO = 1e-12
 #: 강체 운동 잔차의 허용(식의 계수 · 좌표 크기에 견준 상대값).
 RIGID_TOLERANCE = 1e-7
+#: 뺀 식을 「잃었다」 고 보는 계수 합 — 간극의 회전 항(간극/요소 크기)은 이보다 훨씬 작다.
+LOST = 0.5
 #: 곡면 최근접의 가우스-뉴턴 횟수 · 멈춤.
 NEWTON_STEPS = 30
 NEWTON_STOP = 1e-13
@@ -304,6 +306,8 @@ class _Deck:
     lines: list[str]
     first_step: int
     fixed: set[Dof] = field(default_factory=set)
+    zeros: set[Dof] = field(default_factory=set)
+    """`fixed` 중 0 으로 막은 것."""
     opaque: set[Dof] = field(default_factory=set)
     """식이 아닌 구속의 종속 — `*RIGID BODY` · `*TIE` 의 종 절점(ccx 가 안에서 식을 세운다)."""
     equations: list[_Equation] = field(default_factory=list)
@@ -431,8 +435,12 @@ def read_deck(text: str) -> _Deck:
             continue
         first = int(entry[1])
         last = int(entry[2]) if len(entry) > 2 and entry[2].lstrip("-").isdigit() else first
+        still = len(entry) < 4 or float(entry[3]) == 0
         for node in members(entry[0]):
-            deck.fixed |= {(node, dof) for dof in range(first, last + 1)}
+            dofs = {(node, dof) for dof in range(first, last + 1)}
+            deck.fixed |= dofs
+            if still:
+                deck.zeros |= dofs
     for set_name in rigid_sets:
         deck.opaque |= {(node, dof) for node in members(set_name) for dof in (1, 2, 3)}
     for surface in tie_slaves:
@@ -470,6 +478,9 @@ class Result:
     rigid_failed: int = 0
     overlaps: int = 0
     """종속 자유도가 두 번 나오거나 우변에 남은 수 — 0 이어야 한다."""
+    lost: set[int] = field(default_factory=set)
+    """덱의 구속식에 자리를 내주고 **묶음이 정말 빠진** 종 절점 — 주 면이 같은 구속을 받아
+    뺀 식이 저절로 맞는 절점은 세지 않는다."""
 
 
 @dataclass
@@ -586,6 +597,7 @@ def apply(
         existing[(node, dof)] = {(n, d): -c / value for n, d, c in one.terms[1:] if abs(c) > 0}
     blocked_fixed = blocked_taken = blocked_frame = 0
     lever: dict[Dof, dict[Dof, float]] = {}
+    given_up: dict[Dof, dict[Dof, float]] = {}
     tied_by_pair: dict[int, set[int]] = defaultdict(set)
     gap_by_pair: dict[int, float] = defaultdict(float)
     for slave in sorted(hits):
@@ -603,6 +615,8 @@ def apply(
                 continue
             if key in existing or key in deck.opaque:
                 blocked_taken += 1
+                if key in existing:
+                    given_up[key] = row
                 continue
             lever[key] = row
             made = True
@@ -662,6 +676,17 @@ def apply(
         lever.pop(dep, None)
     if cyclic:
         notes.append(f"서로를 가리키는 lever 식 {len(cyclic)}개는 뺐습니다(대입이 돌고 돈다).")
+    lost: set[int] = set()
+    for dep, row in given_up.items():
+        # 뺀 식 「종속 = 주 면」 과 덱의 식이 같은 말인지 — 둘의 차가 0 이면 잃은 것이 없다.
+        gap: dict[Dof, float] = defaultdict(float)
+        both: list[tuple[Dof, float]] = [*row.items()]
+        both += [(term, -c) for term, c in existing[dep].items()]
+        for term, c in both:
+            for inner, c2 in (final.get(term) or done.get(term) or {term: 1.0}).items():
+                gap[inner] += c * c2
+        if sum(abs(c) for term, c in gap.items() if term not in deck.zeros) > LOST:
+            lost.add(dep[0])
     deps = set(lever)
     rewritten: dict[Dof, dict[Dof, float]] = {}
     for dep, expr in existing.items():
@@ -756,6 +781,7 @@ def apply(
         rigid_residual=worst,
         rigid_failed=failed,
         overlaps=overlaps,
+        lost=lost,
     )
 
 

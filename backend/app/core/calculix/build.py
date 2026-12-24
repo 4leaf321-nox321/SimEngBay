@@ -555,10 +555,15 @@ def build(
     # **lever 본딩 — 덱을 다 쓴 뒤 그 덱의 구속을 읽고 식을 넣는다**(`lever.py`). 고정 자유도 ·
     # 다른 구속식의 종속을 피하고, 종속이 우변에 나오면 대입하고, 쓴 뒤 강체 운동으로 잰다.
     levers = [one for one in ties if isinstance(one, deck_writer.Lever)]
+    _refuse_unbonded_tilts(
+        plan,
+        {node for tie in ties if isinstance(tie, deck_writer.Tie) for node in tie.slave_nodes},
+    )
     leveled: lever.Result | None = None
     if levers:
         elements = {number: ids for rows in mesh.solids.values() for number, ids in rows}
         leveled = lever.apply(plan.text, mesh.nodes, elements, levers)
+        _refuse_unbonded_tilts(plan, leveled.lost)
         plan.text = leveled.text
         plan.applied += [f"lever:{row['contact']}" for row in leveled.rows if row["tied"]]
         plan.skipped += [
@@ -1639,6 +1644,19 @@ def _corner_nodes(mesh: Any, element: int) -> list[int]:
             if number == element:
                 return list(ids)
     return []
+
+
+def _refuse_unbonded_tilts(plan: deck_writer.Plan, slaves: set[int]) -> None:
+    """기운 좌표계의 구속식이 **본딩의 종 절점과 겹치면 멈춘다.** 한 자유도에 식 둘을 못 써
+    본딩이 그 방향으로 빠지고, 두 파트가 떨어진 답이 말없이 나온다(실측 2026-12-25: 접합면을
+    기운 축으로 당기니 옆 처짐이 0.058 이 아니라 0.036 mm)."""
+    broken = sorted({plan.tilted[one] for one in slaves if one in plan.tilted})
+    if broken:
+        raise StageFailure(
+            "internal",
+            f"구속 「{' · '.join(broken)}」: 본딩한 면이나 그 모서리에 축이 전역과 다른 "
+            "좌표계의 변위를 걸면 그 방향의 본딩이 빠집니다 — 접합면과 닿지 않는 면에 거세요.",
+        )
 
 
 def _rigid(

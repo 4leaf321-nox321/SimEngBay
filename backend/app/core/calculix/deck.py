@@ -122,6 +122,8 @@ class Plan:
     #: 덱이 새로 세운 절점 — 탄성 지지의 땅 절점 · 볼트 예압의 기준점. 메시 밖이라 결과에서
     #: 뺀다(`_finish`). 다음에 세울 번호도 이것 다음이다.
     extra_nodes: list[int] = field(default_factory=list)
+    tilted: dict[int, str] = field(default_factory=dict)
+    """기운 좌표계의 구속식이 걸린 절점 → 구속 이름 — 본딩과 겹쳤는지 본다(`lever.apply`)."""
     #: 덱이 새로 쓴 요소(스프링)의 마지막 번호 — 탄성 지지가 여럿이면 이어서 매긴다.
     last_element: int = 0
     #: 볼트 예압(`BoltSection`) — 기준점 · 구속식(모델), 조이는 단계의 줄(중력도 함께), 그
@@ -202,6 +204,8 @@ class RigidBody:
     ref: int
     rot: int
     point: tuple[float, float, float]
+    joined: bool = False
+    """강체 파트 여럿을 합친 묶음(`join_rigid`) — 두 구속의 반력을 가를 수 없다."""
 
 
 @dataclass(frozen=True)
@@ -367,6 +371,107 @@ def _bound(rigid: tuple[RigidBody, ...] | list[RigidBody]) -> set[int]:
     return {node for body in rigid for node in body.nodes}
 
 
+def join_rigid(first: RigidBody, second: RigidBody) -> RigidBody:
+    """강체 둘을 **한 강체로** — 본딩한 강체끼리(`bonding`)와 원격점 하나에 함께 묶인
+    강체들(`_seat_rigid`)은 같은 움직임이다. 이름 · 기준점 번호는 앞의 것을 쓴다."""
+    x, y, z = ((a + b) / 2 for a, b in zip(first.point, second.point, strict=True))
+    return replace(
+        first,
+        part=f"{first.part} · {second.part}",
+        nodes=first.nodes | second.nodes,
+        point=(x, y, z),
+        joined=True,
+    )
+
+
+def _owners(
+    members: set[int], rigid: tuple[RigidBody, ...] | list[RigidBody]
+) -> list[RigidBody]:
+    """그 절점을 **다** 쥔 강체들 — 하나라도 강체 밖이면 빈 목록(변형체 면이다)."""
+    found = [body for body in rigid if members & body.nodes]
+    return found if found and members <= set().union(*(one.nodes for one in found)) else []
+
+
+def _seat_rigid(
+    rigid: tuple[RigidBody, ...] | list[RigidBody],
+    held_nodes: dict[str, set[int]],
+    given: condition_model.Conditions,
+    nodes: dict[int, tuple[float, float, float]],
+    centers: dict[str, tuple[float, float, float]] | None,
+    length_mm: float,
+    plan: Plan,
+) -> list[RigidBody]:
+    """강체 파트의 기준점을 **원격 변위의 원격점에 세운다**. 여럿에 걸친 회전은 한 강체로
+    합친다.
+
+    회전이 0 으로 막혔으면 기준점이 어디든 답이 같아 무게중심 그대로 둔다. 회전이 있거나
+    자유면 이동 성분은 원격점의 것이다 — 무게중심에 두면 엉뚱한 축으로 돈다.
+
+    강체 파트 여럿에 걸친 원격 변위가 회전을 주거나 원격점을 좌표계 원점에 세우면, 그 파트들은
+    원격점 하나를 축으로 함께 돈다 — 합친 강체 하나가 그 움직임이고 큰 회전에서도 맞다.
+    회전이 0 · 자유뿐이고 원격점이 그룹 중심이면 전처럼 파트마다 따로 묶는다(Ansys 경로도
+    파트마다 나눈다).
+    """
+    made = list(rigid)
+    if not made:
+        return made
+    for rule in given.constraints:
+        owners = _owners(held_nodes.get(rule.region) or set(), made)
+        if rule.kind != "remote_displacement" or len(owners) < 2:
+            continue
+        turns = rule.rotations[:3]
+        if any(one not in (None, 0) for one in turns) or (
+            rule.location == "cs_origin" and any(one is None for one in turns)
+        ):
+            joined = owners[0]
+            for other in owners[1:]:
+                joined = join_rigid(joined, other)
+            made = [
+                joined if one is owners[0] else one
+                for one in made
+                if one is owners[0] or not any(one is other for other in owners[1:])
+            ]
+    for at, body in enumerate(made):
+        locked = False
+        points: list[tuple[float, float, float]] = []
+        for rule in given.constraints:
+            owners = _owners(held_nodes.get(rule.region) or set(), made)
+            if not any(one is body for one in owners):
+                continue
+            if rule.kind == "fixed_support" or (
+                rule.kind == "remote_displacement"
+                and all(one == 0 for one in rule.rotations[:3])
+            ):
+                locked = True
+            elif rule.kind == "remote_displacement" and any(
+                one is not None for one in rule.components[:3]
+            ):
+                point = (
+                    body.point
+                    if len(owners) > 1
+                    else _remote_point(
+                        rule, held_nodes[rule.region], given, nodes, centers or {}, length_mm
+                    )
+                )
+                if all(math.dist(point, one) > 1e-6 for one in points):
+                    points.append(point)
+        if locked or not points:
+            continue
+        if len(points) > 1:
+            plan.refused.append(
+                condition_model.Note(
+                    f"강체 파트 「{body.part}」",
+                    "원격점이 서로 다른 원격 변위가 둘 이상 걸려 있고 회전이 막히지 "
+                    "않았습니다 — 기준점 하나로는 걸 수 없습니다. 원격점을 같은 좌표계 "
+                    "원점에 두거나 한 구속으로 합치세요.",
+                )
+            )
+            continue
+        if math.dist(points[0], body.point) > 1e-6:
+            made[at] = replace(body, point=points[0])
+    return made
+
+
 def _finish(
     lines: list[str],
     rigid: tuple[RigidBody, ...] | list[RigidBody],
@@ -480,6 +585,7 @@ def write_modal(
     강제 변위의 크기가 그 단위로 온다(덱은 mm 다).
     """
     plan = Plan()
+    rigid = _seat_rigid(rigid, held_nodes, given, nodes, centers, length_mm, plan)
     lines = _head(nodes, solids, body_of, materials, plan, second_order, rigid, shells, ties)
     lines += _holds(
         held_nodes,
@@ -758,6 +864,7 @@ def write_static(
     그 값으로 둔다(`*CONTROLS` 의 넷째 칸 — `build._average_force`).
     """
     plan = Plan()
+    rigid = _seat_rigid(rigid, held_nodes, given, nodes, centers, length_mm, plan)
     lines = _head(nodes, solids, body_of, materials, plan, second_order, rigid, shells, ties)
     lines += _holds(
         held_nodes,
@@ -1298,9 +1405,14 @@ def _holds(
     """
     lines: list[str] = []
     deferred: list[str] = []
+    # **기운 좌표계의 성분**(전역 축과 나란하지 않은 것) — 끝에서 구속식으로 한꺼번에 쓴다.
+    tilts: list[_Tilt] = []
     remote = _remote_points(held_nodes, given, rigid, nodes or {}, centers or {}, length_mm)
     # 원격점에 묶인 면의 절점도 그 묶음이 쥔다 — 다른 구속을 따로 걸면 두 번 묶인다.
     bound = _bound(rigid) | _bound(list(remote.values()))
+    slanted = _slanted(given, held_nodes, bound)
+    # 합친 강체(`join_rigid`)의 반력을 읽은 영역 — 둘이면 가를 수 없다.
+    read_joined: dict[str, str] = {}
     for index, rule in enumerate(given.constraints):
         if rule.kind == "elastic_support":
             # **스프링은 자유도를 묶지 않는다** — 강체 · 원격점이 쥔 절점에도 그대로 붙는다.
@@ -1342,7 +1454,7 @@ def _holds(
                     )
                 )
                 continue
-            rows, why = _rigid_hold(index, rule, face, length_mm, given.frames)
+            rows, slopes, why = _rigid_hold(index, rule, face, length_mm, given.frames)
             if why is not None:
                 plan.refused.append(why)
                 continue
@@ -1357,6 +1469,7 @@ def _holds(
                 f"*RIGID BODY, NSET={face.name}, REF NODE={face.ref}, ROT NODE={face.rot}"
             )
             lines += rows
+            tilts += slopes
             plan.remote_points += [face.ref, face.rot]
             # 반력은 묶인 면 절점의 합으로 읽는다(강체 파트와 같다).
             plan.reaction_sets[rule.region] = face.name
@@ -1382,23 +1495,11 @@ def _holds(
             on_rigid = owners[0]
         if on_rigid is not None and members_here:
             spread = owners if len(owners) > 1 else [on_rigid]
-            if (
-                len(spread) > 1
-                and rule.kind == "remote_displacement"
-                and any(value not in (None, 0) for value in rule.rotations)
-            ):
-                plan.refused.append(
-                    condition_model.Note(
-                        f"구속 「{rule.name}」({rule.kind})",
-                        "강체 파트 여럿에 걸친 원격 변위의 회전은 아직 못 겁니다 — 원격점 "
-                        "하나를 축으로 함께 돌려야 합니다. 솔버를 ansys 로 바꾸세요.",
-                    )
-                )
-                continue
             rows_all: list[str] = []
+            slopes_all: list[_Tilt] = []
             failed: condition_model.Note | None = None
             for order, owner in enumerate(spread):
-                rows, why = _rigid_hold(
+                rows, slopes, why = _rigid_hold(
                     index if len(spread) == 1 else f"{index}R{order}",
                     rule,
                     owner,
@@ -1409,15 +1510,30 @@ def _holds(
                     failed = why
                     break
                 rows_all += rows
+                slopes_all += slopes
             if failed is not None:
                 plan.refused.append(failed)
                 continue
             lines += rows_all
+            tilts += slopes_all
             # **반력은 강체 절점 전부의 합으로 읽는다.** 기준점에만 모이지 않는다 — 쉘이 강체에
             # 붙으면 ccx 가 그 몫을 강체 절점에 둔다(실측 2026-10-04: 기준점 0 · 강체 절점 합
             # 66.0 N). 솔리드만 있을 때는 두 합이 같다(66.0 · 66.0). 파트 여럿이면 그
             # 합이다.
-            if len(spread) == 1:
+            if on_rigid.joined and on_rigid.name in read_joined and len(spread) == 1:
+                other = read_joined[on_rigid.name]
+                plan.reaction_sets.pop(other, None)
+                plan.reaction_nodes.pop(other, None)
+                plan.skipped.append(
+                    condition_model.Note(
+                        f"구속 「{rule.name}」({rule.kind}) 반력",
+                        f"「{other}」 과 함께 한 강체(「{on_rigid.part}」)에 걸려 두 구속의 "
+                        "반력을 가를 수 없어 읽지 않았습니다 — 구속은 걸렸습니다.",
+                    )
+                )
+            elif len(spread) == 1:
+                if on_rigid.joined:
+                    read_joined[on_rigid.name] = rule.region
                 plan.reaction_sets[rule.region] = on_rigid.name
                 plan.reaction_nodes[rule.region] = on_rigid.nodes
             else:
@@ -1477,6 +1593,12 @@ def _holds(
             plan.applied.append(f"{rule.kind}:{rule.region}")
             continue
         if rule.kind == "cylindrical":
+            # 기운 변위 제어와 나눈 절점은 거기서 함께 푼다(`_tilted_lines`) — 국부 좌표계를
+            # 세우면 그 절점의 구속식까지 국부로 읽힌다.
+            members = members - slanted
+            if not members:
+                plan.applied.append(f"cylindrical:{rule.region}")
+                continue
             rows, why, frame = _cylindrical(
                 name, rule, members, (shapes or {}).get(rule.region)
             )
@@ -1490,13 +1612,30 @@ def _holds(
             plan.applied.append(f"cylindrical:{rule.region}")
             continue
         if rule.kind == "displacement":
-            rows, why = _displacement(name, rule, members, length_mm)
+            plain, parts, why = _in_axes(rule, given.frames)
+            if why is not None:
+                plan.refused.append(why)
+                continue
+            if parts:
+                lines += _nset(name, members)
+                tilts += [
+                    _Tilt(
+                        rule,
+                        frozenset(members),
+                        [(axis, value * length_mm) for axis, value in one.rows],
+                    )
+                    for one in parts
+                ]
+                _slanted_reaction(plan, rule, name, members, parts, given, held_nodes, shapes)
+                plan.applied.append(f"displacement:{rule.region}")
+                continue
+            rows, why = _displacement(name, plain, members, length_mm)
             if why is not None:
                 plan.refused.append(why)
                 continue
             lines += rows
             # **반력을 읽을 자리다** — 변위로 당겼으면 그만큼 버틴 힘이 답이다(`*NODE PRINT`).
-            _hold_reaction(plan, rule, name, members)
+            _hold_reaction(plan, plain, name, members)
             plan.applied.append(f"displacement:{rule.region}")
             continue
         if rule.kind == "frictionless":
@@ -1539,7 +1678,17 @@ def _holds(
         # 없다 — 읽지 않는다.
         _hold_reaction(plan, rule, name, members)
         plan.applied.append(f"{rule.kind}:{rule.region}")
-    return lines + deferred
+    lines += deferred
+    if tilts:
+        lines += _tilted_lines(
+            lines,
+            tilts,
+            _shared_supports(given, held_nodes, shapes, nodes or {}, slanted),
+            nodes or {},
+            plan,
+            _top_node(nodes or {}, rigid, list(remote.values()), plan),
+        )
+    return lines
 
 
 def _on_remote(
@@ -2043,14 +2192,16 @@ def _hold_reaction(
     name: str,
     members: set[int],
     normal: list[float] | None = None,
+    *,
+    held: tuple[int, Axes] | None = None,
 ) -> None:
     """변형체 면 구속 하나를 반력 자리로 적는다 — 집합 `name` 은 부른 쪽이 이미 썼다. 같은
     영역에 구속이 둘이면 막는 축 · 절점을 합친다(겹친 절점은 `_separate_reactions` 가
     가른다)."""
-    axes = held_axes(rule, normal)
+    axes = held[1] if held is not None else held_axes(rule, normal)
     if axes is None:
         return
-    rank = held_directions(rule)
+    rank = held[0] if held is not None else held_directions(rule)
     nodes = frozenset(members)
     plan.printed_sets[name] = nodes
     before = plan.reaction_holds.get(rule.region)
@@ -2159,22 +2310,36 @@ def _remote_points(
         if not free:
             continue
         taken |= free
-        frame = next((one for one in given.frames if one.name == rule.cs), None)
-        if rule.location == "cs_origin" and frame is not None:
-            point = tuple(one * length_mm for one in frame.origin)
-        else:
-            point = (centers or {}).get(rule.region) or tuple(
-                sum(nodes[node][axis] for node in free) / len(free) for axis in range(3)
-            )
+        point = _remote_point(rule, free, given, nodes, centers or {}, length_mm)
         made[index] = RigidBody(
             part=rule.region,
             name=f"REMOTE{len(made) + 1}",
             nodes=frozenset(free),
             ref=top + 2 * len(made) + 1,
             rot=top + 2 * len(made) + 2,
-            point=point,  # type: ignore[arg-type]
+            point=point,
         )
     return made
+
+
+def _remote_point(
+    rule: condition_model.Constraint,
+    members: set[int],
+    given: condition_model.Conditions,
+    nodes: dict[int, tuple[float, float, float]],
+    centers: dict[str, tuple[float, float, float]],
+    length_mm: float,
+) -> tuple[float, float, float]:
+    """원격점 자리(mm) — 좌표계 원점이거나 면적 중심(없으면 절점 평균, `_remote_points`)."""
+    frame = next((one for one in given.frames if one.name == rule.cs), None)
+    if rule.location == "cs_origin" and frame is not None:
+        x, y, z = (one * length_mm for one in frame.origin)
+        return (x, y, z)
+    center = centers.get(rule.region)
+    if center is not None:
+        return center
+    x, y, z = (sum(nodes[node][axis] for node in members) / len(members) for axis in range(3))
+    return (x, y, z)
 
 
 def _rigid_hold(
@@ -2183,36 +2348,47 @@ def _rigid_hold(
     owner: RigidBody,
     length_mm: float = 1.0,
     frames: list[condition_model.Frame] | None = None,
-) -> tuple[list[str], condition_model.Note | None]:
+) -> tuple[list[str], list[_Tilt], condition_model.Note | None]:
     """강체 파트 면의 구속 — **기준점 · 회전 절점**에 건다.
 
     고정 지지는 여섯 자유도를 다 막는다. 원격 변위는 성분마다(`None` 자유 · 0 고정 · 그 밖은
     그만큼) — 이동은 기준점, 회전은 회전 절점의 이동 자유도(라디안)다. 그 밖의 구속은 강체 면에
     뜻이 없어 막는다(Ansys 도 같다).
 
-    좌표계는 **축이 전역과 나란할 때만** 받는다 — 원점만 옮긴 계(구멍 축에 세운 계 등)는 성분이
-    전역 성분과 같다. 돌아간 계는 성분마다 자유 · 고정이 섞여 전역으로 풀 수 없다.
+    좌표계의 축이 전역과 나란하면(원점만 옮긴 계) 성분이 전역 성분과 같다. 돌아간 계는
+    전역으로 풀리는 성분만 여기서 걸고, 안 풀리는 것은 구속식 재료(`_Tilt`)로 돌려준다
+    (`_in_axes`). 회전 절점의 자유도는 회전 벡터의 성분이라 이동과 똑같이 옮긴다.
     """
     what = f"구속 「{rule.name}」({rule.kind})"
     if rule.kind == "fixed_support":
         moves: tuple[float | None, ...] = (0.0, 0.0, 0.0)
         turns: tuple[float | None, ...] = (0.0, 0.0, 0.0)
+        tilts: list[_Tilt] = []
     elif rule.kind == "remote_displacement":
-        frame = next((one for one in frames or [] if one.name == rule.cs), None)
-        if rule.cs not in condition_model.GLOBAL_FRAMES and not (
-            frame is not None and _aligned(frame)
-        ):
-            return [], condition_model.Note(
-                what,
-                f"좌표계 「{rule.cs}」 의 축이 전역과 달라 원격 변위를 아직 못 겁니다 — "
-                "솔버를 ansys 로 바꾸세요.",
+        plain, slopes, why = _in_axes(rule, frames or [])
+        if why is not None:
+            return [], [], why
+        moves, turns = plain.components[:3], plain.rotations[:3]
+        tilts = [
+            _Tilt(
+                rule,
+                frozenset({owner.rot if one.turning else owner.ref}),
+                [
+                    (axis, math.radians(value) if one.turning else value * length_mm)
+                    for axis, value in one.rows
+                ],
             )
-        moves, turns = rule.components[:3], rule.rotations[:3]
+            for one in slopes
+        ]
     else:
-        return [], condition_model.Note(
-            what,
-            f"강체 파트 「{owner.part}」 의 면에는 고정 지지 · 원격 변위만 걸 수 있습니다 — "
-            "그 파트를 변형체로 두세요.",
+        return (
+            [],
+            [],
+            condition_model.Note(
+                what,
+                f"강체 파트 「{owner.part}」 의 면에는 고정 지지 · 원격 변위만 걸 수 있습니다 "
+                "— 그 파트를 변형체로 두세요.",
+            ),
         )
     held = [
         (owner.ref, dof, value * length_mm)
@@ -2224,17 +2400,327 @@ def _rigid_hold(
         if value is not None
     ]
     if not held:
-        return [], condition_model.Note(what, "여섯 성분이 모두 자유라 구속이 아닙니다.")
+        if tilts:
+            return [], tilts, None
+        return [], [], condition_model.Note(what, "여섯 성분이 모두 자유라 구속이 아닙니다.")
     name = f"HOLD{index}"
     lines = ["*NSET, NSET=" + name, str(owner.ref), "*BOUNDARY"]
     lines += [f"{node}, {dof}, {dof}, {value:.8g}" for node, dof, value in held]
-    return lines, None
+    return lines, tilts, None
 
 
 def _aligned(frame: condition_model.Frame) -> bool:
     """좌표계의 축이 전역 X · Y · Z 와 나란한가(원점만 옮긴 계)."""
     axes = (frame.x_axis, frame.y_axis, frame.z_axis)
     return all(abs(axis[index] - 1.0) < 1e-6 for index, axis in enumerate(axes))
+
+
+#: 절점 자유도 셋에 건 식 하나 — (전역 방향 벡터, 값): 「벡터 · u = 값」.
+Row = tuple[tuple[float, float, float], float]
+#: 식을 정리할 때 0 으로 보는 계수 — 좌표계의 축은 여섯 자리쯤으로 온다. 이보다 작은 것을 축
+#: 삼아 나누면 어긋난 반올림이 큰 변위가 된다(약 0.006°).
+TILT_ZERO = 1e-4
+
+
+@dataclass
+class _Slope:
+    """기운 좌표계의 이동 또는 회전 중 고정된 성분들 — 값은 선언한 단위(길이 · 도)다."""
+
+    rows: list[Row]
+    turning: bool = False
+
+
+@dataclass
+class _Tilt:
+    """전역 성분으로 못 옮긴 구속 — 그 절점마다 `rows` 를 구속식으로 건다(덱 단위)."""
+
+    rule: condition_model.Constraint
+    nodes: frozenset[int]
+    rows: list[Row]
+
+
+def _reduce(
+    rows: list[Row], known: dict[int, float] | None = None
+) -> tuple[list[tuple[int, dict[int, float], float]], bool]:
+    """한 절점의 식들을 **서로 다른 종속 자유도**의 식으로 정리한다 — (종속 자유도, {다른
+    자유도: 계수}, 값)들과 「맞서나」. 「u종속 + Σ 계수 x u = 값」 이다.
+
+    `known` 은 다른 구속이 이미 정한 자유도(1 · 2 · 3) → 값이다 — 종속으로 쓰지 않는다(ccx 는
+    고정된 자유도를 종속으로 못 받는다). 정리하고 남은 것이 「0 = 값」 이면 두 구속이 맞서는
+    것이고, 「0 = 0」 이면 이미 걸린 것이라 버린다. 축은 가장 큰 계수로 고른다(계수가 작은
+    자유도로 나누면 오차가 커진다)."""
+    known = known or {}
+    work = [[*axis, value] for axis, value in rows]
+    size = max([1.0e-9, *(abs(row[3]) for row in work), *(abs(one) for one in known.values())])
+    pivots: list[tuple[int, int]] = []
+    free = [dof for dof in range(3) if dof + 1 not in known]
+    while True:
+        left = [at for at in range(len(work)) if all(at != one for one, _ in pivots)]
+        spare = [dof for dof in free if all(dof != one for _, one in pivots)]
+        best = max(
+            ((abs(work[at][dof]), at, dof) for at in left for dof in spare),
+            default=(0.0, 0, 0),
+        )
+        if best[0] <= TILT_ZERO:
+            break
+        _, at, dof = best
+        head = work[at][dof]
+        work[at] = [one / head for one in work[at]]
+        for other in range(len(work)):
+            factor = work[other][dof]
+            if other != at and factor:
+                work[other] = [
+                    mine - factor * theirs
+                    for mine, theirs in zip(work[other], work[at], strict=True)
+                ]
+        pivots.append((at, dof))
+    clash = any(
+        abs(row[3] - sum(row[dof - 1] * value for dof, value in known.items()))
+        > TILT_ZERO * size
+        for at, row in enumerate(work)
+        if all(at != one for one, _ in pivots)
+    )
+    solved = []
+    for at, dof in sorted(pivots, key=lambda one: one[1]):
+        others = {
+            other + 1: work[at][other]
+            for other in range(3)
+            if other != dof
+            and abs(work[at][other]) > 1e-9
+            and known.get(other + 1, 1.0) != 0.0
+        }
+        solved.append((dof + 1, others, work[at][3]))
+    return solved, clash
+
+
+def _in_axes(
+    rule: condition_model.Constraint, frames: list[condition_model.Frame]
+) -> tuple[condition_model.Constraint, list[_Slope], condition_model.Note | None]:
+    """좌표계의 성분을 **전역 성분으로** — 돌려주는 것: 전역 성분으로 적은 구속 · 전역으로 못
+    옮긴 것 · 까닭.
+
+    세 성분을 다 정했거나 정한 방향이 전역 축 위에 있으면 전역 성분과 꼭 같다. 자유 · 고정이
+    섞인 기운 방향은 옮길 수 없다 — 절점마다 구속식 「축 · u = 값」 으로 건다(`_tilted_lines`).
+    """
+    if rule.cs in condition_model.GLOBAL_FRAMES:
+        return rule, [], None
+    frame = next((one for one in frames if one.name == rule.cs), None)
+    if frame is None:
+        return (
+            rule,
+            [],
+            condition_model.Note(
+                f"구속 「{rule.name}」({rule.kind})", f"좌표계 「{rule.cs}」 가 없습니다."
+            ),
+        )
+    if _aligned(frame):
+        return replace(rule, cs="global"), [], None
+    axes = (frame.x_axis, frame.y_axis, frame.z_axis)
+    slopes: list[_Slope] = []
+
+    def moved(values: tuple[float | None, ...], turning: bool) -> tuple[float | None, ...]:
+        rows: list[Row] = []
+        for axis, value in zip(axes, values[:3], strict=False):
+            size = math.sqrt(sum(one * one for one in axis)) or 1.0
+            if value is not None:
+                rows.append(((axis[0] / size, axis[1] / size, axis[2] / size), float(value)))
+        solved, _ = _reduce(rows)
+        if all(abs(one) <= TILT_ZERO for _, others, _ in solved for one in others.values()):
+            found = {dof: value for dof, _, value in solved}
+            return tuple(found.get(dof) for dof in (1, 2, 3))
+        slopes.append(_Slope(rows, turning))
+        return (None, None, None)
+
+    components = moved(rule.components, False)
+    rotations = (
+        moved(rule.rotations, True) if rule.kind == "remote_displacement" else rule.rotations
+    )
+    return (
+        replace(rule, cs="global", components=components, rotations=rotations),
+        slopes,
+        None,
+    )
+
+
+def _slanted(
+    given: condition_model.Conditions, held_nodes: dict[str, set[int]], bound: set[int]
+) -> set[int]:
+    """기운 좌표계의 변위 제어가 구속식으로 쥐는 절점 전부(`_in_axes` 가 못 옮긴 것)."""
+    out: set[int] = set()
+    for rule in given.constraints:
+        if rule.kind == "displacement" and _in_axes(rule, given.frames)[1]:
+            out |= held_nodes.get(rule.region) or set()
+    return out - bound
+
+
+def _shared_supports(
+    given: condition_model.Conditions,
+    held_nodes: dict[str, set[int]],
+    shapes: dict[str, dict[str, Any]] | None,
+    nodes: dict[int, tuple[float, float, float]],
+    slanted: set[int],
+) -> dict[int, list[Row]]:
+    """기운 변위 제어와 **모서리를 나누는** 기울어진 마찰 없는 지지 · 원통 지지의 식 — 그
+    절점에서는 그 둘이 스스로 걸지 않으므로(`_frictionless` 는 다른 구속의 절점을 빼고, 원통
+    지지는 `_holds` 가 뺀다) 여기서 함께 푼다."""
+    out: dict[int, list[Row]] = {}
+    for rule in given.constraints:
+        shared = (held_nodes.get(rule.region) or set()) & slanted
+        if not shared:
+            continue
+        shape = (shapes or {}).get(rule.region) or {}
+        if rule.kind == "frictionless":
+            normal = shape.get("normal")
+            size = math.sqrt(sum(float(one) ** 2 for one in normal or [])) or 1.0
+            unit = [float(one) / size for one in normal or []]
+            if len(unit) == 3 and max(abs(one) for one in unit) < 0.999:
+                for node in shared:
+                    out.setdefault(node, []).append(((unit[0], unit[1], unit[2]), 0.0))
+        elif rule.kind == "cylindrical":
+            origin, axis = axis_point(shape), shape.get("axis")
+            if origin is None or not isinstance(axis, list):
+                continue
+            for node in shared:
+                basis = _cylinder_basis(nodes, node, (origin, [float(one) for one in axis]))
+                for hold, way in zip(
+                    (rule.radial, rule.tangential, rule.axial), basis or (), strict=False
+                ):
+                    if hold == "fixed":
+                        out.setdefault(node, []).append(((way[0], way[1], way[2]), 0.0))
+    return out
+
+
+def _slanted_reaction(
+    plan: Plan,
+    rule: condition_model.Constraint,
+    name: str,
+    members: set[int],
+    slopes: list[_Slope],
+    given: condition_model.Conditions,
+    held_nodes: dict[str, set[int]],
+    shapes: dict[str, dict[str, Any]] | None,
+) -> None:
+    """기운 변위 제어의 반력 자리. **구속식으로 걸어도 읽힌다** — ccx 의 절점 힘(RF)은 그
+    절점에 닿은 요소의 내력 합이라 구속식의 종속 절점에서도 버틴 힘 그대로다(실측 2.21).
+
+    모서리를 나눈 다른 구속과 힘이 섞이면 읽지 않는다 — 한 절점의 힘을 축마다 가르는
+    규칙(`separate_reactions`)은 두 구속이 다른 전역 축을 막을 때만 맞다. 세 방향을 다 막는
+    구속의 절점은 그쪽 몫으로 온전히 넘어가므로 괜찮다."""
+    rows = [row for one in slopes for row in one.rows]
+    axes: Axes = (
+        any(abs(way[0]) > TILT_ZERO for way, _ in rows),
+        any(abs(way[1]) > TILT_ZERO for way, _ in rows),
+        any(abs(way[2]) > TILT_ZERO for way, _ in rows),
+    )
+    for other in given.constraints:
+        if other is rule or not (held_nodes.get(other.region) or set()) & members:
+            continue
+        theirs: Axes | None
+        if other.kind == "cylindrical":
+            theirs = (True, True, True)
+        else:
+            plain, tilted, _ = _in_axes(other, given.frames)
+            normal = ((shapes or {}).get(other.region) or {}).get("normal")
+            theirs = (True, True, True) if tilted else held_axes(plain, normal)
+            if not tilted and held_directions(plain) == 3:
+                continue
+        if theirs is not None and any(
+            mine and other_ for mine, other_ in zip(axes, theirs, strict=True)
+        ):
+            plan.skipped.append(
+                condition_model.Note(
+                    f"구속 「{rule.name}」({rule.kind}) 반력",
+                    f"「{other.name}」 과 모서리를 나누고 막는 방향이 서로 비스듬해 반력을 "
+                    "가를 수 없어 읽지 않았습니다 — 구속은 걸렸습니다.",
+                )
+            )
+            return
+    _hold_reaction(plan, rule, name, members, held=(len(rows), axes))
+
+
+def _tilted_lines(
+    written: list[str],
+    tilts: list[_Tilt],
+    shared: dict[int, list[Row]],
+    nodes: dict[int, tuple[float, float, float]],
+    plan: Plan,
+    top_node: int,
+) -> list[str]:
+    """기운 좌표계의 구속 → 절점마다 구속식(`*EQUATION`) 「축 · u = 값」.
+
+    국부 좌표계(`*TRANSFORM`)를 세우지 않는다 — 그러면 그 절점의 하중 · 본딩 식까지 국부로
+    읽힌다(`_frictionless` 와 같은 까닭). 0 이 아닌 값은 새 절점의 1번 자유도에 두고 식의
+    끝항으로 뺀다 — 그 자유도가 단계를 따라 오르므로 강제 변위와 똑같이 증분된다.
+
+    **한 절점의 구속을 모두 함께 푼다**(`_reduce`) — 이미 쓴 경계 조건(`written`)이 막은
+    자유도는 종속으로 쓰지 않고, 이미 걸린 것과 같은 식은 버리고, 맞서면 막는다.
+    """
+    wanted: dict[int, list[Row]] = {}
+    rule_of: dict[int, condition_model.Constraint] = {}
+    for tilt in tilts:
+        for node in tilt.nodes:
+            wanted.setdefault(node, []).extend(tilt.rows)
+            rule_of.setdefault(node, tilt.rule)
+    plan.tilted = {node: rule.name for node, rule in rule_of.items()}
+    known = _written_holds(written, set(wanted))
+    equations: list[str] = []
+    carriers: dict[float, int] = {}
+    for node in sorted(wanted):
+        solved, clash = _reduce(wanted[node] + shared.get(node, []), known.get(node))
+        if clash:
+            rule = rule_of[node]
+            plan.refused.append(
+                condition_model.Note(
+                    f"구속 「{rule.name}」({rule.kind})",
+                    f"좌표계 「{rule.cs}」 의 성분이 같은 자리의 다른 구속과 맞섭니다 — 한 "
+                    "점을 두 곳으로 움직이라는 조건입니다. 겹친 면이나 값을 고치세요.",
+                )
+            )
+            return []
+        for dof, others, value in solved:
+            terms = [(node, dof, 1.0), *((node, at, one) for at, one in others.items())]
+            if abs(value) > 1e-15:
+                key = float(f"{value:.10g}")
+                carrier = carriers.setdefault(key, top_node + len(carriers) + 1)
+                terms.append((carrier, 1, -1.0))
+            equations.append(str(len(terms)))
+            equations.append(", ".join(f"{one}, {at}, {c:.10g}" for one, at, c in terms))
+    if not equations:
+        return []
+    lines: list[str] = []
+    if carriers:
+        x, y, z = next(
+            (nodes[node] for node in sorted(wanted) if node in nodes), (0.0, 0.0, 0.0)
+        )
+        lines += ["*NODE", *(f"{one}, {x:.6f}, {y:.6f}, {z:.6f}" for one in carriers.values())]
+        plan.extra_nodes += carriers.values()
+    lines += ["*EQUATION", *equations]
+    if carriers:
+        lines.append("*BOUNDARY")
+        lines += [f"{one}, 1, 1, {value:.10g}" for value, one in carriers.items()]
+    return lines
+
+
+def _written_holds(lines: list[str], wanted: set[int]) -> dict[int, dict[int, float]]:
+    """이미 쓴 `*BOUNDARY` 줄 → 절점마다 {자유도: 값}(`wanted` 의 절점만)."""
+    sets: dict[str, set[int]] = {}
+    found: dict[int, dict[int, float]] = {}
+    block, name = "", ""
+    for line in lines:
+        if line.startswith("*"):
+            block = line.split(",")[0].strip().upper()
+            name = line.split("NSET=")[-1].split(",")[0].strip() if block == "*NSET" else ""
+            continue
+        parts = [one.strip() for one in line.split(",")]
+        if block == "*NSET":
+            sets.setdefault(name, set()).update(int(one) for one in parts if one.isdigit())
+        elif block == "*BOUNDARY":
+            members = {int(parts[0])} if parts[0].isdigit() else sets.get(parts[0], set())
+            for node in members & wanted:
+                for dof in range(int(parts[1]), int(parts[2]) + 1):
+                    if dof <= 3:
+                        found.setdefault(node, {})[dof] = float(parts[3])
+    return found
 
 
 def _displacement(
@@ -2245,13 +2731,9 @@ def _displacement(
     힘이 아니라 변위로 당기는 까닭(CompCore 의 전단 이음 폴더): 이음이 미끄러져도 강체 운동이
     안 되어 정적 해석이 풀린다. 힘으로 당기면 미끄러지는 순간 붙잡을 것이 없다.
 
-    전역 좌표만 받는다 — 국부 좌표계로 적힌 변위를 전역으로 풀면 **다른 방향으로** 당긴다.
+    전역 성분만 받는다 — 좌표계의 성분은 부른 쪽이 옮긴다(`_in_axes`). 못 옮기는 기운 성분은
+    구속식으로 건다(`_tilted_lines`).
     """
-    if rule.cs not in ("", "global"):
-        return [], condition_model.Note(
-            f"구속 「{rule.name}」",
-            f"좌표계 「{rule.cs}」 의 변위 제어는 아직 못 겁니다 — 솔버를 ansys 로 바꾸세요.",
-        )
     held = [
         (dof, value * length_mm)
         for dof, value in enumerate(rule.components[:3], start=1)
@@ -2282,8 +2764,9 @@ def _frictionless(
     구속」 이었다). 국부 좌표계(`*TRANSFORM`)를 세우면 그 절점의 하중까지 국부로 읽혀 하중 길을
     함께 고쳐야 하는데(`Plan.local_frames`), 구속식은 하중을 건드리지 않는다. 모달의 대칭면 ·
     미끄럼 받침에 흔히 쓴다. 다른 구속에 묶인 절점(`others`, 모서리)은 이미 막혔으므로 뺀다 —
-    ccx 는 고정된 자유도를 구속식의 종속으로 받지 않는다. 구속식이 버틴 힘은 ccx 가
-    반력(RF)으로 안 내므로 그 영역의 반력은 읽지 않는다.
+    ccx 는 고정된 자유도를 구속식의 종속으로 받지 않는다. 그 영역의 반력은 읽지 않는다 —
+    읽을 수는 있다(ccx 의 RF 는 요소 내력의 합이라 구속식이 버틴 힘도 나온다, 실측 2026-12-25
+    `_slanted_reaction`). 여기서는 아직 자리를 안 적는다.
     """
     normal = (shape or {}).get("normal")
     if not isinstance(normal, list) or len(normal) != 3:
@@ -2399,6 +2882,7 @@ def write_harmonic(
     응답이 끝없이 커지고, 그 큰 수는 그럴듯해 보인다.
     """
     plan = Plan()
+    rigid = _seat_rigid(rigid, held_nodes, given, nodes, centers, length_mm, plan)
     lines = _head(nodes, solids, body_of, materials, plan, second_order, rigid, shells, ties)
     lines += _holds(
         held_nodes,

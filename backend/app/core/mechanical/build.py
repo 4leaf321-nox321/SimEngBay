@@ -21,8 +21,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -2282,18 +2284,14 @@ def _face_records(bodies: list[Any], names: dict[int, str] | None = None) -> lis
     return found
 
 
-#: 모서리를 따라 찍는 점의 칸 수 — 호의 활꼴 높이를 무시할 만큼.
-_EDGE_STEPS = 32
-
-
 def _edge_records(
     bodies: list[Any], names: dict[int, str] | None = None, *, sheets_only: bool = False
 ) -> list[EdgeRecord]:
     """Mechanical 의 모서리들을 코어가 아는 모양으로 옮긴다. `sheets_only` 면 쉘(면 바디)의
     것만 — 조건은 쉘의 모서리에만 건다.
 
-    중점은 `Centroid` 를 쓰지 않는다 — 굽은 모서리의 무게중심은 선 위에 있지 않다. 매개변수로
-    점을 찍어 길이의 절반 자리를 잰다. 모서리 하나를 면 둘이 나눠 가지면 한 번만 적는다.
+    중점은 `Centroid` 를 쓰지 않는다 — 굽은 모서리의 무게중심은 선 위에 있지 않다. 형상의
+    꺾은선에서 길이의 절반 자리를 잰다. 모서리 하나를 면 둘이 나눠 가지면 한 번만 적는다.
     """
     found: dict[int, EdgeRecord] = {}
     for body in bodies:
@@ -2306,7 +2304,7 @@ def _edge_records(
             length = float(edge.Length)
             if number in found or length <= 0:
                 continue
-            points = _edge_points(edge)
+            points = _edge_points(edge, length)
             if not points:
                 logger.warning("모서리 %s 의 점을 못 읽어 짝짓기에서 뺍니다", number)
                 continue
@@ -2316,7 +2314,7 @@ def _edge_records(
                 radius = 0.0
             found[number] = EdgeRecord(
                 id=number,
-                midpoint=points[_EDGE_STEPS // 2],
+                midpoint=_halfway(points),
                 length=length,
                 points=tuple(points),
                 radius=radius if radius > 0 else None,
@@ -2337,17 +2335,36 @@ def _sheet_names(
     return {int(body.GetGeoBody().Id): name for name, body in placed.items()}
 
 
-def _edge_points(edge: Any) -> list[tuple[float, float, float]]:
-    """모서리를 따라 고르게 찍은 점들. 못 읽으면 빈 목록."""
+def _edge_points(edge: Any, length: float) -> list[tuple[float, float, float]]:
+    """모서리를 따라 놓인 꺾은선의 점들(`Points` — 좌표를 한 줄로 편 것, mm). 못 읽으면 빔.
+
+    `PointAtParam` 은 쓰지 않는다 — 직선은 0~1 인데 **원호는 호 길이(mm)** 라, 0~1 로 찍으면
+    원의 처음 1 mm 만 본다(실측 2026-12-25). 꺾은선이 그 모서리의 것인지는 길이로 확인한다.
+    """
     try:
-        made = []
-        for step in range(_EDGE_STEPS + 1):
-            x, y, z = (float(one) for one in list(edge.PointAtParam(step / _EDGE_STEPS))[:3])
-            made.append((x, y, z))
-        return made
+        flat = [float(one) for one in edge.Points]
     except Exception:  # pragma: no cover - Ansys 없이는 안 돈다
         logger.warning("모서리의 점을 못 읽었습니다", exc_info=True)
         return []
+    points = list(zip(flat[0::3], flat[1::3], flat[2::3], strict=False))
+    run = sum(math.dist(a, b) for a, b in pairwise(points))
+    return points if abs(run - length) <= 0.05 * length else []
+
+
+def _halfway(points: list[tuple[float, float, float]]) -> tuple[float, float, float]:
+    """꺾은선의 길이 절반 자리."""
+    left = sum(math.dist(a, b) for a, b in pairwise(points)) / 2
+    for a, b in pairwise(points):
+        step = math.dist(a, b)
+        if step > 0 and left <= step:
+            t = left / step
+            return (
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            )
+        left -= step
+    return points[-1]
 
 
 def _apply_constraints(

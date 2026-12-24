@@ -333,3 +333,131 @@ def test_랜덤_진동의_선응력을_Mechanical_로_풀면_CalculiX_와_같다
     assert result["modes"][0]["frequency_hz"] == pytest.approx(first, rel=0.01)
     assert tip["value"] == pytest.approx(shaken, rel=0.01)
     assert tip["displacement_1sigma_mm"] == pytest.approx(moved, rel=0.01)
+
+
+# --- 강체 파트 여럿에 걸친 원격 변위 --------------------------------------------------------
+
+DUMBBELL = FIXTURES / "step" / "bar_two_blocks.step"
+
+
+def _dumbbell(turn: float | None, location: str) -> dict[str, Any]:
+    """막대(80 x 10 x 10)의 두 끝에 강체 블록(20 mm)을 붙이고, 두 블록의 바닥(한 그룹)을 원격
+    변위 하나로 잡는다 — Z 둘레만 `turn` 도(없으면 자유), 나머지는 0."""
+    payload: dict[str, Any] = json.loads((SIDE_SHAKE / "p0001.json").read_text("utf-8"))
+    conditions = payload["conditions"]
+    payload["bodies"] = [
+        {
+            "name": name,
+            "step_product": f"body_{at}",
+            "volume": size[0] * size[1] * size[2],
+            "kind": "solid",
+            "area": 2 * (size[0] * size[1] + size[1] * size[2] + size[2] * size[0]),
+            "centroid": [x, 0.0, 0.0],
+            "bbox": [
+                [x - size[0] / 2, -size[1] / 2, -size[2] / 2],
+                [x + size[0] / 2, size[1] / 2, size[2] / 2],
+            ],
+        }
+        for at, (name, x, size) in enumerate(
+            [
+                ("막대", 0.0, (80.0, 10.0, 10.0)),
+                ("왼쪽", -50.0, (20.0, 20.0, 20.0)),
+                ("오른쪽", 50.0, (20.0, 20.0, 20.0)),
+            ],
+            start=1,
+        )
+    ]
+
+    def face(body: str, spot: list[float], area: float, normal: list[float]) -> dict[str, Any]:
+        return {"centroid": spot, "area": area, "normal": normal, "body": body}
+
+    regions: dict[str, Any] = {
+        "두 바닥": [
+            face("왼쪽", [-50.0, 0.0, -10.0], 400.0, [0.0, 0.0, -1.0]),
+            face("오른쪽", [50.0, 0.0, -10.0], 400.0, [0.0, 0.0, -1.0]),
+        ],
+        "막대 옆": [face("막대", [0.0, 5.0, 0.0], 800.0, [0.0, 1.0, 0.0])],
+        "오른쪽 옆": [face("오른쪽", [50.0, 10.0, 0.0], 400.0, [0.0, 1.0, 0.0])],
+        "오른 끝": [{"point": [40.0, 5.0, 5.0], "body": "막대"}],
+        "왼 끝": [{"point": [-40.0, 5.0, 5.0], "body": "막대"}],
+    }
+    glue = []
+    for name, way in (("왼쪽", -1.0), ("오른쪽", 1.0)):
+        regions[f"막대-{name}"] = [face("막대", [40 * way, 0.0, 0.0], 100.0, [way, 0.0, 0.0])]
+        regions[f"{name}-막대"] = [face(name, [40 * way, 0.0, 0.0], 400.0, [-way, 0.0, 0.0])]
+        glue.append(
+            {
+                **conditions["contacts"][0],
+                "name": f"{name} 붙임",
+                "source": f"막대-{name}",
+                "target": f"{name}-막대",
+            }
+        )
+    payload["regions"] = regions
+    conditions["contacts"] = glue
+    frame = {
+        "name": "가운데",
+        "source": "conditions",
+        "origin": [0.0, 0.0, -10.0],
+        "x": [1.0, 0.0, 0.0],
+        "y": [0.0, 1.0, 0.0],
+        "z": [0.0, 0.0, 1.0],
+    }
+    payload["coordinate_systems"] = [frame]
+    conditions["coordinate_systems"] = []
+    by_body = {name: one for one in conditions["materials"] for name in one["apply_to"]}
+    by_body["기둥"]["apply_to"], by_body["받침판"]["apply_to"] = ["막대"], ["왼쪽", "오른쪽"]
+    conditions["body_settings"] = [
+        {"name": name, "behavior": "rigid"} for name in ("왼쪽", "오른쪽")
+    ]
+    conditions["analysis"] = {"type": "static", "large_deflection": turn is not None}
+    held = {
+        **conditions["constraints"][0],
+        "name": "함께",
+        "type": "remote_displacement",
+        "on": "두 바닥",
+        "cs": "가운데" if location == "cs_origin" else "global",
+        "location": location,
+        "behavior": "rigid",
+        **dict.fromkeys(("x", "y", "z", "rx", "ry"), 0.0),
+        "rz": turn,
+    }
+    conditions["constraints"], conditions["loads"] = [held], []
+    return payload
+
+
+def test_강체_둘에_걸친_원격_변위의_회전은_두_강체를_함께_돌린다(tmp_path: Path) -> None:
+    """원격점(그룹 중심 = 원점) 하나를 축으로 5 도 — 막대는 휘지 않고 통째로 돈다. 파트마다 제
+    중심으로 돌면 두 끝이 제자리에 남고 막대가 S 자로 휜다."""
+    payload = _dumbbell(5.0, "centroid")
+    result, summary = _solve(tmp_path / "rigid-together-turn", DUMBBELL, payload, STATIC)
+    cos, sin = math.cos(math.radians(5)), math.sin(math.radians(5))
+    for name, x in (("오른 끝", 40.0), ("왼 끝", -40.0)):
+        spot = next(one for one in result["probes"] if one["name"] == name)
+        hand = [x * cos - 5 * sin - x, x * sin + 5 * cos - 5, 0.0]
+        assert spot["vector"] == pytest.approx(hand, abs=0.01 * 40 * sin), (spot, summary)
+
+
+def test_강체_둘에_걸친_자유_회전은_원격점_하나를_축으로_함께_돈다(tmp_path: Path) -> None:
+    """좌표계 원점에 세운 원격점의 Z 회전만 자유 — 오른쪽 블록만 옆으로 밀면 막대에 깐 탄성
+    지지(1 N/mm³)가 버틴다. 함께 돌면 θ = 50 F / (k w L³/12). 파트마다 돌면 두 끝이 다르다."""
+    payload = _dumbbell(None, "cs_origin")
+    conditions = payload["conditions"]
+    conditions["constraints"].append(
+        {
+            **conditions["constraints"][0],
+            "name": "바닥 스프링",
+            "type": "elastic_support",
+            "on": "막대 옆",
+            "cs": "global",
+            "location": "centroid",
+            **dict.fromkeys(("x", "y", "z", "rx", "ry", "rz")),
+            "stiffness": 1.0,
+        }
+    )
+    conditions["loads"] = [_load("옆 힘", "force", "오른쪽 옆", 100.0, "N", [0, 1, 0])]
+    result, summary = _solve(tmp_path / "rigid-together-free", DUMBBELL, payload, STATIC)
+    angle = 100.0 * 50.0 / (1.0 * 10.0 * 80.0**3 / 12)
+    moved = {one["name"]: one["vector"][1] for one in result["probes"]}
+    assert moved["오른 끝"] == pytest.approx(40 * angle, rel=0.02), (moved, summary)
+    assert moved["왼 끝"] == pytest.approx(-40 * angle, rel=0.02), (moved, summary)

@@ -8,12 +8,14 @@ from typing import Any
 
 import pytest
 
-from app.core.conditions import Contact, Load
+from app.core.conditions import Constraint, Contact, Frame, Load
 from app.core.mechanical.build import (
     LEAD_NAME,
     UPSTREAM_NAME,
     _rigid_pair_problem,
     _Ties,
+    group_center,
+    moves_together,
     rigid_load_problem,
     rigid_resultant,
 )
@@ -90,3 +92,28 @@ def test_랜덤의_선응력은_덱_셋을_정적_모달_랜덤_차례로_푼다
     with pytest.raises(StageFailure, match="솔버 실행 파일이 없습니다"):
         mapdl.solve(tmp_path)
     assert ran == [("lead.dat", "lead.out"), ("upstream.dat", "upstream.out")]
+
+
+def test_강체_여럿에_걸친_원격_변위는_따로_걸어도_같을_때만_따로_건다() -> None:
+    def hold(moves: Any, turns: Any, location: str = "centroid") -> bool:
+        return moves_together(
+            Constraint(
+                "가", "remote_displacement", "면", "축", moves, turns, location=location
+            )
+        )
+
+    fixed = (0.0, 0.0, 0.0)
+    # 굽힘 시험의 노즈 · 롤러 — 다 정해졌고 회전이 0 이면 전처럼 따로 건다.
+    assert not hold((0.0, 0.0, -3.0), fixed)
+    assert hold(fixed, (0.0, 0.0, 5.0))
+    assert not hold(fixed, (0.0, 0.0, 5.0), "cs_origin")
+    assert hold(fixed, (0.0, 0.0, None), "cs_origin")
+    assert hold((None, 0.0, 0.0), fixed)
+    assert not moves_together(Constraint("가", "fixed_support", "면"))
+
+
+def test_그룹의_중심은_고른_좌표계의_좌표로_적는다() -> None:
+    faces = [_face(1, -50.0, 100.0), _face(2, 50.0, 300.0)]
+    assert group_center(faces, None, 1.0) == (25.0, 0.0, 5.0)
+    turned = Frame("축", (0.02, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+    assert group_center(faces, turned, 1e3) == pytest.approx((0.0, -5.0, 5.0))

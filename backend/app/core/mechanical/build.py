@@ -2608,11 +2608,29 @@ def _apply_given_conditions(
     # 원격 변위마다 이름표(ASCII) → 영역. 입력 파일에서 그 원격점 절점을 찾는다
     # (`_write_remote_reaction_nodes`).
     remote_tags: dict[str, str] = {}
+    # 접촉을 선언했으면 자동 접촉(강체끼리의 조인트까지)은 아래에서 지운다.
+    ties = _Ties() if given.contacts else _automatic_ties(app)
     for constraint in given.constraints:
         if constraint.region in rigid_of:
             constraint = _on_rigid(constraint)
-        for place in pieces(constraint.region):
+        parts = pieces(constraint.region)
+        together = len(parts) > 1 and moves_together(constraint)
+        if together:
+            # 원격점 하나가 강체 여럿을 **함께** 나른다 — 첫 강체에 원격 변위를 걸고 나머지는
+            # 그 강체에 묶는다.
+            ids = list(
+                dict.fromkeys(owner[int(one)] for one in matched.faces[constraint.region])
+            )
+            for number, part in zip(ids[1:], parts[1:], strict=True):
+                if ties.join(number, ids[0]):
+                    _tie_rigid(app, f"{constraint.name} {number}-{ids[0]}", part, parts[0])
+            parts = parts[:1]
+        for place in parts:
             support = _one_constraint(analysis, constraint, place, system, frames)
+            if together and constraint.location != "cs_origin":
+                on = [record_of[int(one)] for one in matched.faces[constraint.region]]
+                spot = group_center(on, _frame_of(given, constraint.cs), system.length_mm)
+                _place_remote(support, spot, constraint.name)
             if constraint.kind == "remote_displacement":
                 tag = f"{REMOTE_TAG}{len(remote_tags) + 1}"
                 try:
@@ -2632,7 +2650,6 @@ def _apply_given_conditions(
         if removed:
             applied.append(f"auto_contacts_removed:{removed}")
             logger.info("자동 접촉 %s 개를 지웠습니다 — CAD 가 접촉을 선언했습니다", removed)
-    ties = _Ties()
     for contact in given.contacts:
         source_name, target_name = contact.source, contact.target
         if contact.source in rigid_of and contact.target in rigid_of:
@@ -2743,6 +2760,18 @@ def _rigid_pair_problem(
 AUTO_TIE = "SEB auto tie"
 
 
+def _automatic_ties(app: Any) -> _Ties:
+    """자동 접촉을 대신한 고정 조인트(`_orient_contacts`)가 이미 묶은 짝 — 이름에 적혀 있다."""
+    ties = _Ties()
+    enums = _global("Ansys").Mechanical.DataModel.Enums
+    for joint in _global("DataModel").GetObjectsByType(enums.DataModelObjectCategory.Joint):
+        name = str(joint.Name)
+        if name.startswith(AUTO_TIE):
+            first, second = name[len(AUTO_TIE) :].strip().split("-")
+            ties.join(int(first), int(second))
+    return ties
+
+
 def _tie_rigid(app: Any, name: str, source: Any, target: Any) -> None:
     """강체 둘을 **고정 조인트**로 묶는다 — 강체끼리의 본딩은 한 덩이로 움직이는 것과 같다.
     접촉으로는 못 건다(강체는 대상면이어야 해 `UnderDefined`, 실측 2026-10-04)."""
@@ -2757,6 +2786,51 @@ def _tie_rigid(app: Any, name: str, source: Any, target: Any) -> None:
     except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
         raise _translated(
             failure, "internal", f"강체끼리의 접촉 「{name}」 을 묶지 못했습니다"
+        ) from failure
+
+
+def moves_together(constraint: condition_model.Constraint) -> bool:
+    """강체 여럿에 걸친 원격 변위를 **한 덩이로 묶어야** 하나 — 강체마다 따로 걸면(`pieces`)
+    다른 모델이 되는가. 원격점은 하나라 자유로운 성분도 함께 움직여야 하고, 회전은 그 점 하나를
+    축으로 한다. 여섯 성분이 다 정해졌고 회전이 0 이거나 축이 좌표계 원점(강체마다 같은
+    점)이면 따로 걸어도 같다."""
+    if constraint.kind != "remote_displacement":
+        return False
+    if any(one is None for one in (*constraint.components, *constraint.rotations)):
+        return True
+    return constraint.location != "cs_origin" and any(constraint.rotations)
+
+
+def group_center(
+    faces: list[FaceRecord], frame: condition_model.Frame | None, length_mm: float
+) -> tuple[float, float, float]:
+    """면 그룹의 넓이 중심(mm) — `frame` 이 있으면 그 계의 좌표다(원격점의 자리 칸은 고른 계로
+    읽힌다)."""
+    area = sum(one.area for one in faces)
+    spot = [sum(one.centroid[axis] * one.area for one in faces) / area for axis in range(3)]
+    if frame is not None:
+        away = [value - at * length_mm for value, at in zip(spot, frame.origin, strict=True)]
+        spot = [
+            sum(a * b for a, b in zip(away, axis, strict=True))
+            for axis in (frame.x_axis, frame.y_axis, frame.z_axis)
+        ]
+    return spot[0], spot[1], spot[2]
+
+
+def _frame_of(given: condition_model.Conditions, name: str) -> condition_model.Frame | None:
+    return next((one for one in given.frames if one.name == name), None)
+
+
+def _place_remote(support: Any, spot: tuple[float, float, float], name: str) -> None:
+    quantity = _global("Quantity")
+    try:
+        for axis, value in zip(
+            ("XCoordinate", "YCoordinate", "ZCoordinate"), spot, strict=True
+        ):
+            setattr(support, axis, quantity(f"{value:.12g} [mm]"))
+    except Exception as failure:  # pragma: no cover - Ansys 없이는 안 돈다
+        raise _translated(
+            failure, "internal", f"구속 「{name}」 의 원격점 자리를 놓지 못했습니다"
         ) from failure
 
 

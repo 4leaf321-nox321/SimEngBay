@@ -18,6 +18,7 @@ from typing import Any
 from app.core import boundary
 from app.core.calculix import frd as frd_reader
 from app.core.calculix import probes, vtp
+from app.core.calculix.deck import SHARED_SET
 from app.core.calculix.mesh import read_mesh
 from app.core.numbers import significant
 from app.core.spec import StaticSpec
@@ -260,6 +261,8 @@ def _reactions(
         return {}
     by_set: dict[str, list[float]] = {}
     lines = data.read_text(encoding="utf-8", errors="replace").splitlines()
+    shares = written.get("reaction_shares") or {}
+    pulls = _node_forces(lines, until) if shares else {}
     for index, line in enumerate(lines):
         found = _TOTAL.search(line)
         if not found or not _before(found.group(2), until):
@@ -279,11 +282,40 @@ def _reactions(
         row = names if isinstance(names, list) else [names, names, names]
         if any(name and str(name).upper() not in by_set for name in row):
             continue
-        extra = offsets.get(region) or (0.0, 0.0, 0.0)
+        extra = list(offsets.get(region) or (0.0, 0.0, 0.0))
+        # **본딩을 타고 온 힘** — 상대 파트가 이 구속에 준 몫(`deck.add_shares`).
+        for node, matrix in (shares.get(region) or {}).items():
+            force = pulls.get(int(node), (0.0, 0.0, 0.0))
+            for axis in range(3):
+                extra[axis] += sum(matrix[axis][j] * force[j] for j in range(3))
         out[region] = [
             significant((by_set[str(name).upper()][axis] if name else 0.0) + extra[axis])
             for axis, name in enumerate(row)
         ]
+    return out
+
+
+#: `.dat` 의 절점마다 힘 — `forces (fx,fy,fz) for set BONDRF and time  0.1E+01`.
+_FORCES = re.compile(r"^\s*forces \(fx,fy,fz\) for set (\S+) and time\s+(\S+)")
+
+
+def _node_forces(lines: list[str], until: float | None) -> dict[int, list[float]]:
+    """본딩을 타고 힘을 넘기는 절점(`deck.SHARED_SET`)의 힘 — 마지막 증분."""
+    out: dict[int, list[float]] = {}
+    for index, line in enumerate(lines):
+        found = _FORCES.search(line)
+        if not found or found.group(1).upper() != SHARED_SET:
+            continue
+        if not _before(found.group(2), until):
+            continue
+        out = {}
+        for follow in lines[index + 1 :]:
+            parts = follow.split()
+            if not parts and not out:
+                continue
+            if len(parts) != 4 or not parts[0].isdigit():
+                break
+            out[int(parts[0])] = [float(one) for one in parts[1:]]
     return out
 
 

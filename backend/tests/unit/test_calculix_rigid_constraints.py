@@ -15,9 +15,7 @@ import pytest
 
 from app.core import conditions as condition_model
 from app.core.calculix import bonding, deck, lever
-from app.core.calculix.build import _refuse_unbonded_tilts
 from app.core.calculix.solve import _moment_hint
-from app.core.stages import StageFailure
 from tests.unit.test_calculix_lever import _deck, _master
 from tests.unit.test_calculix_loads import FIXED, NODES, SOLIDS, _static
 
@@ -335,19 +333,14 @@ def test_본딩한_강체는_맞닿았을_때만_합친다(gap: float, joined: b
 
 
 @pytest.mark.parametrize("both", [False, True])
-def test_본딩의_종_절점을_기운_축으로_쥐면_묶음을_잃은_것으로_센다(both: bool) -> None:
-    """종 절점 하나의 식 셋 중 하나가 빠진다. 주 면도 같은 구속을 받으면(두 파트에 걸친 옆면)
-    빠진 식이 저절로 맞아 잃은 것이 없다."""
+def test_본딩의_종_절점을_기운_축으로_쥐어도_묶음을_잃지_않는다(both: bool) -> None:
+    """종 절점 하나의 식 셋 중 하나는 자리가 없다 — 주 면의 자유도로 돌려 쓴다. 주 면도 같은
+    구속을 받으면(두 파트에 걸친 옆면) 저절로 맞아 돌릴 것이 없다."""
     nodes, elements = _master()
     nodes[201] = (1.0, 1.0, -0.06)
     held = [201, *(elements[101] if both else [])]
     rows = "".join(f"2\n{one}, 3, 1.0, {one}, 1, 1.0\n" for one in held)
     pair = deck.Lever("붙임", "BOND1", frozenset({201}), [(101, "P1")], 0.1)
     made = lever.apply(_deck(nodes, "*EQUATION\n" + rows), nodes, elements, [pair])
-    assert made.lost == (set() if both else {201})
-    plan = deck.Plan(tilted={201: "당김"})
-    if both:
-        _refuse_unbonded_tilts(plan, made.lost)
-    else:
-        with pytest.raises(StageFailure, match="본딩이 빠집니다"):
-            _refuse_unbonded_tilts(plan, made.lost)
+    assert made.lost == set() and made.overlaps == 0
+    assert made.turned == (0 if both else 1)

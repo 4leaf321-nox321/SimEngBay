@@ -167,7 +167,10 @@ def test_덱을_다_쓴_뒤_간극을_둔_채_식을_넣고_고정_자유도는_
     pair = Lever("기둥-판", "BOND1", frozenset({201, 202, 203}), [(101, "P1")], 0.1)
     made = lever.apply(text, nodes, elements, [pair])
     equations = _equations(made.text)
-    assert set(equations) == {(201, 1), (201, 2), (201, 3), (202, 1), (202, 2)}
+    # 고정된 (202, 3) 은 종속이 아니다 — 그 식은 주 면의 자유도 하나를 종속으로 돌려 쓴다.
+    ours = {(201, 1), (201, 2), (201, 3), (202, 1), (202, 2)}
+    [turned] = set(equations) - ours
+    assert turned[0] in elements[101] and made.turned == 1 and made.lost == set()
     assert made.text.index("*EQUATION") < made.text.index("*STEP")
     # 절점은 옮기지 않았다 — 덱의 좌표가 그대로다.
     assert "201, 1, 1, -0.06" in made.text
@@ -178,7 +181,7 @@ def test_덱을_다_쓴_뒤_간극을_둔_채_식을_넣고_고정_자유도는_
     gaps = [lever.locate(nodes[n], points, "P1")[0] for n in (201, 202)]
     assert row["max_gap_mm"] == pytest.approx(max(gaps), abs=1e-6)
     assert made.rigid_failed == 0 and made.rigid_residual < 1e-9 and made.overlaps == 0
-    assert any("고정된 자유도 1개" in one for one in made.notes)
+    assert any("상대 면 쪽에" in one for one in made.notes)
 
 
 def test_두_접합에_걸린_종_절점은_가까운_쪽_하나에만_묶는다() -> None:
@@ -223,9 +226,103 @@ def test_다른_구속식의_종속은_lever_종속으로_안_쓴다() -> None:
     pair = Lever("기둥-판", "BOND1", frozenset({201}), [(101, "P1")], 0.1)
     made = lever.apply(_deck(nodes, existing), nodes, elements, [pair])
     equations = _equations(made.text)
-    assert equations[(201, 2)] == [(201, 2, 1.0), (5, 2, -1.0)]
+    # 덱의 식 「201 의 y = 5 의 y」 도 그대로 선다 — 5 의 y 가 종속이 되어 같은 식을 갖는다.
+    assert equations[(201, 2)][1:] == equations[(5, 2)][1:]
     assert (201, 1) in equations and (201, 3) in equations
-    assert any("다른 구속" in one for one in made.notes)
+    assert made.turned == 1 and made.lost == set()
+    _assert_bonded(made.text, nodes, elements, [201])
+
+
+def _assert_bonded(
+    text: str, nodes: dict[int, Vector], elements: dict[int, list[int]], slaves: list[int]
+) -> None:
+    """덱의 식을 지키는 아무 변위나 넣어도 **본딩 식이 선다** — 종속 자리에 무엇을 두었든."""
+    equations = _equations(text)
+    fixed = lever.read_deck(text).values
+    rng = random.Random(3)
+    moved: dict[tuple[int, int], float] = {}
+
+    def at(node: int, dof: int) -> float:
+        key = (node, dof)
+        if key not in moved:
+            if key in equations:
+                (_, _, head), *rest = equations[key]
+                moved[key] = -sum(c * at(n, d) for n, d, c in rest) / head
+            else:
+                moved[key] = fixed[key][0] if key in fixed else rng.uniform(-1, 1)
+        return moved[key]
+
+    ids = elements[101]
+    points = [nodes[one] for one in ids]
+    for slave in slaves:
+        _, _, xi = lever.locate(nodes[slave], points, "P1")
+        for dof, row in lever.lever_terms(nodes[slave], ids, points, xi)[1].items():
+            want = sum(c * at(n, d) for (n, d), c in row.items())
+            assert at(slave, dof) == pytest.approx(want, abs=1e-8)
+
+
+def test_쥔_종_절점의_식은_주_면으로_돌려_쓴다() -> None:
+    """종 면을 통째로 당긴다 — 전에는 그 방향의 식을 다 빼서 두 파트가 떨어졌다. 절점이 주
+    절점보다 많아 식이 남는데, 남는 식은 저절로 맞는다."""
+    nodes, elements = _master()
+    spots = [(x / 4, y / 4) for x in range(1, 16, 2) for y in range(1, 16 - x, 2)]
+    slaves = list(range(201, 201 + len(spots)))
+    points = [nodes[one] for one in elements[101]]
+    for slave, (x, y) in zip(slaves, spots, strict=True):
+        # 간극 0 — 면 위에 놓는다(간극이 있으면 두 면의 기울기까지 묶인다).
+        _, nodes[slave], _ = lever.locate((x, y, 0.0), points, "P1")
+    held = "*BOUNDARY\n" + "".join(f"{one}, 3, 3, 0.05\n" for one in slaves)
+    pair = Lever("붙임", "BOND1", frozenset(slaves), [(101, "P1")], 0.1)
+    made = lever.apply(_deck(nodes, held), nodes, elements, [pair])
+    assert made.lost == set() and made.overlaps == 0
+    # 주 면의 여섯 절점이 모두 같은 값으로 간다.
+    assert made.turned == 6
+    _assert_bonded(made.text, nodes, elements, slaves)
+
+
+def test_두_면을_다른_값으로_쥐면_구속이_이기고_센다() -> None:
+    nodes, elements = _master()
+    nodes[201] = (1.0, 1.0, -0.06)
+    held = "*BOUNDARY\n201, 3, 3, 0.05\n" + "".join(
+        f"{one}, 3, 3, 0.0\n" for one in elements[101]
+    )
+    pair = Lever("붙임", "BOND1", frozenset({201}), [(101, "P1")], 0.1)
+    made = lever.apply(_deck(nodes, held), nodes, elements, [pair])
+    assert made.lost == {201} and made.turned == 0
+    assert any("다른 값으로 쥐어" in one for one in made.notes)
+
+
+def test_주_면을_쥔_구속은_종에서_온_힘의_몫을_안다() -> None:
+    """주 면이 고정되면 종 절점의 힘은 ccx 의 반력에 안 찍힌다 — 식의 계수가 그 몫이다."""
+    nodes, elements = _master()
+    nodes[201] = lever.locate((1.0, 1.0, 0.0), [nodes[n] for n in elements[101]], "P1")[1]
+    held = "*BOUNDARY\n" + "".join(f"{one}, 1, 3, 0.0\n" for one in elements[101])
+    pair = Lever("붙임", "BOND1", frozenset({201}), [(101, "P1")], 0.1)
+    owners = {(one, axis): "바닥" for one in elements[101] for axis in (1, 2, 3)}
+    made = lever.apply(_deck(nodes, held), nodes, elements, [pair], owners=owners)
+    for axis, row in enumerate(made.shares["바닥"][201]):
+        assert row == pytest.approx([1.0 if axis == one else 0.0 for one in range(3)])
+
+
+def test_국부_좌표계의_절점은_그_축의_성분으로_묶는다() -> None:
+    """원통 지지가 걸린 종 절점 — 식을 반경 · 접선 · 축 자유도로 쓴다."""
+    nodes, elements = _master()
+    nodes[201] = (1.0, 1.0, -0.06)
+    root = math.sqrt(0.5)
+    frame = ([root, root, 0.0], [-root, root, 0.0], [0.0, 0.0, 1.0])
+    held = "*NSET, NSET=H\n201\n*TRANSFORM, NSET=H, TYPE=C\n0, 0, 0, 0, 0, 1\n"
+    pair = Lever("붙임", "BOND1", frozenset({201}), [(101, "P1")], 0.1)
+    made = lever.apply(_deck(nodes, held), nodes, elements, [pair], frames={201: frame})
+    plain = lever.apply(_deck(nodes), nodes, elements, [pair])
+    local, world = _equations(made.text), _equations(plain.text)
+    # 국부 2번(접선) = 전역 식의 (-x + y)/√2.
+    want: dict[tuple[int, int], float] = {}
+    for dof, share in ((1, -root), (2, root)):
+        for node, axis, c in world[(201, dof)][1:]:
+            want[(node, axis)] = want.get((node, axis), 0.0) + share * c
+    got = {(node, axis): c for node, axis, c in local[(201, 2)][1:]}
+    for key, value in want.items():
+        assert got.get(key, 0.0) == pytest.approx(value, abs=1e-9)
 
 
 def test_한_종_면이_두_접촉에_걸리면_절점마다_가까운_주_면의_접촉에_준다() -> None:

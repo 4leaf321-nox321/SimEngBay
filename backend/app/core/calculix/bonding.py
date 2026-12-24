@@ -43,7 +43,9 @@
   힘이 그 절점의 반력(RF)에 안 들어간다(강체 묶음의 「구속 사슬」 과 같다). 바닥까지 뚫린
   나사 구멍을 주로 두었더니 볼트 조립의 바닥 반력이 600 N 이 아니라 428 N 이었다
   (2026-11-16). 구속 절점이 적은 쪽을 주로 고르고, 그래도 남으면 그 절점이 든 주 요소면을
-  뺀다. 종 쪽의 구속 절점은 ccx 가 묶지 않는다.
+  뺀다.
+- **접합면에 구속이 걸리면 늘 lever 다**(`_held`) — `CALCULIX_BONDING=tie` 라도. 종 쪽의 구속
+  절점은 `*TIE` 가 묶지 않아 그 면을 당기거나 고정하면 상대 파트가 떨어졌다.
 - 한 절점은 한 묶음의 종이다 — **한 종 면이 두 접촉에 걸리면 절점마다 가까운 주 면의 접촉에**
   준다(`_share_slaves`, 2026-11-20). 전에는 먼저 묶인 접촉이 그 면의 절점을 다 가져가 뒤 접촉은
   0개인데도 「적용」 으로 적혔고 그 바디가 떴다(r2 의 질량). 종 절점이 안 남은 접촉은 걸지 않고
@@ -142,6 +144,8 @@ class Bonding:
     """맞닿았는데 접촉이 없는 바디 쌍 — `{a, b, nodes, at}`(선언이 있을 때만 잰다)."""
     sliding: list[dict[str, Any]] = field(default_factory=list)
     """미끄럼으로 푼 접촉 — `{contact, kind, bodies}`."""
+    held_rows: list[tuple[int, dict[tuple[int, int], float]]] = field(default_factory=list)
+    """미끄럼 묶음의 종 절점 중 구속에 걸린 것의 식 — `lever.apply` 가 함께 푼다."""
     empty: list[str] = field(default_factory=list)
     """종 절점이 하나도 안 남아 **걸지 않은** 접촉 — 요약의 `bond_warning` 에 든다."""
 
@@ -358,7 +362,8 @@ def _declared(
             rings = [
                 ring for face in plan.master_side for ring in mesh.face_rings.get(face, [])
             ]
-            rows = slide_rows(mesh.nodes, slaves - fixed, rings, radius)
+            every = slide_rows(mesh.nodes, slaves, rings, radius)
+            rows = [row for row in every if row[0] not in fixed]
             made.ties.append(
                 deck_writer.Slide(
                     contact=pair.name,
@@ -367,7 +372,10 @@ def _declared(
                     tolerance=radius,
                 )
             )
-            slaves = {row[0] for row in rows}
+            made.held_rows += slide_equations(
+                [row for row in every if row[0] in fixed], bonded=False
+            )
+            slaves = {row[0] for row in every}
             made.sliding.append(
                 {
                     "contact": pair.name,
@@ -382,16 +390,20 @@ def _declared(
                 radius,
             )
         else:
+            triangles = [
+                triangle
+                for face in plan.master_side
+                for triangle in mesh.face_triangles.get(face, [])
+            ]
             masters = _free_faces(
                 [
-                    (triangle, hit)
-                    for face in plan.master_side
-                    for triangle in mesh.face_triangles.get(face, [])
-                    if (hit := lookup.get(frozenset(triangle))) is not None
+                    (one, hit)
+                    for one in triangles
+                    if (hit := lookup.get(frozenset(one))) is not None
                 ],
                 fixed,
             )
-            if lever_mode:
+            if lever_mode or _held(triangles, slaves, fixed):
                 # **간극을 둔 채 구속식으로** — 식은 덱을 다 쓴 뒤 넣는다(`lever.apply`).
                 made.ties.append(
                     deck_writer.Lever(
@@ -587,6 +599,33 @@ def _free_faces(
     return free if free else [hit for _, hit in rows]
 
 
+def _held(triangles: list[tuple[int, int, int]], slaves: set[int], fixed: set[int]) -> bool:
+    """접합면이나 그 모서리에 구속이 걸렸나 — 그러면 `CALCULIX_BONDING=tie` 라도 lever 로
+    묶는다. `*TIE` 는 쥔 종 절점을 통째로 안 묶고, 주 면으로 돌릴 길도 없다."""
+    return bool(fixed & slaves) or any(fixed.intersection(one) for one in triangles)
+
+
+def slide_equations(
+    rows: Sequence[tuple[int, tuple[float, float, float], tuple[tuple[int, float], ...]]],
+    *,
+    bonded: bool,
+) -> list[tuple[int, dict[tuple[int, int], float]]]:
+    """`deck.Slide` 의 줄 → (종 절점, 식 Σ c u = 0) — 구속에 걸린 종 절점은 `lever.apply` 가
+    덱의 구속과 함께 푼다."""
+    out: list[tuple[int, dict[tuple[int, int], float]]] = []
+    for slave, normal, masters in rows:
+        ways = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)] if bonded else [normal]
+        for way in ways:
+            equation = {
+                (node, axis + 1): sign * way[axis]
+                for node, sign in ((slave, 1.0), *((one, -w) for one, w in masters))
+                for axis in range(3)
+                if abs(sign * way[axis]) > 1e-12
+            }
+            out.append((slave, equation))
+    return out
+
+
 def _rigid_owner(
     rigid: list[deck_writer.RigidBody], mesh: Any, faces: list[int]
 ) -> int | None:
@@ -711,7 +750,7 @@ def _automatic(
                         master_faces=faces,
                         tolerance=reach_here,
                     )
-                    if bonding_mode() == "lever"
+                    if bonding_mode() == "lever" or _held(triangles, near, fixed or set())
                     else deck_writer.Tie(
                         contact=label,
                         name=f"AUTO{count}",

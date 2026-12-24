@@ -289,15 +289,17 @@ def build(
         )
     held = _held_nodes(topology, given, mesh)
     fixed_all = set().union(*held.values()) if held else set()
+    # 구속된 쉘 절점은 그대로 구속식의 종(종속 자유도)이 될 수 없다 — 그 식은 따로 모아 덱의
+    # 구속과 함께 푼다(`lever.apply` 의 `extra`). 전에는 통째로 빼서 이음이 물러졌다.
+    held_rows: list[tuple[int, dict[tuple[int, int], float]]] = []
     if fixed_all:
-        # 구속된 쉘 절점은 구속식의 종(종속 자유도)이 될 수 없다 — 구속이 이긴다(`*TIE` 도 그
-        # 절점은 안 묶었다).
-        ties = [
-            replace(one, rows=tuple(row for row in one.rows if row[0] not in fixed_all))
-            if isinstance(one, deck_writer.Slide) and one.bonded
-            else one
-            for one in ties
-        ]
+        for at, one in enumerate(ties):
+            if isinstance(one, deck_writer.Slide):
+                caught = [row for row in one.rows if row[0] in fixed_all]
+                held_rows += bonding.slide_equations(caught, bonded=one.bonded)
+                ties[at] = replace(
+                    one, rows=tuple(row for row in one.rows if row[0] not in fixed_all)
+                )
     bonded: bonding.Bonding | None = None
     if tie_mode:
         bonded = bonding.bond(
@@ -318,6 +320,7 @@ def build(
         )
         ties = [*ties, *bonded.ties]
         rigid = bonded.rigid
+        held_rows += bonded.held_rows
         given = replace(
             given,
             contacts=[
@@ -555,16 +558,41 @@ def build(
     # **lever 본딩 — 덱을 다 쓴 뒤 그 덱의 구속을 읽고 식을 넣는다**(`lever.py`). 고정 자유도 ·
     # 다른 구속식의 종속을 피하고, 종속이 우변에 나오면 대입하고, 쓴 뒤 강체 운동으로 잰다.
     levers = [one for one in ties if isinstance(one, deck_writer.Lever)]
-    _refuse_unbonded_tilts(
-        plan,
-        {node for tie in ties if isinstance(tie, deck_writer.Tie) for node in tie.slave_nodes},
-    )
     leveled: lever.Result | None = None
-    if levers:
+    if levers or held_rows:
         elements = {number: ids for rows in mesh.solids.values() for number, ids in rows}
-        leveled = lever.apply(plan.text, mesh.nodes, elements, levers)
-        _refuse_unbonded_tilts(plan, leveled.lost)
+        leveled = lever.apply(
+            plan.text,
+            mesh.nodes,
+            elements,
+            levers,
+            extra=held_rows,
+            frames={
+                node: basis
+                for node, frame in plan.local_frames.items()
+                if (basis := deck_writer.cylinder_basis(mesh.nodes, node, frame)) is not None
+            },
+            owners={
+                (node, axis): region
+                for region, names in plan.reaction_sets.items()
+                for axis, name in enumerate(
+                    names if isinstance(names, list) else [names] * 3, start=1
+                )
+                if name
+                for node in plan.printed_sets.get(name, ())
+            },
+        )
         plan.text = leveled.text
+        deck_writer.add_shares(
+            plan,
+            leveled.shares,
+            leveled.joined,
+            nodes,
+            solids,
+            body_of,
+            materials,
+            shells,
+        )
         plan.applied += [f"lever:{row['contact']}" for row in leveled.rows if row["tied"]]
         plan.skipped += [
             condition_model.Note(f"접촉 「{row['contact']}」", _UNBONDED)
@@ -595,6 +623,9 @@ def build(
         if plan.reaction_offsets:
             # 관성 하중이 반력 절점에 얹은 몫 — 읽을 때 더한다(`deck._inertia_offsets`).
             boundary["reaction_offsets"] = plan.reaction_offsets
+        if plan.reaction_shares:
+            # 본딩의 구속식을 타고 온 힘의 몫(`deck.add_shares`).
+            boundary["reaction_shares"] = plan.reaction_shares
     # **측정점이 어느 바디의 것인가** — 같은 자리에 두 바디의 꼭짓점이 겹치면(이음 입구) 바디로
     # 갈라야 미끄럼을 잴 수 있다. 추출이 그 바디의 절점 안에서만 가장 가까운 것을 찾는다.
     boundary["bodies"] = {name: entity for name, entity in body_of.items()}
@@ -1644,19 +1675,6 @@ def _corner_nodes(mesh: Any, element: int) -> list[int]:
             if number == element:
                 return list(ids)
     return []
-
-
-def _refuse_unbonded_tilts(plan: deck_writer.Plan, slaves: set[int]) -> None:
-    """기운 좌표계의 구속식이 **본딩의 종 절점과 겹치면 멈춘다.** 한 자유도에 식 둘을 못 써
-    본딩이 그 방향으로 빠지고, 두 파트가 떨어진 답이 말없이 나온다(실측 2026-12-25: 접합면을
-    기운 축으로 당기니 옆 처짐이 0.058 이 아니라 0.036 mm)."""
-    broken = sorted({plan.tilted[one] for one in slaves if one in plan.tilted})
-    if broken:
-        raise StageFailure(
-            "internal",
-            f"구속 「{' · '.join(broken)}」: 본딩한 면이나 그 모서리에 축이 전역과 다른 "
-            "좌표계의 변위를 걸면 그 방향의 본딩이 빠집니다 — 접합면과 닿지 않는 면에 거세요.",
-        )
 
 
 def _rigid(

@@ -136,6 +136,20 @@ def solve(
     # 실행이 모달의 `file.rst` 를 덮었다.
     psd = _recipe(workdir) == "random"
     extra: tuple[str, ...] = ("-smp",) if psd else ()
+    lead = workdir / "lead.dat"
+    if lead.is_file():
+        # 랜덤 진동의 선응력 — 앞 정적이 재시작 파일을 남기고, `upstream.dat`(모달)이 그것을
+        # 이어받는다.
+        _run_deck(
+            workdir,
+            lead,
+            version=version,
+            root=root,
+            processes=processes,
+            timeout_seconds=timeout_seconds,
+            output_name="lead.out",
+            extra=extra,
+        )
     upstream = workdir / "upstream.dat"
     upstream_log = ""
     if upstream.is_file():

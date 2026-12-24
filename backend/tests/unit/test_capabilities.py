@@ -291,11 +291,14 @@ def test_솔버와_해석은_작업_스펙과_같은_이름이다() -> None:
 def test_솔버마다_갈리는_곳() -> None:
     calculix = capabilities.analyses("calculix")
     ansys = capabilities.analyses("ansys")
-    # Ansys 랜덤은 선응력이 없어 가진만 받는다.
-    assert _listed(ansys, "random", "loads") == {
-        "psd_acceleration": capabilities.PSD_AXES_ONLY
-    }
-    assert "prestress" not in _listed(ansys, "random", "initial")
+    # 랜덤의 선응력을 만드는 정적 하중은 두 솔버가 같게 받는다(Ansys 는 v0.48.0 부터).
+    # 가진 축만 갈린다.
+    shaken = _listed(ansys, "random", "loads")
+    assert shaken.pop("psd_acceleration") == capabilities.PSD_AXES_ONLY
+    steady = _listed(calculix, "random", "loads")
+    steady.pop("psd_acceleration")
+    assert shaken == steady and "force" in shaken
+    assert "prestress" in _listed(ansys, "random", "initial")
     assert "prestress" in _listed(calculix, "random", "initial")
     # 조화는 두 솔버 모두 선응력 · 볼트 · 회전 속도 · 중력을 받지 않는다(중력은 사용자가 두
     # 솔버 모두 막기로 정했다 — Mechanical 은 실측으로 못 푼다).

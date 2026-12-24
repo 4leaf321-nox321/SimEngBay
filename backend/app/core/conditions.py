@@ -84,7 +84,7 @@ QUIET_LOADS = ("modal", "random")
 LOAD_KINDS = (*_INERT_IN_MODAL, "psd_acceleration")
 
 #: **선응력을 받는 해석** — 같은 하중의 정적을 앞에 풀고 그 응력을 안고 모드를 뽑는다. 솔버가
-#: 더 좁힐 수 있다(Ansys 는 모달만 — `mechanical.build.PRESTRESS_RECIPES`).
+#: 더 좁힐 수 있다(`mechanical.build.PRESTRESS_RECIPES` — 지금은 두 솔버가 같다).
 PRESTRESS_RECIPES = ("modal", "random")
 #: 조화 응답의 선응력은 **두 솔버 모두 받지 않는다** — 전에는 말없이 무시했다(CompCore 와 정함
 #: 2026-11-27: CompCore 는 조화에 그 칸을 내지 않고, 우리는 실려 오면 막는다).

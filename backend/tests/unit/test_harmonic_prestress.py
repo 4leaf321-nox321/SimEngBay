@@ -1,6 +1,6 @@
 """조화 응답의 선응력은 **두 솔버 모두 받지 않는다** — 전에는 말없이 무시했다(CompCore 와 정함,
 2026-11-27). 조화가 흔드는 하중이 아닌 것(볼트 · 회전 속도)도, Mechanical 의 조화가 받지 않는
-중력도 작업을 만들 때 막는다. 랜덤 진동의 선응력은 CalculiX 만 받는다.
+중력도 작업을 만들 때 막는다. 랜덤 진동의 선응력은 두 솔버 다 받는다(v0.48.0).
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from typing import Any
 
 from app.core import conditions
 from app.core.calculix import deck as calculix_deck
-from app.core.mechanical.build import RANDOM_PRESTRESS
 from app.core.mechanical.build import unsupported as ansys_unsupported
 
 FIXED = {"name": "바닥", "type": "fixed_support", "on": "면A"}
@@ -101,7 +100,7 @@ def test_조화는_중력을_받지_않는다() -> None:
     assert ansys_unsupported(static, "static") == []
 
 
-def test_랜덤의_선응력은_CalculiX_만_받는다() -> None:
+def test_랜덤의_선응력은_두_솔버_다_받는다() -> None:
     payload = _payload(
         "random", prestressed=True, loads=(PSD, FORCE), initial=({"type": "prestress"},)
     )
@@ -109,8 +108,8 @@ def test_랜덤의_선응력은_CalculiX_만_받는다() -> None:
     assert not given.refused and not given.skipped
     assert given.prestressed
     assert calculix_deck.unsupported(given) == []
-    assert ansys_unsupported(given, "random") == [RANDOM_PRESTRESS]
-    # 선응력을 끄면 Ansys 도 받는다(하중은 쓰지 않는다고 알린다).
+    assert ansys_unsupported(given, "random") == []
+    # 선응력을 끄면 하중은 쓰지 않는다고 알린다.
     quiet = conditions.read(_payload("random", loads=(PSD, FORCE)), recipe="random")
     assert ansys_unsupported(quiet, "random") == []
     assert any(one.what == "하중 「끝 힘」(force)" for one in quiet.skipped)

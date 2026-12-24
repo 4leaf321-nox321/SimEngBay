@@ -616,8 +616,8 @@ CompCore 의 「내 작업 · 등록」 과 같은 꼴). 보는 것은 건 사�
   전부를 받는다(M-4a — 조인트 다섯 · 구동 여섯 · 스프링 · 부싱 · 바디 외력 · 외부 토크 · 처음 속도). 모르는 칸 ·
   종류, 파트가 없거나 조인트도 힘 요소도 없는 기구, 0 s 에 0 이 아닌 자리 구동은 까닭과 함께 막는다. **받는
   종류는 솔버마다다** — `read.py` 의 `GROUPS`(exudyn) · `ANSYS_GROUPS`(Mechanical 대조 — M-4c 부터 둘이 같다),
-  `SOLVERS` 가 잇고 `beyond` 가 그 솔버가 못 받는 줄을 낸다(Mechanical 대조는 종류와 따로 action 이 바닥인 조인트 ·
-  부싱도 — `GROUND_BASE_ONLY`). 덱은 판 2(`simengbay.mechanism/2`). **미리 보기는
+  `SOLVERS` 가 잇고 `beyond` 가 그 솔버가 못 받는 줄을 낸다(Mechanical 대조는 종류와 따로 action 이 바닥인
+  부싱도 — `GROUND_BASE_ONLY`. 조인트는 입력 파일에서 두 절점을 바꿔 받는다, `ansys_map.patch`). 덱은 판 2(`simengbay.mechanism/2`). **미리 보기는
   그 종류로 편다** — 모달로 펴면 조인트가 사라진 「구속 없는 강체」 로 보인다(`services._preview_recipe`). 결과의 틀 · 시각은
   CompCore ADR 0014 의 12. **네 단계**: 모델링이 점 파일을 솔버 중립 덱 `mechanism.json`(SI)으로 펴고 Exudyn
   으로 한 번 조립해 자유도 · 중복 구속을 요약에 적는다 → 솔브가 `histories.npz` 를 남긴다 → 추출이 `result.json`

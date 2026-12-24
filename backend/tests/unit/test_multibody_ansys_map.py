@@ -675,9 +675,10 @@ def test_입력_파일에서_강체_덩이와_조인트_요소를_찾는다() ->
     assert block.local_head == "local,11,0"
     assert found.nodes[1].xyz == pytest.approx(drawn.bodies[0].center_mm)
     assert (found.nodes[1].int_width, found.nodes[1].float_width) == (9, 20)
-    assert found.joints == {
-        "seb_j1": ansys_map.JointBlock(element=2, keyopt=6, rdof=None, type_id=2, keyopt4=1)
-    }
+    joint = found.joints["seb_j1"]
+    assert (joint.element, joint.keyopt, joint.keyopt4) == (2, 6, 1)
+    assert (joint.type_id, joint.rdof, joint.nodes) == (2, None, (None, 102))
+    assert found.lines[joint.line].startswith("en,2,,102")
     assert found.lines[found.end_line].startswith("/wb,file,end")
     ansys_map.check_input(found, drawn, deck)
 
@@ -749,6 +750,47 @@ def test_지은_기구와_다른_입력_파일은_풀기_전에_멈춘다(
         ansys_map.check_input(found, drawn, deck)
     assert caught.value.code == "internal"
     assert said in caught.value.message
+
+
+def _to_ground(deck: dict[str, Any]) -> dict[str, Any]:
+    """바닥에 건 조인트의 두 끝을 바꾼 덱."""
+    for joint in deck["joints"]:
+        if joint["base"] == "ground":
+            joint["base"], joint["action"] = joint["action"], "ground"
+    return deck
+
+
+def test_action_이_바닥인_조인트는_입력_파일에서_두_절점을_바꾼다() -> None:
+    """Mechanical 은 바닥(빈 칸) → 파트로만 쓴다(`en,4,,5`). base 가 파트인 계약이 되게 I
+    절점에 파트를 둔다 — 그러면 반력의 틀 · 구동의 부호가 그대로다. base 가 바닥인 덱은 한
+    글자도 안 바뀐다."""
+    deck = _to_ground(_deck(CRANK))
+    drawn = ansys_map.plan(deck)
+    assert [one.flipped for one in drawn.joints] == [True, False, False, True]
+    raw = _written(deck, drawn)
+    found = ansys_map.read_input(raw)
+    ansys_map.check_input(found, drawn, deck)
+    element = found.joints["seb_j1"].element
+    assert found.joints["seb_j1"].nodes == (None, 100 + element)
+    done = ansys_map.read_input(ansys_map.patch(found, drawn, deck))
+    assert done.joints["seb_j1"].nodes == (100 + element, None)
+    assert done.joints["seb_j2"].nodes == found.joints["seb_j2"].nodes
+
+    plain = _deck(CRANK)
+    straight = ansys_map.plan(plain)
+    assert not any(one.flipped for one in straight.joints)
+    same = ansys_map.read_input(_written(plain, straight))
+    kept = ansys_map.read_input(ansys_map.patch(same, straight, plain))
+    assert kept.joints["seb_j1"].nodes == (None, 100 + element)
+
+
+def test_바꿀_요소가_바닥에서_파트로_잇는_꼴이_아니면_멈춘다() -> None:
+    deck = _to_ground(_deck(PENDULUM))
+    drawn = ansys_map.plan(deck)
+    raw = _written(deck, drawn).decode("latin-1")
+    found = ansys_map.read_input(raw.replace(",,102 ", ",9,102 ").encode("latin-1"))
+    with pytest.raises(StageFailure, match="바닥에서 파트로 잇는 꼴이 아닙니다"):
+        ansys_map.check_input(found, drawn, deck)
 
 
 def test_General_조인트는_묶은_자유도까지_견준다() -> None:

@@ -242,7 +242,9 @@ def _joint(app: Any, plan: ansys_map.JointPlan, bodies: dict[str, Any]) -> Any:
     try:
         joint = app.Model.Connections.AddJoint()
         joint.Name = plan.name
-        grounded = deck_io.is_ground(plan.base)
+        # action 이 바닥이면 base 를 Mobile 로 짓는다(두 끝은 `ansys_map.patch` 가 바꾼다).
+        mobile = plan.base if plan.flipped else plan.action
+        grounded = plan.flipped or deck_io.is_ground(plan.base)
         joint.ConnectionType = (
             enums.JointScopingType.BodyToGround
             if grounded
@@ -256,7 +258,7 @@ def _joint(app: Any, plan: ansys_map.JointPlan, bodies: dict[str, Any]) -> Any:
             joint.TranslationZ = free.Free if plan.free_translations[2] else free.Fixed
             joint.Rotations = getattr(enums.JointRotationDOFType, plan.rotations)
         # 강체라 면은 어느 것이든 같은 강체에 붙는다 — 조인트 자리에 가장 가까운 면 하나.
-        joint.MobileLocation = _face_near(app, bodies[plan.action], plan.origin_mm)
+        joint.MobileLocation = _face_near(app, bodies[mobile], plan.origin_mm)
         if not grounded:
             joint.ReferenceLocation = _face_near(app, bodies[plan.base], plan.origin_mm)
         joint.ReferenceCoordinateSystem = _frame(app, plan.name, plan.origin_mm, plan.axes)

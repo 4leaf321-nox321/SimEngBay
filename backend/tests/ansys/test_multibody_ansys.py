@@ -168,7 +168,7 @@ def solved(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Solved]:
     return get
 
 
-def _run(done: Solved) -> items.Run:
+def _run(done: Solved | items.Run) -> items.Run:
     """Mechanical 풀이 → 손셈 판정(`test_mechanism_items` 의 `measure_*`)이 읽는 꼴. **0 s 줄은
     뺀다** — MAPDL 은 0 s 를 풀지 않아 반력 · 구동 토크 · 가속도가 null 이다(자리 · 속도는
     처음 상태라 빼도 판정이 같다)."""
@@ -959,4 +959,42 @@ def test_파트끼리_이은_조인트를_Mechanical_로_풀면_도는_팔의_�
     assert reaction["force"]["x"][-1] == pytest.approx(force[-1, 0], rel=1e-5)
     assert float(np.max(np.abs(moment))) < items.LIMIT / 100 * pull * arm, moment
     assert checks["power_balance_pct"] < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+# --- action 이 바닥인 조인트 ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("folder", "case", "measure"), items.SWAPPED, ids=items.SWAPPED_IDS)
+def test_action_이_바닥인_조인트를_Mechanical_로_풀면_손셈과_1퍼센트_안이다(
+    solved: Callable[..., Solved],
+    folder: str,
+    case: str | None,
+    measure: Callable[[items.Run], dict[str, float]],
+) -> None:
+    """Mechanical 은 바닥을 Reference 쪽으로만 짓는다 — 바닥 → 파트로 짓고 입력 파일의 요소
+    줄에서 두 절점을 바꾼다(`en,4,,5` → `en,4,5,`). 그러면 MPC184 의 I 절점(반력의 틀)이 base
+    파트라 반력 · 구동의 뜻이 계약 그대로다. 판정은 픽스처의 손셈이다(`items.turned_back`)."""
+    done = solved(folder, case=case, change=items.swapped, tag="-swapped")
+    _common(done)
+    assert {one["action"] for one in done.deck["joints"]} == {"ground"}
+    found = measure(_run(items.turned_back(done.deck, done.arrays, done.meta)))
+    checked = {key: value for key, value in found.items() if "(mm)" not in key}
+    assert max(checked.values()) < items.LIMIT, found
+    power = done.result["checks"]["power_balance_pct"]
+    assert power is None or power < items.LIMIT
+    _assert_close_to_exudyn(done)
+
+
+def test_중복_구속이_있는_기구도_action_을_바닥에_둘_수_있다(
+    solved: Callable[..., Solved],
+) -> None:
+    """크랭크의 바닥 조인트 둘(회전 · 미끄럼)을 바꾼다 — 피스톤 자리 · 모터 토크의 되풀이는
+    그대로이고 구동 토크의 부호만 뒤집힌다."""
+    done = solved("동역학_슬라이더크랭크", change=items.swapped, tag="-swapped")
+    _common(done)
+    piston = _place(done.history("body_motion"))[:, 0]
+    hand = _piston(CRANK_RADIUS[1], _crank_angle(done.time))
+    assert float(np.max(np.abs(piston - hand) / hand) * 100) < 0.1
+    assert done.result["checks"]["power_balance_pct"] < items.LIMIT
     _assert_close_to_exudyn(done)

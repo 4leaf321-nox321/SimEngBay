@@ -138,12 +138,12 @@ SOLVERS: dict[str, tuple[dict[str, tuple[str, ...]], tuple[str, ...]]] = {
 }
 #: 막는 까닭에 쓰는 솔버의 이름.
 SOLVER_WORDS = {"exudyn": "Exudyn", "ansys": "Mechanical 대조"}
-#: 바닥을 기준 쪽(base)에만 받는 솔버 — 움직이는 쪽(action)이 바닥인 조인트 · 부싱은 막는다.
-#: Mechanical 은 바닥을 Reference 쪽(BodyToGround)으로만 짓는데, 두 끝을 바꿔 지으면 계약의
-#: 반력(base 에 붙은 틀의 성분, 모멘트는 action 쪽 점 p1 둘레 — Q1)의 부호 · 틀이 달라지고 그
-#: 바꿈은 아직 실측하지 않았다(ADR 0017 의 M-4c 「열린 것」). 막지 않으면 짓기에서 internal 로
-#: 멈춘다. 스프링-댐퍼는 두 끝이 대칭이라 바꿔 짓는다(`ansys_map.spring_plan`).
-GROUND_BASE_ONLY = frozenset({"ansys"})
+#: 솔버 → **바닥을 기준 쪽(base)에만 받는 힘 요소** — 움직이는 쪽(action)이 바닥이면 막는다.
+#: 조인트 다섯은 두 끝을 바꿔 짓는 길을 실측해 받는다(`ansys_map.patch`, v0.48.0). 부싱은 두
+#: 솔버의 답이 다르다: 힘 · 비틂은 손셈과 같은데 도는 base 에 힘을 거는 점이 Mechanical 은
+#: action 점, Exudyn 은 base 점이라, 변위가 크면 base 를 돌리는 토크가 갈린다(20 mm 팔 · 90°
+#: 에 9.3 %, ADR 0017 「v0.48.0」).
+GROUND_BASE_ONLY: dict[str, tuple[str, ...]] = {"ansys": ("bushing",)}
 
 #: 조인트가 허락하는 구동(CompCore `DRIVERS_OF` 와 같다) — 원통은 회전 · 미끄럼 둘 다(쪽마다
 #: 하나).
@@ -640,14 +640,14 @@ def beyond(made: Mechanism, solver: str) -> list[Flag]:
 
     읽기는 솔버를 모른다(받는 것은 Exudyn 기준이다). Mechanical 대조로 건 작업은 작업을 만들기
     전에(`services.conditions_gap` — 작업 만들기 · DOE 가져오기) 이것으로 막고, 그 모델링도 뒤
-    받침으로 다시 본다(`ansys_adapter.build`). 종류 말고도 움직이는 쪽이 바닥인 조인트 · 부싱을
+    받침으로 다시 본다(`ansys_adapter.build`). 종류 말고도 움직이는 쪽이 바닥인 부싱을
     막는 솔버가 있다(`GROUND_BASE_ONLY`)."""
     found = SOLVERS.get(solver)
     if found is None:
         return []
     groups, initial = found
     word = SOLVER_WORDS.get(solver, solver)
-    base_only = solver in GROUND_BASE_ONLY
+    base_only = GROUND_BASE_ONLY.get(solver, ())
     out: list[Flag] = []
 
     def flag(kind: str, what: str, label: str) -> None:
@@ -660,21 +660,9 @@ def beyond(made: Mechanism, solver: str) -> list[Flag]:
             )
         )
 
-    def grounded(kind: str, what: str, label: str) -> None:
-        out.append(
-            Flag(
-                kind,
-                what,
-                f"움직이는 파트가 바닥(ground)인 {label}은(는) {word}가 아직 받지 않습니다."
-                f" 바닥을 기준 파트로 적거나 솔버 {_tag('exudyn')} 으로 푸십시오.",
-            )
-        )
-
     for joint in made.joints:
         if joint.kind not in groups["joints"]:
             flag("joint", f"조인트 「{joint.name}」", f"{JOINT_LABELS[joint.kind]} 조인트")
-        elif base_only and joint.action == GROUND:
-            grounded("joint", f"조인트 「{joint.name}」", f"{JOINT_LABELS[joint.kind]} 조인트")
     for driver in made.drivers:
         if driver.kind not in groups["drivers"]:
             flag("driver", f"구동 「{driver.name}」", f"{DRIVER_LABELS[driver.kind]} 구동")
@@ -682,8 +670,16 @@ def beyond(made: Mechanism, solver: str) -> list[Flag]:
         label = FORCE_ELEMENT_LABELS[element.kind]
         if element.kind not in groups["force_elements"]:
             flag("force_element", f"{label} 「{element.name}」", label)
-        elif base_only and element.kind == "bushing" and element.action == GROUND:
-            grounded("force_element", f"{label} 「{element.name}」", label)
+        elif element.kind in base_only and element.action == GROUND:
+            out.append(
+                Flag(
+                    "force_element",
+                    f"{label} 「{element.name}」",
+                    f"움직이는 파트가 바닥(ground)인 {label}은(는) {word}가 아직 받지"
+                    f" 않습니다. 바닥을 기준 파트로 적거나 솔버 {_tag('exudyn')} 으로"
+                    " 푸십시오.",
+                )
+            )
     for load in made.body_loads:
         if load.kind not in groups["body_loads"]:
             label = BODY_LOAD_LABELS[load.kind]

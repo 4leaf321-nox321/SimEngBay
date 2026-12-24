@@ -31,7 +31,7 @@ CalculiX 는 조인트 · 구동이 없어 다물체를 풀지 않는다. `ansys
 `exudyn` 과 같은 종류를 모두 받는다**(조인트 다섯, 구동 여섯, 스프링-댐퍼 · 부싱, 바디 외력 · 외부 토크,
 처음 속도). 솔버마다 받는 것은 `capabilities(solver=…)` 의 `multibody` 장이 말하고, 고른 솔버가 받지 않는
 종류를 쓴 케이스는 작업을 만들기 전에 막는다. 종류와 따로, Mechanical 대조는 **움직이는 파트(action)가
-바닥인 조인트 · 부싱**도 막는다 — 바닥을 기준 파트(base)로 적거나 `exudyn` 으로 푼다.
+바닥인 부싱**도 막는다 — 바닥을 기준 파트(base)로 적거나 `exudyn` 으로 푼다.
 
 ## CompCore 와 어떻게 이어지나
 
@@ -221,7 +221,7 @@ CAD 는 점 파일에 조건 한 벌을 보낸다(구속 7종 · 하중 8종 · 
 | 조인트 `joints` | 고정 `fixed` · 회전 `revolute` · 미끄럼 `translational` · 원통 `cylindrical` · 구면 `spherical` | 같다 |
 | 구동 `drivers` | 회전(회전 · 원통 조인트): 회전각 `angle` · 각속도 `angular_velocity` · 각가속도 `angular_acceleration`, 미끄럼(미끄럼 · 원통 조인트): 변위 `displacement` · 속도 `velocity` · 가속도 `acceleration`(시간별 배율 표도) | 같다 |
 | 하중 `loads` | 표준 중력 `standard_earth_gravity` | 같다 |
-| 힘 요소 `force_elements` | 스프링-댐퍼 `spring_damper` · 부싱 `bushing` | 같다 |
+| 힘 요소 `force_elements` | 스프링-댐퍼 `spring_damper` · 부싱 `bushing` | 같다(움직이는 파트가 바닥인 부싱은 거절) |
 | 바디 하중 `body_loads` | 바디 외력 `force` · 외부 토크 `torque`(전역 고정 방향, 시간별 배율 표도) | 같다 |
 | 처음 속도 `initial` | 속도 `velocity`(파트 그룹 또는 「전체」) | 같다(조인트에 맞게 덜어 낸 속도를 처음 조건으로 넣는다) |
 | 이력 `histories` | 조인트 반력 `joint_reaction` · 구동 힘·토크 `driver_effort` · 바디 운동 `body_motion` | 같다 |

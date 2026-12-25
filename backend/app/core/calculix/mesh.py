@@ -33,11 +33,12 @@ import logging
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from pathlib import Path
 
 from app.core.bodies import BodyRecord
 from app.core.calculix import tools
-from app.core.regions import FaceRecord
+from app.core.regions import EdgeRecord, FaceRecord
 from app.core.stages import StageFailure
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ TET10_ORDER = (0, 1, 2, 3, 4, 5, 6, 7, 9, 8)
 TET4_ORDER = (0, 1, 2, 3)
 #: gmsh 요소형 번호 — 삼각형(1차 · 2차), 사면체(1차 · 2차).
 TRIANGLE_KINDS = (2, 9)
+#: 모서리 요소(1차 · 2차 — 2차의 가운데 절점은 셋째다).
+LINE_KINDS = (1, 8)
 TET_KINDS = {4: TET4_ORDER, 11: TET10_ORDER}
 
 
@@ -74,6 +77,9 @@ class Mesh:
     second_order: bool
     #: 쉘 면(중간면의 기하 면 번호) → [(요소 번호, 절점들)]. 삼각형 — 2차면 6절점(`S6`).
     shells: dict[int, list[tuple[int, list[int]]]] = field(default_factory=dict)
+    #: 형상의 모서리(선 번호가 `id`)와 그 요소의 절점들(끝 둘, 2차면 가운데 하나 더).
+    edges: list[EdgeRecord] = field(default_factory=list)
+    edge_rings: dict[int, list[list[int]]] = field(default_factory=dict)
     #: 메시를 고친 것 — 곡률 크기로 다시 만들었다 · 뒤집힌 2차 요소를 폈다. 사람에게 그대로
     #: 간다.
     repairs: tuple[str, ...] = ()
@@ -94,6 +100,8 @@ PROBE_MARK = "SEB_VOLUME"
 SURFACE_MARK = "SEB_SURFACE"
 #: 메시가 쓰는 형상의 면 하나 — 넓이 · 무게중심(`measure`).
 FACE_MARK = "SEB_FACE"
+#: 그 형상의 모서리 하나 — 길이 · 무게중심(`measure`).
+CURVE_MARK = "SEB_CURVE"
 #: 부피 하나의 상자 — 겹칠 수 있는 바디 쌍을 고른다(`probe_volumes`).
 BOX_MARK = "SEB_BOX"
 #: 두 부피가 겹친 곳 — 부피 · 무게중심(`overlaps`).
@@ -110,6 +118,8 @@ class Probe:
 
     volumes: list[BodyRecord]
     surfaces: list[BodyRecord] = field(default_factory=list)
+    curves: list[BodyRecord] = field(default_factory=list)
+    """형상의 모서리들(`volume` 칸이 길이다) — `measure` 만 잰다."""
     #: 부피 번호 → 상자(xmin, ymin, zmin, xmax, ymax, zmax).
     boxes: dict[int, tuple[float, ...]] = field(default_factory=dict)
 
@@ -231,6 +241,7 @@ def build_mesh(
     shell_sizes: dict[int, float] | None = None,
     sheets: bool = False,
     tolerance: float = 0.0,
+    edge_sizes: dict[int, float] | None = None,
 ) -> Mesh:
     """gmsh 를 불러 메시를 만들고 읽는다. `.geo` 와 `.msh` 가 작업 폴더에 남는다.
 
@@ -273,6 +284,7 @@ def build_mesh(
                 tolerance=tolerance,
                 curvature=curvature,
                 straight=straight,
+                edge_sizes=edge_sizes or {},
             ),
             encoding="utf-8",
         )
@@ -400,6 +412,13 @@ def measure(
                 f'  Printf("{FACE_MARK} %g %.12g %.12g %.12g %.12g", faces(i), a, c(0), c(1), '
                 "c(2));",
                 "EndFor",
+                "lines() = Curve{:};",
+                "For i In {0:#lines()-1}",
+                "  l = Mass Curve{lines(i)};",
+                "  c() = CenterOfMass Curve{lines(i)};",
+                f'  Printf("{CURVE_MARK} %g %.12g %.12g %.12g %.12g", lines(i), l, c(0), '
+                "c(1), c(2));",
+                "EndFor",
                 "vols() = Volume{:};",
                 "For i In {0:#vols()-1}",
                 "  m = Mass Volume{vols(i)};",
@@ -421,7 +440,11 @@ def measure(
         what="gmsh",
     )
     text = done.stdout or ""
-    return Probe(volumes=parse_probe(text), surfaces=parse_probe(text, mark=FACE_MARK))
+    return Probe(
+        volumes=parse_probe(text),
+        surfaces=parse_probe(text, mark=FACE_MARK),
+        curves=parse_probe(text, mark=CURVE_MARK),
+    )
 
 
 def with_geometry(mesh: Mesh, measured: Probe) -> Mesh:
@@ -449,7 +472,14 @@ def with_geometry(mesh: Mesh, measured: Probe) -> Mesh:
         else body
         for body in mesh.bodies
     ]
-    return replace(mesh, faces=faces, bodies=bodies)
+    # 모서리는 길이만 바꾼다 — 메시는 호를 현으로 깎아 짧게 잰다. 중점은 메시가 잰 그대로다
+    # (형상이 주는 것은 무게중심이라 굽은 모서리면 선 위에 있지 않다).
+    lengths = {one.index: one.volume for one in measured.curves}
+    edges = [
+        replace(edge, length=lengths[edge.id]) if lengths.get(edge.id, 0.0) > 0 else edge
+        for edge in mesh.edges
+    ]
+    return replace(mesh, faces=faces, bodies=bodies, edges=edges)
 
 
 def overlaps(
@@ -683,6 +713,7 @@ def _geo(
     tolerance: float = 0.0,
     curvature: int = 0,
     straight: bool = False,
+    edge_sizes: dict[int, float] | None = None,
 ) -> str:
     """gmsh 에게 줄 쪽지. **`.geo` 파일이 경계다** — 파이썬 API 를 안 쓴다(`tools` 참고)."""
     parts = dict(volume_sizes or {})
@@ -690,7 +721,10 @@ def _geo(
     # 파트 크기가 전역보다 크면 상한을, 작으면 하한을 그만큼 넓힌다 — 안 그러면 gmsh 가 그
     # 파트를 전역 범위 안으로 되돌린다.
     largest = max([size, *parts.values(), *shell_faces.values()])
-    smallest = min([size, *parts.values(), *shell_faces.values()])
+    # 모서리 크기도 하한에 넣는다 — 안 그러면 전역의 1/4 보다 작은 힌트가 말없이 잘린다.
+    smallest = min(
+        [size, *parts.values(), *shell_faces.values(), *(edge_sizes or {}).values()]
+    )
     return (
         "\n".join(
             [
@@ -733,6 +767,11 @@ def _geo(
                 *(
                     f"MeshSize{{ PointsOf{{ Surface{{{face}}}; }} }} = {value:g};"
                     for face, value in sorted(local_sizes.items())
+                ),
+                # 모서리 힌트는 면보다 좁은 자리라 나중에 준다(뒤에 준 것이 이긴다).
+                *(
+                    f"MeshSize{{ PointsOf{{ Curve{{{edge}}}; }} }} = {value:g};"
+                    for edge, value in sorted((edge_sizes or {}).items())
                 ),
             ]
         )
@@ -833,6 +872,7 @@ def read_mesh(
     faces, face_nodes = _faces(nodes, elements)
     by_face = _triangles(elements)
     rings = _rings(elements)
+    edges, edge_rings = _edges(nodes, elements)
     return Mesh(
         nodes=nodes,
         solids=dict(solids),
@@ -844,6 +884,8 @@ def read_mesh(
         face_rings=rings,
         second_order=second_order,
         shells=dict(shells),
+        edges=edges,
+        edge_rings=edge_rings,
         repairs=tuple(repairs),
         inverted=left,
     )
@@ -1422,6 +1464,73 @@ def _faces(
     return records, dict(members)
 
 
+def _edges(
+    nodes: dict[int, tuple[float, float, float]],
+    elements: list[tuple[int, int, list[int]]],
+) -> tuple[list[EdgeRecord], dict[int, list[list[int]]]]:
+    """모서리 요소를 선마다 모아 **길이 · 중점 · 따라가는 점들**을 낸다. 중점은 길이의 절반
+    자리다 — 닫힌 선이면 이음매의 맞은편이다."""
+    rows: dict[int, list[list[int]]] = defaultdict(list)
+    for kind, entity, ids in elements:
+        if kind in LINE_KINDS:
+            rows[entity].append(list(ids))
+    records: list[EdgeRecord] = []
+    for entity, members in sorted(rows.items()):
+        path = _chain(members)
+        points = tuple(nodes[one] for one in path)
+        steps = [math.dist(a, b) for a, b in pairwise(points)]
+        length = sum(steps)
+        if length <= 0:
+            continue
+        left = length / 2
+        middle = points[0]
+        for a, b, step in zip(points, points[1:], steps, strict=False):
+            if step >= left:
+                at = left / step if step else 0.0
+                middle = (
+                    a[0] + at * (b[0] - a[0]),
+                    a[1] + at * (b[1] - a[1]),
+                    a[2] + at * (b[2] - a[2]),
+                )
+                break
+            left -= step
+        records.append(EdgeRecord(id=entity, midpoint=middle, length=length, points=points))
+    return records, dict(rows)
+
+
+def _chain(members: list[list[int]]) -> list[int]:
+    """모서리 요소들(끝 · 끝 · [가운데])을 이어 절점 차례로. gmsh 는 선을 따라 차례로 적지만
+    그것에 기대지 않는다."""
+    at: dict[int, list[list[int]]] = defaultdict(list)
+    for ids in members:
+        at[ids[0]].append(ids)
+        at[ids[1]].append(ids)
+    here = next((one for one in at if len(at[one]) == 1), members[0][0])
+    path = [here]
+    used: set[int] = set()
+    while True:
+        step = next((ids for ids in at[here] if id(ids) not in used), None)
+        if step is None:
+            return path
+        used.add(id(step))
+        path += step[2:3]
+        here = step[1] if step[0] == here else step[0]
+        path.append(here)
+
+
+def line_shares(mesh: Mesh, edges: list[int]) -> dict[int, float]:
+    """그 모서리들의 절점마다 **분담 길이** — 선에 고르게 걸린 힘의 일관 하중이다. 1차 요소는
+    끝마다 1/2, 2차는 끝마다 1/6 · 가운데 4/6(면의 `tributary_areas` 와 같은 자리)."""
+    shares: dict[int, float] = {}
+    for edge in edges:
+        for ring in mesh.edge_rings.get(edge, []):
+            length = math.dist(mesh.nodes[ring[0]], mesh.nodes[ring[1]])
+            weights = (1 / 6, 1 / 6, 4 / 6) if len(ring) > 2 else (1 / 2, 1 / 2)
+            for node, weight in zip(ring, weights, strict=True):
+                shares[node] = shares.get(node, 0.0) + length * weight
+    return shares
+
+
 def demote(
     mesh: Mesh, solids: set[int], shells: frozenset[int] | set[int] = frozenset()
 ) -> Mesh:
@@ -1466,6 +1575,10 @@ def demote(
         face_rings={
             face: [ring[:3] for ring in rings] if face in lowered else rings
             for face, rings in mesh.face_rings.items()
+        },
+        edge_rings={
+            edge: [[node for node in ring if node in used] for ring in rings]
+            for edge, rings in mesh.edge_rings.items()
         },
         second_order=any(len(ids) > 4 for rows in new_solids.values() for _, ids in rows[:1])
         or any(len(ids) > 3 for rows in new_shells.values() for _, ids in rows[:1]),

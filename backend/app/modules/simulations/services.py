@@ -425,8 +425,16 @@ def conditions_out(payload: dict[str, Any], *, recipe: str) -> ConditionsOut:
         if not isinstance(group, list) or not group:
             return ""
         # 선택 그룹은 면 · 엣지 · 점을 담는다 — 지문의 모양이 종류를 말한다(점은 `point`).
+        # 쉘 파트의 두께 쪽 면은 면으로 센다 — 사람이 CAD 에서 고른 것이 면이다.
         first = group[0] if isinstance(group[0], dict) else {}
-        unit = "면" if "centroid" in first else "점" if "point" in first else "자리"
+        unit = next(
+            (
+                word
+                for key, word in (("centroid", "면"), ("point", "점"), ("midpoint", "모서리"))
+                if key in first
+            ),
+            "자리",
+        )
         return f" · {unit} {len(group)}"
 
     lines: list[ConditionLine] = []

@@ -24,6 +24,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,8 @@ from app.core.bodies import BodyRecord, match_bodies, place_settings, without
 from app.core.harmonic import HarmonicPlan, harmonic_plan
 from app.core.modes import search as mode_search
 from app.core.multibody.read import NOT_STRUCTURAL
-from app.core.regions import FaceRecord, match_regions
+from app.core.regions import EdgeRecord, FaceRecord, match_regions
+from app.core.regions.match import is_edge
 from app.core.spec import (
     RIGID_BODY_MODES,
     AnySpec,
@@ -162,7 +164,7 @@ def build(
         # **파트별 설정** — 형상을 읽은 직후에 건다(메시 · 물성 · 조건이 모두 그 뒤다). 캐시는
         # 그 설정까지 담고(열쇠에 들어간다 — `_cache_path`), 다시 열면 이미 걸려 있다.
         placed = _place_body_settings(given_conditions, bodies, topology or {}, system)
-        sheet_of = _place_sheets(sheets, topology or {}, shells) if shells else {}
+        sheet_of = _place_sheets(sheets, topology or {}, shells, system) if shells else {}
         if not reused:
             _apply_body_settings(app, placed, bodies, system)
             _apply_whole_method(app, given_conditions, placed, bodies)
@@ -2415,6 +2417,89 @@ def _face_records(bodies: list[Any], names: dict[int, str] | None = None) -> lis
     return found
 
 
+def _edge_records(
+    bodies: list[Any], names: dict[int, str] | None = None, *, sheets_only: bool = False
+) -> list[EdgeRecord]:
+    """Mechanical 의 모서리들을 코어가 아는 모양으로 옮긴다. `sheets_only` 면 쉘(면 바디)의
+    것만 — 조건은 쉘의 모서리에만 건다.
+
+    중점은 `Centroid` 를 쓰지 않는다 — 굽은 모서리의 무게중심은 선 위에 있지 않다. 형상의
+    꺾은선에서 길이의 절반 자리를 잰다. 모서리 하나를 면 둘이 나눠 가지면 한 번만 적는다.
+    """
+    found: dict[int, EdgeRecord] = {}
+    for body in bodies:
+        if sheets_only and not _is_sheet(body):
+            continue
+        geo = body.GetGeoBody()
+        part = (names or {}).get(int(geo.Id), "")
+        for edge in geo.Edges:
+            number = int(edge.Id)
+            length = float(edge.Length)
+            if number in found or length <= 0:
+                continue
+            points = _edge_points(edge, length)
+            if not points:
+                logger.warning("모서리 %s 의 점을 못 읽어 짝짓기에서 뺍니다", number)
+                continue
+            try:
+                radius = float(edge.Radius)
+            except Exception:  # pragma: no cover - 곧은 모서리에는 없을 수 있다
+                radius = 0.0
+            found[number] = EdgeRecord(
+                id=number,
+                midpoint=_halfway(points),
+                length=length,
+                points=tuple(points),
+                radius=radius if radius > 0 else None,
+                body=part,
+            )
+    return list(found.values())
+
+
+def _sheet_names(
+    bodies: list[Any],
+    topology: dict[str, Any],
+    shells: dict[str, float],
+    system: units.UnitSystem,
+) -> dict[int, str]:
+    """면 바디 번호 → 쉘 파트 이름 — 맞닿은 두 판의 모서리는 자리가 같아 파트로 가른다."""
+    sheets = [body for body in bodies if _is_sheet(body)]
+    placed = _place_sheets(sheets, topology, shells, system) if shells else {}
+    return {int(body.GetGeoBody().Id): name for name, body in placed.items()}
+
+
+def _edge_points(edge: Any, length: float) -> list[tuple[float, float, float]]:
+    """모서리를 따라 놓인 꺾은선의 점들(`Points` — 좌표를 한 줄로 편 것, mm). 못 읽으면 빔.
+
+    `PointAtParam` 은 쓰지 않는다 — 직선은 0~1 인데 **원호는 호 길이(mm)** 라, 0~1 로 찍으면
+    원의 처음 1 mm 만 본다(실측 2026-12-25). 꺾은선이 그 모서리의 것인지는 길이로 확인한다.
+    """
+    try:
+        flat = [float(one) for one in edge.Points]
+    except Exception:  # pragma: no cover - Ansys 없이는 안 돈다
+        logger.warning("모서리의 점을 못 읽었습니다", exc_info=True)
+        return []
+    points = list(zip(flat[0::3], flat[1::3], flat[2::3], strict=False))
+    run = sum(math.dist(a, b) for a, b in pairwise(points))
+    return points if abs(run - length) <= 0.05 * length else []
+
+
+def _halfway(points: list[tuple[float, float, float]]) -> tuple[float, float, float]:
+    """꺾은선의 길이 절반 자리."""
+    left = sum(math.dist(a, b) for a, b in pairwise(points)) / 2
+    for a, b in pairwise(points):
+        step = math.dist(a, b)
+        if step > 0 and left <= step:
+            t = left / step
+            return (
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+                a[2] + t * (b[2] - a[2]),
+            )
+        left -= step
+    return points[-1]
+
+
 def _apply_constraints(
     app: Any, spec: StructuralSpec, workdir: Path, bodies: list[Any], analysis: Any
 ) -> list[str]:
@@ -2534,7 +2619,19 @@ def _apply_given_conditions(
         without(topology, given.suppressed | set(given.shells)) if topology else topology
     )
     records = _face_records(bodies, _part_names(bodies, kept_parts, system))
-    matched = match_regions(topology, records, wanted_regions=wanted)
+    matched = match_regions(
+        topology,
+        records,
+        wanted_regions=wanted,
+        # 모서리를 가리키는 조건이 있을 때만 읽는다 — 점을 하나씩 물어보는 일이라 느리다.
+        edges=(
+            _edge_records(
+                bodies, _sheet_names(bodies, topology, given.shells, system), sheets_only=True
+            )
+            if given.shell_edges & set(wanted)
+            else None
+        ),
+    )
     if not matched.ok:
         raise StageFailure(
             "region_unresolved",
@@ -2545,9 +2642,8 @@ def _apply_given_conditions(
             details={"failures": [one.region for one in matched.failures]},
         )
 
-    places = Places(
-        {name: _named_selection(app, name, matched.faces[name]) for name in wanted}
-    )
+    chosen = {**matched.faces, **matched.edges}
+    places = Places({name: _named_selection(app, name, chosen[name]) for name in wanted})
     names = _part_names(bodies, kept_parts, system)
     for region, part in bolted_bodies.items():
         # **바디에 건 볼트 예압 — 그 바디를 고른다**(바디 짝짓기, 물성과 같은 규칙). 단면은
@@ -3010,10 +3106,17 @@ def _import_midsurface(app: Any, workdir: Path, shells: dict[str, float]) -> lis
 
 
 def _place_sheets(
-    sheets: list[Any], topology: dict[str, Any], shells: dict[str, float]
+    sheets: list[Any],
+    topology: dict[str, Any],
+    shells: dict[str, float],
+    system: units.UnitSystem,
 ) -> dict[str, Any]:
     """면 바디 → 쉘 파트. 점 파일 `midsurface.bodies[]` 의 **무게중심 · 넓이**로 짝짓는다
-    (`_mid.step` 의 셸에는 이름이 없다 — CompCore v0.8.1 이 그 둘을 싣는다)."""
+    (`_mid.step` 의 셸에는 이름이 없다 — CompCore v0.8.1 이 그 둘을 싣는다).
+
+    바디의 값은 활성 단위계를, 지문은 늘 mm 를 따라 환산한다(`_body_records` 와 같다) — 안 하면
+    SI 로 보낸 쉘 모델이 「형상 0.0 mm²」 로 멈춘다(실측 2026-12-25)."""
+    scale = system.length_mm
     rows = [
         one
         for one in (topology.get("midsurface") or {}).get("bodies") or []
@@ -3026,16 +3129,16 @@ def _place_sheets(
 
         def gap(body: Any, centre: list[float] = centre) -> float:
             here = (
-                float(body.CentroidX.Value),
-                float(body.CentroidY.Value),
-                float(body.CentroidZ.Value),
+                float(body.CentroidX.Value) * scale,
+                float(body.CentroidY.Value) * scale,
+                float(body.CentroidZ.Value) * scale,
             )
             return sum((here[axis] - centre[axis]) ** 2 for axis in range(3))
 
         if not left:
             break
         pick = min(left, key=gap)
-        area = float(pick.SurfaceArea.Value)
+        area = float(pick.SurfaceArea.Value) * scale**2
         wanted = float(row.get("area") or 0.0)
         if wanted and abs(area - wanted) / wanted > 0.02:
             raise StageFailure(
@@ -3643,17 +3746,35 @@ def _mesh_sizings(
         kept_parts = (
             without(topology, given.suppressed | set(given.shells)) if topology else topology
         )
+        names = _part_names(bodies, kept_parts, system)
+        regions = (topology or {}).get("regions") or {}
+        edged = any(is_edge(row) for name in missing for row in regions.get(name) or [])
         matched = match_regions(
             topology,
-            _face_records(bodies, _part_names(bodies, kept_parts, system)),
+            _face_records(bodies, names),
             wanted_regions=missing,
+            edges=(
+                _edge_records(
+                    bodies, {**names, **_sheet_names(bodies, topology, given.shells, system)}
+                )
+                if edged
+                else None
+            ),
+            coincident_edges=True,
         )
         for name in missing:
-            ids = matched.faces.get(name)
+            ids = matched.faces.get(name) or matched.edges.get(name)
             if ids:
                 places[name] = _named_selection(app, name, ids)
-            else:
-                logger.warning("메시 힌트의 영역 %s 를 못 찾았습니다 — 그냥 넘어갑니다", name)
+        for one in matched.failures:
+            logger.warning("메시 힌트의 영역 %s 를 못 찾았습니다: %s", one.region, one.reason)
+            given.skipped.append(
+                condition_model.Note(
+                    f"국부 메시 「{one.region}」: 자리를 형상에서 찾지 못해 이웃 크기로 "
+                    f"풀었습니다({one.reason})",
+                    one.reason,
+                )
+            )
 
     quantity = _global("Quantity")
     for hint in local:

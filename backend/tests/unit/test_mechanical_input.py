@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import importlib
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.core.mechanical.build import _check_input_complete
+from app.core import units
+from app.core.mechanical.build import _check_input_complete, _edge_records, _place_sheets
+from app.core.regions import match_regions
 from app.core.stages import StageFailure
 
 
@@ -157,3 +160,53 @@ def test_탄성_지지마다_면_요소를_그_면의_절점으로_짝짓는다(
         "옆": frozenset(range(11, 19)),
     }
     assert foundation_elements(dat, faces) == {"끝": [3511, 3512], "옆": [3600]}
+
+
+@pytest.mark.parametrize("system", [units.MM_N_TONNE, units.SI])
+def test_쉘_파트는_어느_단위계로_보내도_중간면을_찾는다(system: units.UnitSystem) -> None:
+    """Mechanical 의 바디 값은 활성 단위계를, 점 파일의 지문은 늘 mm 를 따른다 — 환산하지
+    않아 SI 로 보낸 쉘 모델이 「형상 0.0 mm²」 로 멈췄다(2026-12-25)."""
+
+    def value(mm: float, power: int = 1) -> SimpleNamespace:
+        return SimpleNamespace(Value=mm / system.length_mm**power)
+
+    def sheet(x: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            CentroidX=value(x),
+            CentroidY=value(10.0),
+            CentroidZ=value(0.0),
+            SurfaceArea=value(2000.0, 2),
+        )
+
+    left, right = sheet(50.0), sheet(150.0)
+    rows = [
+        {"name": "오른쪽", "area": 2000.0, "centroid": [150.0, 10.0, 0.0]},
+        {"name": "왼쪽", "area": 2000.0, "centroid": [50.0, 10.0, 0.0]},
+    ]
+    found = _place_sheets(
+        [left, right], {"midsurface": {"bodies": rows}}, {"왼쪽": 1.0, "오른쪽": 1.0}, system
+    )
+    assert found == {"왼쪽": left, "오른쪽": right}
+
+
+def test_구멍_둘레를_형상의_꺾은선으로_읽는다() -> None:
+    """`PointAtParam` 의 매개변수는 직선이 0~1, 원호가 호 길이(mm)다 — 0~1 로 찍어 원의 처음
+    1 mm 만 보고 「중점이 5.66mm 떨어져 있습니다」 로 멈췄다(2026-12-25)."""
+    ring = [
+        (10 + 4 * math.cos(k * math.tau / 24), 10 + 4 * math.sin(k * math.tau / 24), 0.0)
+        for k in range(25)
+    ]
+
+    def edge(number: int, points: list[tuple[float, float, float]], length: float) -> object:
+        flat = [one for point in points for one in point]
+        return SimpleNamespace(Id=number, Points=flat, Length=length, Radius=4.0)
+
+    # 11 은 점이 제 길이에 못 미친다 — 믿지 않고 뺀다.
+    edges = [edge(12, ring, 8 * math.pi), edge(11, ring[:3], 8 * math.pi)]
+    body = SimpleNamespace(GetGeoBody=lambda: SimpleNamespace(Id=1, Edges=edges))
+    records = _edge_records([body])
+    assert [one.id for one in records] == [12]
+    assert records[0].midpoint == pytest.approx((6, 10, 0))
+    row = {"midpoint": [10.0, 14.0, 0.0], "length": 25.133, "radius": 4.0}
+    found = match_regions({"regions": {"구멍": [row]}}, [], edges=records)
+    assert found.edges == {"구멍": [12]}

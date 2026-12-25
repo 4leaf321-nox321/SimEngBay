@@ -172,6 +172,44 @@ def test_붙인_두_판은_두께를_합친_한_장처럼_떤다(
     assert two[6:8] == pytest.approx(one[6:8], rel=0.01)
 
 
+@pytest.mark.parametrize("roots", [("위", "아래"), ("아래",)], ids=["둘다", "아래만"])
+def test_붙인_두_판의_끝_모서리를_고정하면_두께를_합친_외팔보다(
+    ready: None, tmp_path: Path, roots: tuple[str, ...]
+) -> None:
+    """모서리 고정(회전까지)과 본딩이 **같은 절점에서 만난다** — 어느 쪽이 빠져도 처짐이 배로
+    커진다. 끝 처짐 PL³/3EI(두께 2.4), 반력의 합은 건 힘이다.
+
+    아래판만 고정하면 윗판의 끝은 **떠 있는 것이 맞다** — 두께의 절반이 갈라진 보의 반쪽이라
+    뿌리가 더 돈다: 굽힘 균열 보(a/h = 0.5)의 회전 24 V M / (E' b h²) 의 절반, V = 1.71(Tada).
+    실측 0.0764 mm, 손셈 0.0785."""
+    held = [{**FIXED, "name": f"고정 {one}", "on": f"뿌리 {one}"} for one in roots]
+    force = {"name": "끝 힘", "type": "force", "on": "끝", "magnitude": 1.0, "unit": "N"}
+    _plates(
+        tmp_path,
+        {"위": _flat(0, 100, 1.2, 1.2, 2.7), "아래": _flat(0, 100, 0, 1.2, 2.0)},
+        "bonded",
+        constraints=held,
+        loads=[{**force, "direction": [0, 0, -1]}],
+    )
+    path = tmp_path / "topology.json"
+    point = json.loads(path.read_text(encoding="utf-8"))
+    for name, part, x, z in (
+        ("뿌리 위", "위", 0.0, 1.2),
+        ("뿌리 아래", "아래", 0.0, 0.0),
+        ("끝", "위", 100.0, 1.2),
+    ):
+        edge = {"midpoint": [x, WIDTH / 2, z], "length": WIDTH}
+        point["regions"][name] = [{**edge, "body": part, "mid": [{"edge": edge}]}]
+    path.write_text(json.dumps(point, ensure_ascii=False), encoding="utf-8")
+    result, _ = _solve(tmp_path, _spec())
+    tip = 1e6 / (3 * E * WIDTH * 2.4**3 / 12)
+    if len(roots) == 1:
+        tip += 12 * 1.71 * (1 - 0.3**2) * 1e4 / (E * WIDTH * 2.4**2)
+    assert result["max_displacement"] == pytest.approx(tip, rel=0.04)
+    total = [sum(one[k] for one in result["reactions"].values()) for k in range(3)]
+    assert total == pytest.approx([0, 0, 1.0], abs=1e-3)
+
+
 @pytest.mark.parametrize("kind", ["frictionless", "no_separation"])
 def test_미끄러지는_두_판은_따로_휜다(ready: None, tmp_path: Path, kind: str) -> None:
     """법선으로만 묶으면 휨은 두께 1.2 한 장의 주파수(2.4 의 절반)이고, 면을 따라 미끄러지는
